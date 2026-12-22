@@ -16,7 +16,7 @@ person), `parked`, `done`.
 | ID | Package | Repo | Needs | Gate | State |
 |---|---|---|---|---|---|
 | [F1](F1-flexd-emhass-v0210.md) | flexd works against EMHASS v0.21.0 | this | Docker for the E2E | none | ready |
-| [E1](E1-ev-model-choice.md) | Measure both EV models and choose one | this | none | none | ready |
+| [E1](E1-ev-model-choice.md) | Measure both EV models and choose one | this | none | none | active (2026-12-22, `audit/ev-model-v0210`) |
 | [S1](S1-skills-v0210.md) | Public skills match v0.21.0 | this | none | none | ready |
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | blocked |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | blocked |
