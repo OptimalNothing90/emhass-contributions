@@ -33,3 +33,6 @@ prototypes/flexd/.env
 .claude/projects/
 .tmp/
 .worktrees/
+
+# simulated evcc run output
+prototypes/flexd/tests/e2e/evcc/out/

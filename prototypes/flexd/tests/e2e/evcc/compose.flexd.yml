@@ -1,0 +1,24 @@
+# Adds flexd (evcc endpoint on) and EMHASS to compose.yml; run.sh uses both files.
+services:
+  flexd:
+    build: ../../..
+    ports: ["127.0.0.1:18321:8321"]
+    volumes:
+      - ./flexd.yaml:/config/flexd.yaml:ro
+    environment:
+      FLEXD_EMHASS_TOKEN: flexd-e2e-only-3f9c1b7a52d84e60  # test value, no secret
+      FLEXD_EVCC_OPTIMIZER_ENABLED: "true"
+    depends_on: [emhass, sim]
+
+  emhass:
+    image: ghcr.io/davidusb-geek/emhass:v0.21.0
+    volumes:
+      - ./emhass-config.json:/share/config.json
+    environment:
+      EMHASS_API_TOKEN: flexd-e2e-only-3f9c1b7a52d84e60  # test value, no secret
+      # offline: an empty token skips the Home Assistant fetch (see ../compose.e2e.yml)
+      SUPERVISOR_TOKEN: ""
+      TIME_ZONE: Europe/Berlin
+      LAT: "48.1"
+      LON: "11.6"
+      ALT: "520"
