@@ -20,7 +20,7 @@ person), `parked`, `done`.
 | [S1](S1-skills-v0210.md) | Public skills match v0.21.0 | this | none | none | ready |
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | ready |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
-| [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | ready |
+| [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | active (2026-12-22, `spike/evcc-optimizer-backend`) |
 | [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | ready |
 | [U2](U2-openapi-action-bodies.md) | `/action/*` bodies in `openapi.json` | fork | U1 merged | post | blocked |
 | [U3](U3-llms-full.md) | `llms-full.txt` carries the machine-readable contracts | fork | U1 merged | post | blocked |
