@@ -49,7 +49,7 @@ Does NOT fire on:
 
 ## Pre-flight (always, in order)
 
-1. **Working directory** — must be at repo root (`C:/Users/MauricioSchäpers/claude-code/emhass-contributions`). Verify with `git rev-parse --show-toplevel`.
+1. **Working directory** — must be at repo root (`C:/Repositories/privat/emhass-contributions`). Verify with `git rev-parse --show-toplevel`.
 2. **No auth needed** — picker is read-only stdlib, never touches `gh`. Skip `gh auth status`.
 3. **items.json freshness check** — optional but recommended once per session: `cd board && python fetch.py --dry-run`. If drift > 0, ask user whether to run `python fetch.py` for real before picking. Stale items.json can hide just-merged items as still `Review`.
 

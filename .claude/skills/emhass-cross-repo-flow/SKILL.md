@@ -208,7 +208,7 @@ with all placeholders resolved.
 
 Tell the user:
 
-> "Open a NEW Claude Code session in `C:/Users/MauricioSchäpers/claude-code/emhass/`,
+> "Open a NEW Claude Code session in `C:/Repositories/privat/emhass/`,
 > paste the prompt above. **Keep that session open** after it reports back — re-routes
 > and follow-ups resume the same session via `claude --resume`, never a fresh one. Come
 > back here with the `HANDOFF-RESULT` block when fork-session reports."
@@ -284,7 +284,7 @@ What does NOT happen:
 When re-routing the fork-session for re-plan or re-spec, the instructions to the user
 ALWAYS read:
 
-> "Resume the fork session: `cd C:/Users/MauricioSchäpers/claude-code/emhass && claude --resume`,
+> "Resume the fork session: `cd C:/Repositories/privat/emhass && claude --resume`,
 > pick the `<board-id>` session from the menu, then paste the following: [...new prompt...]"
 
 **Never** "open a new fork session" — that loses the walked context. The handoff-prompt

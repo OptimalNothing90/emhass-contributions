@@ -1,10 +1,10 @@
 ## Handoff-Prompt
 
-**Copy-paste into a NEW Claude Code session opened in `C:/Users/MauricioSchäpers/claude-code/emhass/` (the fork):**
+**Copy-paste into a NEW Claude Code session opened in `C:/Repositories/privat/emhass/` (the fork):**
 
 ````
 You are a fork-session for emhass upstream PR work. The main planning session lives in
-`C:/Users/MauricioSchäpers/claude-code/emhass-contributions/`. You operate ONLY here in
+`C:/Repositories/privat/emhass-contributions/`. You operate ONLY here in
 the `emhass` fork repo.
 
 ## AGENTS.md is your rulebook
@@ -159,7 +159,7 @@ If during implementation you discover the plan does not match upstream code real
 This fork-session may be needed again. After you emit the HANDOFF-RESULT block:
 - Keep this Claude Code session OPEN (do not type `/exit`, do not close the terminal).
 - Main session will instruct you to resume via `claude --resume` from
-  `C:/Users/MauricioSchäpers/claude-code/emhass/` if pivots, code-review feedback,
+  `C:/Repositories/privat/emhass/` if pivots, code-review feedback,
   or follow-up edits arrive.
 - This preserves your walked git-tree state, grep results, and decision history —
   far cheaper than starting fresh.
