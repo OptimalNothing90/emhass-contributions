@@ -1,5 +1,9 @@
 # evcc ↔ EMHASS integration — consolidated plan
 
+> **Superseded on 2026-12-22 by [`docs/roadmap/`](../roadmap/README.md).** Both Topology B tripwires of
+> section 3 have fired (evcc 0.318.0 and evcc-io/evcc#37274). WS1 shipped as PR #1230, WS2 as
+> `prototypes/flexd/`, WS3 is covered by upstream's battery availability. Kept for history.
+
 **Date:** 2026-07-05
 **Author:** OptimalNothing90
 **Basis:** RFC 0001 (S1 sidecar pivot), coordination synthesis `audits/2026-05-31`,
