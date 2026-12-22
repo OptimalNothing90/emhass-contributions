@@ -4,10 +4,10 @@ Branch `fix/flexd-emhass-v0210` in this repo. Card FLEXD-1. Size S.
 
 ## Why
 
-flexd cannot adopt a single plan from a default EMHASS since 0.18.10. EMHASS now demands an API
-token, and its plan schema moved to `1.2` while flexd accepts only `1.0`. The unit tests stay
-green because they mock schema `1.0` without authentication. Everyone who runs flexd is blocked
-from updating EMHASS, so this comes first.
+flexd accepts only plan schema `1.0`. EMHASS moved to `1.1` in 0.18.9 and stands at `1.2`, so flexd
+cannot adopt a plan from 0.18.9 or later. Since 0.18.10 EMHASS also demands an API token, which
+flexd does not send. The unit tests stay green because they mock schema `1.0` without
+authentication. Everyone who runs flexd is blocked from updating EMHASS, so this comes first.
 
 ## Start here
 
