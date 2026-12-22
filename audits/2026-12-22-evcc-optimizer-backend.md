@@ -39,10 +39,10 @@ every quarter hour of the day. A fresh installation needs a day before the first
 |---|---|---|
 | position in `batteries` | demand id `evcc-<index>` | **lost:** which car or loadpoint it is. The request has no name |
 | `s_goal`, `s_initial`, `eta_c` | `energy_target_wh` = (goal - initial) / eta | next open goal only. **Lost** until then: later goals |
-| slot of the goal | `deadline` | end of the slot |
+| slot of the goal | `deadline` | end of the slot. After the EMHASS horizon only the energy that the time behind the horizon cannot deliver is asked for |
 | `c_max` | `nominal_power_w`, load is `modulating` | |
 | `c_min` | `p_min_w`, sent as `minimum_power_of_deferrable_loads` | new in flexd, sent only with the flag |
-| `p_demand` without goal | demand over exactly these slots | evcc charges anyway in this case, the plan only has to know |
+| `p_demand` without goal | demand from the first to the last of these slots | in mode `now` evcc charges anyway, the plan only has to know. Slots with gaps (a smart cost limit) may be moved |
 | no goal, no `p_demand` | no demand, answer "no charge" | evcc then follows measured PV surplus by itself |
 | `s_max` | cap of the reported SoC | |
 | house battery entry | not used for planning | EMHASS has its own battery model |
@@ -76,7 +76,7 @@ evcc cannot see to the import.
 ## The four questions
 
 **Answer from the adopted plan or solve per call?** From the adopted plan. The adapter solves only
-when a car's task changed (new car, goal, deadline or power limits) or when there is no usable plan.
+when a car's task changed (goal, deadline, power limits, or missing energy that charging does not explain, which also catches another car in the same place) or when there is no usable plan.
 evcc waits up to 90 s for that. A solve on every call would replan heat pump and hot water every
 5 minutes in the middle of their steps. Consequence: flexd's solve on the grid boundary uses the car's
 energy from the last call, up to 5 minutes old.
@@ -103,6 +103,11 @@ chargers. A heat pump that flexd plans as a load would count twice.
   withdrawn on the next call.
 - A plan that EMHASS rejects is answered with an error and the car's demand is withdrawn, so that the
   rest of the house keeps a plan.
+- A rest below one 6 A step is rounded up to one step. E1 rounded to the nearest; here evcc reports
+  the remaining energy on every call and stops at the goal.
+- Forced charging enters the plan as a hard amount. Two 11 kW cars in mode `now` behind a 12 kW grid
+  limit have no solution: evcc gets an error and still charges, and EMHASS plans without the cars. A
+  product version should add forced charging to the load forecast instead.
 - `POST /optimize/charge-schedule` has no authentication, like the rest of flexd's API.
 - The guard against a commandable battery sees only grid charging and grid discharging. A battery that
   evcc can only hold is not visible in the request. The check in evcc's `GET /api/state` stays
