@@ -44,3 +44,27 @@ as payloads that nobody has run.
 - Every scenario has a result for both models, or the reason why a model cannot express it.
 - The document answers in its first paragraph: which model, for which user, and what is lost.
 - D1, U4, U5, U6 and E2 are set to `ready` or, where the numbers remove their reason, `parked`.
+
+## Outcome
+
+2026-12-22, branch `audit/ev-model-v0210`, result in
+[`audits/2026-12-22-ev-model-choice.md`](../../audits/2026-12-22-ev-model-choice.md).
+
+**Choice: the modulating deferrable load** for charge-only cars with a 6 A minimum. The second battery
+stays for bidirectional chargers and for "whatever PV is left". The caller of the load model has to cut
+the energy to the window and round a rest below one 6 A step, or the whole plan is infeasible.
+
+- `python audits/ev-model/run.py` in a fresh clone with a fresh venv: `table identical apart from solve times`,
+  exit 0, 49 s.
+  The install command is in the docstring of the file.
+- Every scenario has a result for both models. The one thing the load cannot express is an open-ended
+  surplus tier: it needs an amount of energy.
+- The first paragraph of the document names model, user and what is lost.
+- Followers: D1, U4, U5 and U6 are `ready`. **E2 stays `blocked`**: its need E1 is met, F1 is still
+  active. Whoever closes F1 sets it to `ready`.
+- U5 starts as documentation: discharge capped at the house load through
+  `battery_discharge_availability` gave 0 Wh into the car in all three f scenarios.
+- U6 is supported by the numbers for PV surplus (every step below 6 A), less for night charging
+  (15 of 40 plans, at most 0.15 EUR).
+
+Not run: the HTTP route (the script calls the function behind it) and single-phase charging.

@@ -16,17 +16,17 @@ person), `parked`, `done`.
 | ID | Package | Repo | Needs | Gate | State |
 |---|---|---|---|---|---|
 | [F1](F1-flexd-emhass-v0210.md) | flexd works against EMHASS v0.21.0 | this | Docker for the E2E | none | active (2026-12-22, `fix/flexd-emhass-v0210`) |
-| [E1](E1-ev-model-choice.md) | Measure both EV models and choose one | this | none | none | active (2026-12-22, `audit/ev-model-v0210`) |
+| [E1](E1-ev-model-choice.md) | Measure both EV models and choose one | this | none | none | done (2026-12-22, [audit](../../audits/2026-12-22-ev-model-choice.md)) |
 | [S1](S1-skills-v0210.md) | Public skills match v0.21.0 | this | none | none | ready |
-| [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | blocked |
+| [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | ready |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | blocked |
 | [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | blocked |
 | [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | ready |
 | [U2](U2-openapi-action-bodies.md) | `/action/*` bodies in `openapi.json` | fork | U1 merged | post | blocked |
 | [U3](U3-llms-full.md) | `llms-full.txt` carries the machine-readable contracts | fork | U1 merged | post | blocked |
-| [U4](U4-cookbook-ev-models.md) | evcc cookbook shows the v0.21 EV options | fork | E1 | post | blocked |
-| [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | blocked |
-| [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | blocked |
+| [U4](U4-cookbook-ev-models.md) | evcc cookbook shows the v0.21 EV options | fork | E1 | post | ready |
+| [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | ready |
+| [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | ready |
 | [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | F1 | none | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked |
 
