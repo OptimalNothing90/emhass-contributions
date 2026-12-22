@@ -12,8 +12,9 @@ EMHASS contribution workspace: audits, design RFCs, board source-of-truth, and t
 - **`prototypes/`** — feature-flagged Python additions running alongside vanilla EMHASS. Off by default. Used to validate proposed features in production before opening upstream PRs.
 - **`docker/`** — Dockerfile and Docker Compose files that build/run the production image.
 - **`skills/`** — the public `emhass-skills` Claude Code plugin (config validation, plan explanation, log anomaly scan, PR readiness). Install guide in [`skills/README.md`](skills/README.md); marketplace manifest at `.claude-plugin/marketplace.json`.
+- **`docs/roadmap/`** — the queue of work packages (EMHASS, flexd, evcc), each written for one agent session. Start here for "what is next".
 - **`docs/`** — staging area for documentation that may eventually land upstream (e.g. AI-coder contributor onboarding).
-- **`upstream/`** — git submodule pinned to a fixed upstream commit: a release tag when one carries what we build against, otherwise a pinned `master` SHA (currently the release tag `v0.18.6`, which contains `GET /api/v1/plan` / `plan_store` from PR #995, which the `prototypes/flexd/` sidecar builds against).
+- **`upstream/`** — git submodule pinned to a fixed upstream commit: a release tag when one carries what we build against, otherwise a pinned `master` SHA (currently the release tag `v0.21.0`; the `prototypes/flexd/` compose file stays on `v0.18.6` until roadmap package F1 is done).
 
 ## How this relates to other repos
 

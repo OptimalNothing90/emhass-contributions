@@ -29,6 +29,10 @@ pip install pytest pyyaml          # for prototypes/ tests
 pre-commit install                  # if not already
 ```
 
+## Working on the roadmap
+
+[`docs/roadmap/README.md`](docs/roadmap/README.md) is the queue of work packages for EMHASS, flexd and evcc. Read it when a task names a package ID (F1, E2, U5), asks for the next thing to do, or concerns evcc. It holds the order, the state, and the protocol for claiming, proving and closing a package.
+
 ## Adding a new RFC
 
 1. Pick the next free number in `rfcs/` (e.g. `0004-...`).
@@ -45,7 +49,9 @@ pre-commit install                  # if not already
 
 ## Submodule policy
 
-Pinned to a **fixed upstream commit** — a release tag when one carries what we build against, otherwise a pinned upstream-`master` SHA (never a floating ref, never a fork branch). Current pin: release tag `v0.18.6`, which contains `GET /api/v1/plan` / `plan_store` (PR #995) that `prototypes/flexd/` builds against. When bumping the pin, update this section and the README `upstream/` bullet in the same commit.
+Pinned to a **fixed upstream commit** — a release tag when one carries what we build against, otherwise a pinned upstream-`master` SHA (never a floating ref, never a fork branch). Current pin: release tag `v0.21.0`. When bumping the pin, update this section and the README `upstream/` bullet in the same commit.
+
+`prototypes/flexd/docker-compose.yml` stays on the `v0.18.6` image until roadmap package F1 is done: flexd sends no API token and accepts only plan schema `1.0`, so it cannot adopt a plan from `v0.21.0`.
 
 ## Production safety
 
