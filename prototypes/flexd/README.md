@@ -14,6 +14,10 @@ EMHASS is unavailable.
 (likely a standalone community-org repo) is decided with EMHASS's maintainer. "flexd" is a
 working name, not a final one. Licensed MIT, matching EMHASS itself.
 
+**EMHASS version:** tested against `v0.21.0`. flexd reads every plan schema `1.x` and sends an API
+token when one is set (`FLEXD_EMHASS_TOKEN`), which EMHASS `v0.18.10` and later ask for; see step 4
+of the quickstart.
+
 - [Quickstart](docs/quickstart.md) — zero to a running system in about 10 minutes.
 - Client guides: [Loxone](docs/clients/loxone.md) · [Home Assistant](docs/clients/home-assistant.md) ·
   [Node-RED](docs/clients/node-red.md) · [ioBroker](docs/clients/iobroker.md) ·

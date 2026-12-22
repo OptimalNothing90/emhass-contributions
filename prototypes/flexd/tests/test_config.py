@@ -303,3 +303,63 @@ def test_runtime_params_provider_max_age_must_be_finite(tmp_path):
     )
     with pytest.raises(ValidationError):
         load_config(p)
+
+
+# -- EMHASS API token --
+TOKEN = "unit-test-token-0123456789"
+
+
+def _write(tmp_path, extra=""):
+    p = tmp_path / "flexd.yaml"
+    p.write_text(YAML + extra, encoding="utf-8")
+    return p
+
+
+def test_emhass_token_defaults_to_none(tmp_path):
+    assert load_config(_write(tmp_path)).emhass_token is None
+
+
+def test_emhass_token_from_yaml(tmp_path):
+    cfg = load_config(_write(tmp_path, f"emhass_token: {TOKEN}\n"))
+    assert cfg.emhass_token.get_secret_value() == TOKEN
+
+
+def test_emhass_token_env_wins_over_yaml(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLEXD_EMHASS_TOKEN", TOKEN)
+    cfg = load_config(_write(tmp_path, "emhass_token: from-the-yaml-file\n"))
+    assert cfg.emhass_token.get_secret_value() == TOKEN
+
+
+def test_empty_emhass_token_env_is_unset(tmp_path, monkeypatch):
+    # compose hands over an empty string when .env does not define the token
+    monkeypatch.setenv("FLEXD_EMHASS_TOKEN", "")
+    assert load_config(_write(tmp_path)).emhass_token is None
+    cfg = load_config(_write(tmp_path, f"emhass_token: {TOKEN}\n"))
+    assert cfg.emhass_token.get_secret_value() == TOKEN
+
+
+def test_emhass_token_surrounding_whitespace_stripped(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLEXD_EMHASS_TOKEN", f" {TOKEN}\r\n")
+    cfg = load_config(_write(tmp_path))
+    assert cfg.emhass_token.get_secret_value() == TOKEN
+
+
+def test_emhass_token_not_shown_in_the_config_repr(tmp_path):
+    cfg = load_config(_write(tmp_path, f"emhass_token: {TOKEN}\n"))
+    assert TOKEN not in repr(cfg)
+
+
+@pytest.mark.parametrize("bad", ["secret-part\nsecond-line", "secret-part-ü"])
+def test_emhass_token_unusable_in_a_header_fails_at_boot_without_showing_it(
+    tmp_path, monkeypatch, bad
+):
+    monkeypatch.setenv("FLEXD_EMHASS_TOKEN", bad)
+    with pytest.raises(ValueError, match="emhass_token") as exc:
+        load_config(_write(tmp_path))
+    assert "secret-part" not in str(exc.value)
+
+
+def test_emhass_token_of_the_wrong_yaml_type_fails_without_showing_it(tmp_path):
+    with pytest.raises(ValueError, match="emhass_token") as exc:
+        load_config(_write(tmp_path, "emhass_token: 1234567890123456\n"))
+    assert "1234567890123456" not in str(exc.value)

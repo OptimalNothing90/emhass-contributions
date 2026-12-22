@@ -1160,7 +1160,7 @@ async def test_provider_list_of_the_wrong_length_is_stale_inputs(registry, tmp_p
 
 
 async def test_last_reason_is_cleared_by_a_down_cycle_too(registry, tmp_path):
-    # the reason belongs to stale_inputs only; any other result resets it
+    # a reason belongs to its own cycle; a down cycle resets it
     _seed(registry)
     driver, view = FakeDriver(result=PLAN), FakeView()
     s = make_scheduler(
@@ -1194,3 +1194,38 @@ async def test_last_reason_is_cleared_by_the_next_good_cycle(registry, tmp_path)
     write_provider_doc(tmp_path)
     assert await s.run_once(now=NOW) == "ok"
     assert s.last_reason is None
+
+
+async def test_rejection_reason_reaches_crumb_and_cycle_end(registry, tmp_path):
+    _seed(registry)
+    seen = []
+
+    async def on_end(state, swept_ids, reason):
+        seen.append((state, reason))
+
+    driver, view = FakeDriver(error=PlanRejected("the token was refused")), FakeView()
+    s = make_scheduler(
+        registry,
+        driver,
+        view,
+        on_cycle_end=on_end,
+        crumb_path=tmp_path / "last_cycle.json",
+    )
+    assert await s.run_once(now=NOW) == "rejected"
+    assert s.last_reason == "the token was refused"
+    assert read_crumb(tmp_path)["reason"] == "the token was refused"
+    assert seen == [("rejected", "the token was refused")]
+
+
+async def test_refused_payload_reason_names_the_status_not_the_token(
+    registry, tmp_path
+):
+    _seed(registry)
+    driver = FakeDriver(error=_status_error(400, "wrong type"))
+    s = make_scheduler(
+        registry, driver, FakeView(), crumb_path=tmp_path / "last_cycle.json"
+    )
+    assert await s.run_once(now=NOW) == "rejected"
+    reason = read_crumb(tmp_path)["reason"]
+    assert "HTTP 400" in reason
+    assert "token" not in reason

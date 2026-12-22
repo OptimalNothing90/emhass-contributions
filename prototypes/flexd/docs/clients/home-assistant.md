@@ -41,10 +41,11 @@ registered the demand under. `flexd/plan/state` carries a JSON payload
 (`{"state": "ok", "generated_at": "...", "reason": null}`); the `value_template` above extracts
 just the state string. Note that this topic carries the raw cycle result:
 `ok|skipped|stale_inputs|rejected|down` — treat anything other than `ok` as not-ok. `reason` is
-a text only on `stale_inputs` (why flexd did not solve: document age, a `first_step_start` that
+a text on `rejected` (an EMHASS API token problem, an unsupported plan schema, a request EMHASS
+refused) and on `stale_inputs` (why flexd did not solve: document age, a `first_step_start` that
 is not this solve's step 0, a list of the wrong length, or the HTTP status and body the
 provider answered with); a second sensor with `value_template: "{{ value_json.reason }}"`
-shows it. It is text from the provider (a 503 body is whatever the relay wrote), bounded to a
+shows it. On `stale_inputs` it can be text from the provider (a 503 body is whatever the relay wrote), bounded to a
 few hundred characters: show it, never key an automation on its content.
 `flexd/availability` is flexd's MQTT last-will topic — `offline` means flexd itself
 (not just EMHASS) is unreachable.
@@ -218,8 +219,8 @@ appliance to confirm the event type and attributes before wiring the automations
   (no demands were registered, nothing was solved), `stale_inputs` (the configured
   runtime-params provider document was too old, built for another step, had a list of the
   wrong length or was unreadable, so flexd did not solve and the previous plan stays adopted;
-  the payload's `reason` says which), `rejected` (EMHASS answered but the plan failed flexd's
-  guards) or `down` (EMHASS unreachable). `stale` and `no-run` exist only on the
+  the payload's `reason` says which), `rejected` (EMHASS answered but refused the request or
+  its API token, or the plan failed flexd's guards; `reason` says which) or `down` (EMHASS unreachable). `stale` and `no-run` exist only on the
   HTTP side (`/api/v1/plan`, `/simple/status`); this topic never carries them. `/simple/status`
   also answers `down` and `stale_inputs` while they are the last cycle's result. The topic is
   retained, so after a flexd crash it keeps showing the last value — `flexd/availability`

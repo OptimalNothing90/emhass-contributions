@@ -8,7 +8,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 from flexd.models import ID_PATTERN
 
@@ -152,6 +152,8 @@ class RuntimeParamsProviderConfig(BaseModel):
 
 class FlexdConfig(BaseModel):
     emhass_url: str = "http://localhost:5000"
+    # EMHASS's API token (EMHASS_API_TOKEN there); None sends no Authorization header
+    emhass_token: SecretStr | None = None
     # must equal EMHASS optimization_time_step; every grid computation divides by it
     timestep_min: int = Field(default=30, gt=0)
     horizon_steps: int = 48
@@ -197,6 +199,7 @@ class FlexdConfig(BaseModel):
 
 _ENV_MAP = {
     "FLEXD_EMHASS_URL": ("emhass_url",),
+    "FLEXD_EMHASS_TOKEN": ("emhass_token",),
     "FLEXD_TIMESTEP_MIN": ("timestep_min",),
     "FLEXD_HORIZON_STEPS": ("horizon_steps",),
     "FLEXD_TIMEZONE": ("timezone",),
@@ -218,6 +221,23 @@ _ENV_MAP = {
 # keys that are mutually exclusive within one node: an env value for one member
 # drops the yaml value of the others, so env can swap the source
 _ENV_EXCLUSIVE = {("runtime_params_provider",): {"path", "url"}}
+
+
+def _clean_token(value) -> str | None:
+    """Strip the token and refuse what cannot go into a header; empty means unset.
+
+    Checked here and not in a pydantic validator, whose error text quotes the input.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("emhass_token must be a string; quote it in flexd.yaml")
+    value = value.strip()
+    if not all("!" <= c <= "~" for c in value):
+        raise ValueError(
+            "emhass_token must be one line of printable ASCII without spaces"
+        )
+    return value or None
 
 
 def load_config(path: Path | str) -> FlexdConfig:
@@ -242,6 +262,8 @@ def load_config(path: Path | str) -> FlexdConfig:
         val = os.environ.get(env)
         if val is None:
             continue
+        if env == "FLEXD_EMHASS_TOKEN" and not val.strip():
+            continue  # compose passes "" when .env has no token; keep the yaml value
         node = raw
         for key in keypath[:-1]:
             node = node.setdefault(key, {})
@@ -250,6 +272,7 @@ def load_config(path: Path | str) -> FlexdConfig:
         if keypath[-1] in group:
             for sibling in group - {keypath[-1]}:
                 node.pop(sibling, None)
+    raw["emhass_token"] = _clean_token(raw.get("emhass_token"))
     cfg = FlexdConfig(**raw)
     provider = cfg.runtime_params_provider
     if provider is not None and provider.path is not None:

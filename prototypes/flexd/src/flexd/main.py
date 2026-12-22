@@ -28,7 +28,6 @@ from flexd.transports.rest_api import create_app
 
 log = logging.getLogger("flexd")
 
-KNOWN_SCHEMA_VERSIONS = {"1.0"}
 MQTT_RETRY_S = 10.0
 
 
@@ -114,7 +113,10 @@ async def run() -> None:
         stale_after=timedelta(minutes=cfg.timestep_min * cfg.stale_after_cycles),
         timestep=timedelta(minutes=cfg.timestep_min),
     )
-    driver = EmhassDriver(cfg.emhass_url, known_schema_versions=KNOWN_SCHEMA_VERSIONS)
+    token = cfg.emhass_token
+    driver = EmhassDriver(
+        cfg.emhass_url, token=None if token is None else token.get_secret_value()
+    )
     standing = StandingManager(
         cfg.standing_demands,
         ledger_path=cfg.data_dir / "standing_ledger.json",

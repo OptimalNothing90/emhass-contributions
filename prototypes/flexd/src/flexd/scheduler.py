@@ -65,7 +65,7 @@ class Scheduler:
         self._debounce_task: asyncio.Task | None = None
         self._debounce_sleeping = False
         self.last_result: str = "no-run"
-        # why the last cycle did not solve (stale_inputs); None on every other result
+        # why the last cycle was stale_inputs or rejected; None on every other result
         self.last_reason: str | None = None
         self._cycle_lock = asyncio.Lock()
         # Event loop captured for threadsafe notify_change: FastAPI runs sync `def`
@@ -142,6 +142,7 @@ class Scheduler:
                 except PlanRejected as exc:
                     log.error("plan rejected: %s", exc)
                     result = "rejected"
+                    reason = str(exc)
                 except httpx.HTTPStatusError as exc:
                     if 400 <= exc.response.status_code < 500:
                         # EMHASS answered and refused the payload or its own configuration
@@ -153,6 +154,10 @@ class Scheduler:
                             exc.response.text[:MAX_ERROR_BODY_CHARS],
                         )
                         result = "rejected"
+                        reason = (
+                            "EMHASS refused the optim request "
+                            f"(HTTP {exc.response.status_code}); flexd's log has its answer"
+                        )
                     else:
                         log.error("emhass unreachable: %s", exc)
                         result = "down"

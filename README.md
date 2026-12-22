@@ -14,7 +14,7 @@ EMHASS contribution workspace: audits, design RFCs, board source-of-truth, and t
 - **`skills/`** — the public `emhass-skills` Claude Code plugin (config validation, plan explanation, log anomaly scan, PR readiness). Install guide in [`skills/README.md`](skills/README.md); marketplace manifest at `.claude-plugin/marketplace.json`.
 - **`docs/roadmap/`** — the queue of work packages (EMHASS, flexd, evcc), each written for one agent session. Start here for "what is next".
 - **`docs/`** — staging area for documentation that may eventually land upstream (e.g. AI-coder contributor onboarding).
-- **`upstream/`** — git submodule pinned to a fixed upstream commit: a release tag when one carries what we build against, otherwise a pinned `master` SHA (currently the release tag `v0.21.0`; the `prototypes/flexd/` compose file stays on `v0.18.6` until roadmap package F1 is done).
+- **`upstream/`** — git submodule pinned to a fixed upstream commit: a release tag when one carries what we build against, otherwise a pinned `master` SHA (currently the release tag `v0.21.0`).
 
 ## How this relates to other repos
 

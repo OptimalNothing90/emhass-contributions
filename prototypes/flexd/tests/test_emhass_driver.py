@@ -18,7 +18,7 @@ def fixture(name):
 
 @pytest.fixture
 def driver():
-    return EmhassDriver(BASE, known_schema_versions={"1.0"})
+    return EmhassDriver(BASE)
 
 
 @respx.mock
@@ -44,6 +44,102 @@ async def test_unknown_schema_rejected(driver):
     respx.get(f"{BASE}/api/v1/plan").respond(200, json=fixture("plan_bad_schema.json"))
     with pytest.raises(PlanRejected, match="schema"):
         await driver.run_cycle({})
+
+
+def _plan_with_schema(version):
+    plan = fixture("plan_ok.json")
+    plan["emhass_schema_version"] = version
+    return plan
+
+
+# upstream docs/plan_output_schema.md: consumers pin to a major version
+@respx.mock
+@pytest.mark.parametrize("version", ["1.0", "1.0.1", "1.1", "1.2", "1.10"])
+async def test_every_schema_with_major_1_adopted(driver, version):
+    respx.post(f"{BASE}/action/naive-mpc-optim").respond(200, text="ok")
+    respx.get(f"{BASE}/api/v1/plan").respond(200, json=_plan_with_schema(version))
+    plan = await driver.run_cycle({})
+    assert plan["emhass_schema_version"] == version
+
+
+@respx.mock
+@pytest.mark.parametrize("version", ["2.0", "10.0", "0.9", "", None])
+async def test_other_schema_majors_rejected_with_the_version_in_the_reason(
+    driver, version
+):
+    respx.post(f"{BASE}/action/naive-mpc-optim").respond(200, text="ok")
+    respx.get(f"{BASE}/api/v1/plan").respond(200, json=_plan_with_schema(version))
+    with pytest.raises(PlanRejected) as exc:
+        await driver.run_cycle({})
+    assert "schema" in str(exc.value)
+    assert repr(version) in str(exc.value)
+
+
+# -- EMHASS API token (EMHASS v0.18.10 and later refuse requests without one) --
+TOKEN = "unit-test-token-0123456789"
+UNAUTHORIZED = (
+    "EMHASS >> Authentication required. Send the header "
+    "'Authorization: Bearer <emhass_api_token>'.\n"
+)
+NOT_CONFIGURED = (
+    "EMHASS >> API authentication is not configured correctly. See the log.\n"
+)
+
+
+@respx.mock
+async def test_token_sent_as_bearer_on_post_and_plan_get():
+    post = respx.post(f"{BASE}/action/naive-mpc-optim").respond(200, text="ok")
+    get = respx.get(f"{BASE}/api/v1/plan").respond(200, json=fixture("plan_ok.json"))
+    await EmhassDriver(BASE, token=TOKEN).run_cycle({})
+    assert post.calls.last.request.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert get.calls.last.request.headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+@respx.mock
+async def test_no_authorization_header_without_a_token(driver):
+    post = respx.post(f"{BASE}/action/naive-mpc-optim").respond(200, text="ok")
+    get = respx.get(f"{BASE}/api/v1/plan").respond(200, json=fixture("plan_ok.json"))
+    await driver.run_cycle({})
+    assert "Authorization" not in post.calls.last.request.headers
+    assert "Authorization" not in get.calls.last.request.headers
+
+
+@respx.mock
+async def test_401_with_a_token_says_the_token_was_refused():
+    respx.post(f"{BASE}/action/naive-mpc-optim").respond(401, text=UNAUTHORIZED)
+    with pytest.raises(PlanRejected, match="API token.*401.*refused") as exc:
+        await EmhassDriver(BASE, token=TOKEN).run_cycle({})
+    assert TOKEN not in str(exc.value)
+
+
+@respx.mock
+async def test_401_without_a_token_says_none_is_set(driver):
+    respx.post(f"{BASE}/action/naive-mpc-optim").respond(401, text=UNAUTHORIZED)
+    with pytest.raises(PlanRejected, match="API token.*401.*FLEXD_EMHASS_TOKEN"):
+        await driver.run_cycle({})
+
+
+@respx.mock
+async def test_401_on_the_plan_get_is_a_token_problem_too():
+    respx.post(f"{BASE}/action/naive-mpc-optim").respond(200, text="ok")
+    respx.get(f"{BASE}/api/v1/plan").respond(401, text=UNAUTHORIZED)
+    with pytest.raises(PlanRejected, match="API token.*401"):
+        await EmhassDriver(BASE, token=TOKEN).run_cycle({})
+
+
+@respx.mock
+async def test_503_from_the_token_check_is_a_token_problem():
+    respx.post(f"{BASE}/action/naive-mpc-optim").respond(503, text=NOT_CONFIGURED)
+    with pytest.raises(PlanRejected, match="API token.*503"):
+        await EmhassDriver(BASE, token=TOKEN).run_cycle({})
+
+
+@respx.mock
+async def test_other_503_stays_an_http_error():
+    # a proxy or a restarting EMHASS is an outage, not a token problem
+    respx.post(f"{BASE}/action/naive-mpc-optim").respond(503, text="upstream down")
+    with pytest.raises(httpx.HTTPStatusError):
+        await EmhassDriver(BASE, token=TOKEN).run_cycle({})
 
 
 @respx.mock

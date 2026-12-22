@@ -159,7 +159,7 @@ class MqttBridge:
                 {
                     "state": state,
                     "generated_at": self._view.generated_at,
-                    "reason": reason,  # stale_inputs only; relay text, display only
+                    "reason": reason,  # stale_inputs and rejected; display only
                 }
             ),
             retain=True,

@@ -8,11 +8,15 @@ services:
     volumes:
       - ./tests/e2e/flexd.e2e.yaml:/config/flexd.yaml:ro
       - flexd-data:/data
+    environment:
+      # test_compose_smoke.sh sets the variable for its wrong-token phase
+      FLEXD_EMHASS_TOKEN: ${E2E_FLEXD_TOKEN:-flexd-e2e-only-3f9c1b7a52d84e60}
   emhass:
     volumes:
       - ./tests/e2e/emhass/config.json:/share/config.json
       - emhass-data:/data
     environment:
+      EMHASS_API_TOKEN: flexd-e2e-only-3f9c1b7a52d84e60  # test value, no secret
       # secrets: only the location/timezone matter offline. An EMPTY SUPERVISOR_TOKEN
       # overrides the placeholder token, so EMHASS skips the Home Assistant /api/config
       # fetch at the start of every action instead of timing out against the example URL.

@@ -51,8 +51,6 @@ pre-commit install                  # if not already
 
 Pinned to a **fixed upstream commit** — a release tag when one carries what we build against, otherwise a pinned upstream-`master` SHA (never a floating ref, never a fork branch). Current pin: release tag `v0.21.0`. When bumping the pin, update this section and the README `upstream/` bullet in the same commit.
 
-`prototypes/flexd/docker-compose.yml` stays on the `v0.18.6` image until roadmap package F1 is done: flexd sends no API token and accepts only plan schema `1.0`, so it cannot adopt a plan from `v0.21.0`.
-
 ## Production safety
 
 The image built from this repo runs in someone's actual home (heating, battery dispatch, EV charging). Treat changes accordingly:

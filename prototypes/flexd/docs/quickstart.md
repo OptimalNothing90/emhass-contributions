@@ -20,6 +20,10 @@ Open `flexd.yaml` and work through it top to bottom:
 
 - `emhass_url` — where flexd reaches EMHASS. The compose bundle below sets this via
   `FLEXD_EMHASS_URL`, so leave the file's value as-is unless you're running flexd outside compose.
+- `emhass_token` — the EMHASS API token, sent as `Authorization: Bearer`. The compose bundle sets
+  it via `FLEXD_EMHASS_TOKEN` from the `.env` file of step 4, so leave it commented out there; set
+  it when flexd runs outside compose. Without a token flexd sends no header, which is right for an
+  EMHASS that runs without authentication.
 - `timestep_min` — **must equal** the `optimization_time_step` in your EMHASS config. flexd
   builds its runtimeparams around this value; a mismatch does not raise an error, it just makes
   the plan wrong. Check `emhass/config_emhass.yaml` (or your EMHASS `config.json`) for the value
@@ -112,6 +116,19 @@ directly), you're ready for step 4.
 
 ## 4. Start the bundle
 
+EMHASS (v0.18.10 and later) asks every client for an API token. Put one into a `.env` file next to
+`docker-compose.yml`; compose hands the same value to EMHASS and to flexd:
+
+```bash
+echo "EMHASS_API_TOKEN=$(openssl rand -hex 32)" >> .env
+```
+
+EMHASS refuses tokens shorter than 16 characters and the placeholder values from its own
+documentation. If you set none, EMHASS generates one and keeps it in its own data folder
+(`/data/emhass_api_token` in the `emhass-data` volume). flexd does not mount that volume and cannot
+read the file, so every cycle ends as `rejected` until both sides have the same value.
+The token also signs you in to the EMHASS web UI. Keep `.env` out of version control.
+
 ```bash
 docker compose up -d
 ```
@@ -124,12 +141,12 @@ docker compose --profile mqtt up -d
 
 That brings up a bundled Mosquitto broker too, using `mosquitto/mosquitto.conf`.
 
-The bundle publishes its ports on the host's loopback interface only, because EMHASS answers
-`/set-config` and `/action/*` without any authentication and flexd's API has none either. Four
+The bundle publishes its ports on the host's loopback interface only, because flexd's API has no
+authentication and EMHASS's token would cross the network unencrypted. Four
 environment variables (shell or a `.env` file next to `docker-compose.yml`) adjust the host side:
 `FLEXD_BIND_ADDR` (default `127.0.0.1`; set it to `0.0.0.0` or the host's LAN address when
 clients on other machines, as in every guide under `docs/clients/`, must reach flexd, and keep
-EMHASS behind a firewall or reverse proxy with authentication in that case), `FLEXD_HOST_PORT`
+both behind a firewall or a reverse proxy with TLS in that case), `FLEXD_HOST_PORT`
 (8321), `FLEXD_EMHASS_HOST_PORT` (5000) and `FLEXD_MQTT_HOST_PORT` (1883), e.g.
 `FLEXD_EMHASS_HOST_PORT=5001 docker compose up -d` when 5000 is taken. flexd itself keeps
 talking to EMHASS over the compose network at `http://emhass:5000`.
@@ -196,7 +213,12 @@ docker compose up -d flexd
 ```
 
 with `FLEXD_EMHASS_URL=http://<your-emhass-host>:5000` set in the environment (or in
-`flexd.yaml`'s `emhass_url`). The `emhass` service in `docker-compose.yml` is only there for
+`flexd.yaml`'s `emhass_url`). Give flexd that instance's API token: the value you set there as
+`EMHASS_API_TOKEN`, or the generated one (`docker exec <emhass-container> cat
+/data/emhass_api_token`; in the Home Assistant add-on, the key icon in the EMHASS web UI). Put it
+into `.env` as `EMHASS_API_TOKEN`, or into `flexd.yaml` as `emhass_token`. An older EMHASS, or one
+with `EMHASS_API_AUTH_DISABLED=true`, needs no token. flexd reads every plan schema `1.x`; another
+major version is rejected with the version in the reason. The `emhass` service in `docker-compose.yml` is only there for
 convenience — nothing in flexd requires it specifically.
 
 ## 7. Where flexd keeps its state
@@ -208,10 +230,13 @@ Everything flexd persists lives under `/data` (the `flexd-data` volume in the co
 | `demands.json` | the active demand registry, plus the ids whose retained MQTT topics still need clearing (written in the same snapshot as the withdrawal, so a crash between a withdraw and the next cycle cannot lose the clear) |
 | `standing_ledger.json` | per-day accounting for standing (recurring) demands |
 | `adopted_plan.json` | the last plan flexd accepted from EMHASS |
-| `last_cycle.json` | a debug crumb written every cycle: timestamp, payload hash, result, and for `stale_inputs` the reason |
+| `last_cycle.json` | a debug crumb written every cycle: timestamp, payload hash, result, and for `stale_inputs` and `rejected` the reason |
 
 If something looks wrong — a setpoint that doesn't match expectations, a demand that seems
 stuck — **`last_cycle.json` is the first thing to check**: it tells you whether the last cycle
 ran (`ok`), skipped (`skipped`: nothing to solve; `stale_inputs`: the runtime-params provider
 document was too old, built for another step, had a list of the wrong length or was unreadable,
-with the exact reason in `reason`, see step 2), or failed (`rejected`, `down`), and why.
+with the exact reason in `reason`, see step 2), or failed (`rejected`, `down`). For `rejected`,
+`reason` says why: a text starting with `EMHASS API token problem` means that the token is missing,
+differs between the two sides, or is one EMHASS cannot use; an unsupported plan schema and a
+request EMHASS refused each have their own text.

@@ -1,5 +1,9 @@
 # EMHASS base URL
 emhass_url: http://emhass:5000
+# EMHASS API token: the same value as EMHASS_API_TOKEN on EMHASS (v0.18.10 and later ask
+# for one). The compose bundle passes it as FLEXD_EMHASS_TOKEN from .env, so leave this
+# commented out there. Without a token flexd sends no Authorization header. Quote it.
+# emhass_token: "<your token>"
 # MUST match EMHASS optimization_time_step
 timestep_min: 30
 # prediction horizon in steps

@@ -12,8 +12,8 @@ interruptible=False -> set_deferrable_load_single_constant.
 modulating -> treat_deferrable_load_as_semi_cont (inverted).
 
 Energy is always expressed as operating_hours_of_each_deferrable_load.
-operating_timesteps_of_each_deferrable_load is NEVER sent: EMHASS v0.18.6
-(optimization.py, "Pad deferrable load lists") zeroes the hours of EVERY
+operating_timesteps_of_each_deferrable_load is NEVER sent: EMHASS (v0.18.6 to v0.21.0,
+optimization.py, "Pad deferrable load lists") zeroes the hours of EVERY
 load as soon as that key is present, so a mixed payload would strip a
 modulating load of its fractional-hour energy (e2e against v0.18.6,
 2026-10-17). Non-modulating loads get hours that are whole multiples of the

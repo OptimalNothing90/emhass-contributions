@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Compose E2E against the pinned EMHASS release: bring the bundle up with the offline
 # EMHASS config, register one non-modulating and one modulating demand, trigger a cycle
-# and assert the solver-level contract (tests/e2e/check_plan.py).
+# and assert the solver-level contract (tests/e2e/check_plan.py). EMHASS runs with its API
+# token check on; a second phase gives flexd a wrong token and expects the token reason.
 # Requires docker compose; not part of pytest CI (manual + release gate).
 # KEEP=1 leaves the bundle running for manual inspection.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 COMPOSE=(docker compose -f docker-compose.yml -f tests/e2e/compose.e2e.yml)
+TOKEN="flexd-e2e-only-3f9c1b7a52d84e60"  # same value as in compose.e2e.yml
+WRONG_TOKEN="flexd-e2e-wrong-81d20c6f47ab"
 "${COMPOSE[@]}" up -d --build
 if [ "${KEEP:-0}" != "1" ]; then
   trap '"${COMPOSE[@]}" down -v' EXIT
@@ -18,16 +21,37 @@ published() {
 }
 FLEXD="http://$(published flexd 8321)"
 EMHASS="http://$(published emhass 5000)"
-for i in $(seq 1 30); do
-  curl -fsS "$FLEXD"/healthz >/dev/null 2>&1 && break
-  sleep 2
-done
+wait_for_flexd() {
+  for i in $(seq 1 30); do
+    curl -fsS "$FLEXD"/healthz >/dev/null 2>&1 && break
+    sleep 2
+  done
+}
+# flexd must never log the token it sends; prints the number of log lines that carry it
+assert_not_logged() {
+  local hits
+  hits="$("${COMPOSE[@]}" logs flexd | grep -c -- "$1" || true)"
+  echo "flexd log lines with the token: $hits"
+  [ "$hits" = "0" ] || {
+    echo "FAIL: flexd logged its EMHASS token" >&2
+    exit 1
+  }
+}
+wait_for_flexd
 # EMHASS answers 503 "degraded" until its first run; wait for the server, not for 200.
 for i in $(seq 1 30); do
   code="$(curl -s -o /dev/null -w '%{http_code}' "$EMHASS"/healthz || true)"
   [ "$code" != "000" ] && break
   sleep 2
 done
+
+# the token check must be on, or the run below proves nothing about the header
+code="$(curl -s -o /dev/null -w '%{http_code}' "$EMHASS"/api/v1/plan)"
+[ "$code" = "401" ] || {
+  echo "FAIL: EMHASS answered $code without a token, expected 401" >&2
+  exit 1
+}
+echo "EMHASS without a token: HTTP $code"
 
 # healthz: infra truth regardless of EMHASS configuration state.
 healthz_body="$(curl -fsS "$FLEXD"/healthz)"
@@ -66,5 +90,33 @@ status_body="$(curl -fsS "$FLEXD"/simple/status)"
 }
 
 python tests/e2e/check_plan.py "$FLEXD" 30
+assert_not_logged "$TOKEN"
+
+# wrong token: same stack, flexd recreated; the adopted plan must stay the old one
+generated_at() {
+  curl -fsS "$FLEXD"/api/v1/plan \
+    | python -c 'import json, sys; print(json.load(sys.stdin)["generated_at"])'
+}
+before="$(generated_at)"
+E2E_FLEXD_TOKEN="$WRONG_TOKEN" "${COMPOSE[@]}" up -d --no-deps flexd
+FLEXD="http://$(published flexd 8321)"
+wait_for_flexd
+cycle_body="$(curl -fsS -X POST "$FLEXD"/api/v1/cycle)"
+echo "$cycle_body" | grep -q '"result":"rejected"' || {
+  echo "FAIL: cycle with a wrong token was not rejected — $cycle_body" >&2
+  exit 1
+}
+# sh -c keeps Git Bash from rewriting the container path
+crumb="$("${COMPOSE[@]}" exec -T flexd sh -c 'cat /data/last_cycle.json')"
+echo "$crumb" | grep -q 'EMHASS API token problem (HTTP 401)' || {
+  echo "FAIL: last_cycle.json does not name the token — $crumb" >&2
+  exit 1
+}
+echo "wrong token: $(echo "$crumb" | grep '"reason"')"
+[ "$(generated_at)" = "$before" ] || {
+  echo "FAIL: the adopted plan changed although the token was wrong" >&2
+  exit 1
+}
+assert_not_logged "$WRONG_TOKEN"
 
 echo "E2E OK"
