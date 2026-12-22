@@ -3,7 +3,7 @@
 services:
   sim:
     image: python:3.12-slim
-    command: python -u /sim/sim.py --flexd "${SIM_FLEXD:-}" --cheap "${SIM_CHEAP:-2,3,6,7,20-40}"
+    command: python -u /sim/sim.py --flexd "${SIM_FLEXD:-}" --cheap "${SIM_CHEAP:-2,3,6,7,20-40}" --evcc-cheap "${SIM_EVCC_CHEAP:-}"
     volumes:
       - ./sim.py:/sim/sim.py:ro
       - ${SIM_OUT:-./out}:/out

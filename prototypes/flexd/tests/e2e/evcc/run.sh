@@ -16,7 +16,7 @@ FILES=(-p "flexd-evcc-$MODE" -f compose.yml)
 if [ "$MODE" = run ]; then
   FILES+=(-f compose.flexd.yml)
   export OPTIMIZER_URI=http://flexd:8321 SIM_FLEXD=http://flexd:8321
-  export SIM_CHEAP="${SIM_CHEAP:-1,3,5,7,20-40}"
+  export SIM_CHEAP="${SIM_CHEAP:-1,3,5,7,20-40}" SIM_EVCC_CHEAP="${SIM_EVCC_CHEAP:-8,9}"
 fi
 dc() { docker compose "${FILES[@]}" "$@"; }
 post() { curl -fsS -X "${2:-POST}" "$EVCC/$1" >/dev/null; }
@@ -72,7 +72,7 @@ if [ "$MODE" = record ]; then
 fi
 
 # --- run: car at 40 %, 56 % due at the end of slot 9, 11.04 kWh AC = four full slots.
-# EMHASS sees the cheap slots of SIM_CHEAP, evcc one flat price.
+# Both see the cheap slots of SIM_CHEAP; evcc alone sees SIM_EVCC_CHEAP as cheaper still.
 FLEXD=http://127.0.0.1:18321
 t0="$(curl -fsS "$SIM/state" | grep -o '"t0": [0-9]*' | grep -o '[0-9]*$')"
 slot() { echo $(( ($(date +%s) - t0) / 900 )); }

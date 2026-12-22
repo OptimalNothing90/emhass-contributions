@@ -11,9 +11,10 @@ POST /record/optimize/charge-schedule   stores the body under /out, answers 500
 GET  /healthz
 
 Prices: --cheap names the cheap slots as offsets from the start of the run, so a run sees
-charge and stop slots without waiting for the night. With --flexd only EMHASS learns them;
-evcc sees one flat price. A charger that starts in the cheap slots then follows EMHASS and
-not evcc's own planner.
+charge and stop slots without waiting for the night. --evcc-cheap names slots that only
+evcc sees, at an even lower price: its own planner would charge there first, so a charger
+that starts in the --cheap slots follows EMHASS. The gaps must cost evcc more than the next
+charge slot, or it charges through a gap of one slot (optimizerPlanGap).
 """
 
 import argparse
@@ -32,7 +33,7 @@ VOLT_3P = 690.0
 CAR_WH, CAR_ETA = 60_000.0, 0.9
 BATT_WH, BATT_ETA, BATT_W = 10_000.0, 0.95, 5_000.0
 LOAD_W = 400.0
-CHEAP, NORMAL, EXPORT = 0.10, 0.35, 0.08
+EVCC_CHEAP, CHEAP, NORMAL, EXPORT = 0.05, 0.10, 0.35, 0.08
 
 ap = argparse.ArgumentParser()
 ap.add_argument(
@@ -41,16 +42,24 @@ ap.add_argument(
 ap.add_argument(
     "--cheap", default="2,3,6,7,20-40", help="cheap slots, offset from start"
 )
+ap.add_argument("--evcc-cheap", default="", help="slots only evcc sees as cheapest")
 ap.add_argument("--horizon", type=int, default=48)
 ap.add_argument("--out", default="/out")
 args = ap.parse_args()
 
 OUT = Path(args.out)
 T0 = int(time.time()) // SLOT * SLOT
-cheap: set[int] = set()
-for part in args.cheap.split(","):
-    a, _, b = part.partition("-")
-    cheap |= set(range(int(a), int(b or a) + 1))
+
+
+def slots(text: str) -> set[int]:
+    found: set[int] = set()
+    for part in filter(None, text.split(",")):
+        a, _, b = part.partition("-")
+        found |= set(range(int(a), int(b or a) + 1))
+    return found
+
+
+cheap, evcc_cheap = slots(args.cheap), slots(args.evcc_cheap)
 
 lock = threading.Lock()
 s = {
@@ -74,6 +83,10 @@ def iso(ts: float) -> str:
 
 def price(ts: float) -> float:
     return CHEAP if (int(ts) - T0) // SLOT in cheap else NORMAL
+
+
+def evcc_price(ts: float) -> float:
+    return EVCC_CHEAP if (int(ts) - T0) // SLOT in evcc_cheap else price(ts)
 
 
 def physics() -> None:
@@ -211,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "start": iso(t),
                         "end": iso(t + SLOT),
-                        "value": NORMAL if args.flexd else price(t),
+                        "value": evcc_price(t),
                     }
                     for t in range(start, start + 96 * SLOT, SLOT)
                 ]

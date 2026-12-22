@@ -47,6 +47,18 @@ Real hardware only after the owner's yes, and only when evcc's battery meter has
 capability: in evcc's `GET /api/state` every battery device reports `controllable: false`. Two controllers on one
 house battery is the failure this project has avoided from the start.
 
+## Progress (2026-12-23, not finished)
+
+- Done: recorded requests, adapter behind `evcc_optimizer.enabled`, contract tests, mapping
+  (`audits/2026-12-22-evcc-optimizer-backend.md`, draft with `@@` gaps).
+- Open: the simulated run. Two runs were cut short (a restart, then a shutdown of the machine). Seen
+  so far: evcc accepts the answers and the charger started at 11040 W in the first planned slot. It
+  did not stop in the next slot for at least 3 min 20 s. Likely cause, read in
+  `optimizerPlanGap` and not confirmed: evcc charges through a gap of one slot when its own tariff
+  is no higher there. evcc had a flat price in that run; `sim.py` now gives it prices in the gaps.
+  The changed simulator has not run yet.
+- Next: `SIM_OUT=<dir> tests/e2e/evcc/run.sh run` (2.5 h, Docker), then outcome, queue, board, merge.
+
 ## Done when
 
 - Recorded requests are in `prototypes/flexd/tests/fixtures/evcc/`, without private data.
