@@ -108,6 +108,7 @@ class World:
                 registry=registry,
                 view=self.view,
                 scheduler=self.scheduler,
+                horizon=HORIZON * STEP,
                 clock=self.clock,
             )
         )
@@ -235,6 +236,47 @@ def test_changed_goal_solves_again(world):
     assert len(world.emhass.calls) == 2
 
 
+@pytest.mark.parametrize("car", [{"s_initial": 10000}, {"s_initial": 40000}])
+def test_other_car_in_the_same_place_solves_again(world, car):
+    body, _ = world.replay("plan-0700")
+    world.now += timedelta(minutes=1)
+    world.post(body | {"batteries": [body["batteries"][0] | car, body["batteries"][1]]})
+    assert len(world.emhass.calls) == 2
+
+
+def test_higher_goal_at_the_same_time_solves_again(world):
+    body, _ = world.replay("plan-0700")
+    goal = [wh and 54000 for wh in body["batteries"][0]["s_goal"]]
+    world.now += timedelta(seconds=1)
+    car = body["batteries"][0] | {"s_goal": goal}
+    world.post(body | {"batteries": [car, body["batteries"][1]]})
+    assert len(world.emhass.calls) == 2
+
+
+@pytest.mark.parametrize("goal_kwh", [48, 59.9])
+def test_goal_after_the_horizon_leaves_the_rest_for_later(world, goal_kwh):
+    """12 h horizon, goal in 23.7 h: everything still fits after the horizon."""
+    body, world.now = load("plan-0700")
+    n = len(body["time_series"]["dt"])
+    car = body["batteries"][0] | {"s_goal": [0] * (n - 1) + [goal_kwh * 1000]}
+    resp = world.post(body | {"batteries": [car, body["batteries"][1]]})
+    assert resp.status_code == 200
+    assert world.emhass.calls == []
+
+
+def test_goal_after_the_horizon_asks_for_what_no_longer_fits(world):
+    body, world.now = load("plan-0700")
+    i = 48  # ends 13 min after the horizon
+    car = dict(body["batteries"][0])
+    car["s_goal"] = [0] * i + [48000] + [0] * (len(car["s_goal"]) - i - 1)
+    world.post(body | {"batteries": [car, body["batteries"][1]]})
+    (demand,) = world.registry.list_active(now=world.now)
+    after_h = (body["time_series"]["dt"][0]) / 3600
+    assert demand.energy_target_wh == pytest.approx(
+        24000 / 0.9 - 11040 * after_h, abs=5
+    )
+
+
 def test_unplugged_car_is_withdrawn(world):
     world.replay("plan-0700")
     assert world.registry.list_active(now=world.now)
@@ -284,8 +326,7 @@ def test_length_mismatch_is_400(world):
 @pytest.mark.parametrize(
     ("wanted", "expected"),
     [
-        (400, 0),  # less than half a step at 6 A: leave it
-        (600, 1035),  # more than half: one step at 6 A
+        (50, 1035),  # a rest still takes one step at 6 A
         (1035, 1035),
         (5000, 5000),
         (99999, 4 * 2760),  # no more than the window holds
@@ -297,7 +338,7 @@ def test_reachable_energy(wanted, expected):
 
 def test_reachable_energy_between_step_counts():
     # 10 to 12 kW: one step holds up to 3000 Wh, two steps at least 5000 Wh
-    assert reachable_wh(3800, 10000, 12000, 0.25, 8) == pytest.approx(3000)
+    assert reachable_wh(2900, 10000, 12000, 0.25, 8) == pytest.approx(2900)
     assert reachable_wh(4200, 10000, 12000, 0.25, 8) == pytest.approx(5000)
 
 

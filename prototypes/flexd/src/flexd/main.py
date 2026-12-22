@@ -201,7 +201,12 @@ async def run() -> None:
     if cfg.evcc_optimizer.enabled:
         log.info("evcc optimizer endpoint on: POST /optimize/charge-schedule")
         app.include_router(
-            create_evcc_router(registry=registry, view=view, scheduler=scheduler)
+            create_evcc_router(
+                registry=registry,
+                view=view,
+                scheduler=scheduler,
+                horizon=timedelta(minutes=cfg.timestep_min * cfg.horizon_steps),
+            )
         )
     server = uvicorn.Server(
         uvicorn.Config(

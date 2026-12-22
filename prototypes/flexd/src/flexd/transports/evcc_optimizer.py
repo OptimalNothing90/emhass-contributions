@@ -39,6 +39,8 @@ EVCC_SLOT_S = 900
 DEMAND_TTL = timedelta(minutes=15)
 # below this a planned power is solver noise (evcc's own threshold is 50 W)
 NOISE_W = 1.0
+# a car whose missing energy moves by more than its charging explains has a new task
+ENERGY_SLACK_WH = 500.0
 
 
 class Battery(BaseModel):
@@ -225,12 +227,15 @@ def grid_wh(
 
 
 class EvccOptimizer:
-    def __init__(self, *, registry, view, scheduler, clock=utcnow):
+    def __init__(self, *, registry, view, scheduler, horizon, clock=utcnow):
         self._registry = registry
         self._view = view
         self._scheduler = scheduler
         self._clock = clock
+        self._horizon = horizon  # what EMHASS plans ahead
         self._solved: dict[str, tuple] = {}  # demand id -> the task its slot answers
+        # demand id -> (time, missing Wh) of the last answered call
+        self._missing: dict[str, tuple[datetime, float]] = {}
 
     async def answer(self, req: OptimizationInput) -> dict:
         houses = [b for b in req.batteries if b.is_house]
@@ -246,8 +251,13 @@ class EvccOptimizer:
             for i, b in enumerate(req.batteries)
             if not b.is_house and (task := car_task(b, edges, req.eta_c))
         }
+        missing = {k: t["energy_target_wh"] for k, t in tasks.items()}
+        self._leave_for_later(tasks, now)
         self._withdraw_except(set(tasks))
+        if self._changed(missing, tasks, now):
+            self._solved = {}
         await self._plan(tasks, now)
+        self._missing = {k: (now, wh) for k, wh in missing.items()}
 
         plan, mapping, _ = self._view.snapshot()
         series = None
@@ -287,6 +297,31 @@ class EvccOptimizer:
             "grid_import_overshoot": [0.0] * len(net),
             "grid_export_overshoot": [0.0] * len(net),
         }
+
+    def _leave_for_later(self, tasks: dict[str, dict], now: datetime) -> None:
+        """A goal after EMHASS's horizon: ask only for what the time after it cannot
+        deliver. evcc does the same at the end of its own horizon (applyPlanGoal)."""
+        for demand_id, task in list(tasks.items()):
+            after = task["deadline"] - (now + self._horizon)
+            hours = max(0.0, after.total_seconds() / 3600)
+            task["energy_target_wh"] -= task["nominal_power_w"] * hours
+            if task["energy_target_wh"] <= 0 or (
+                task.get("window_start", now) >= now + self._horizon
+            ):
+                del tasks[demand_id]
+
+    def _changed(self, missing: dict, tasks: dict, now: datetime) -> bool:
+        """The ids are positions: another car can move up to one, and a goal can change
+        while its time stays. Both show as energy that charging does not explain."""
+        for demand_id, task in tasks.items():
+            if demand_id not in self._missing:
+                continue
+            then, before = self._missing[demand_id]
+            charged = task["nominal_power_w"] * (now - then).total_seconds() / 3600
+            moved = before - missing[demand_id]
+            if not -ENERGY_SLACK_WH <= moved <= charged + ENERGY_SLACK_WH:
+                return True
+        return False
 
     def _withdraw_except(self, keep: set[str]) -> None:
         gone = [
@@ -352,10 +387,16 @@ class EvccOptimizer:
         raise NoAnswer(f"no EMHASS plan: {result}" + (f" ({reason})" if reason else ""))
 
 
-def create_evcc_router(*, registry, view, scheduler, clock=utcnow) -> APIRouter:
+def create_evcc_router(
+    *, registry, view, scheduler, horizon: timedelta, clock=utcnow
+) -> APIRouter:
     router = APIRouter()
     optimizer = EvccOptimizer(
-        registry=registry, view=view, scheduler=scheduler, clock=clock
+        registry=registry,
+        view=view,
+        scheduler=scheduler,
+        horizon=horizon,
+        clock=clock,
     )
 
     @router.post("/optimize/charge-schedule")

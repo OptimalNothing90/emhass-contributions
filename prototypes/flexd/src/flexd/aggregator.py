@@ -85,18 +85,15 @@ def grid_anchor(now: datetime, timestep_min: int, ts_round: str) -> datetime:
 def reachable_wh(
     wanted: float, p_min: float, p_max: float, step_h: float, steps: int
 ) -> float:
-    """The energy next to `wanted` that a load drawing either nothing or p_min..p_max
-    can take in at most `steps` steps. EMHASS treats the energy as an equality, so an
-    unreachable amount (less than one step at p_min, or more than the window holds)
-    makes the plan for the whole house infeasible (audits/2026-12-22-ev-model-choice.md,
-    scenarios d and h)."""
+    """`wanted`, moved to what a load drawing either nothing or p_min..p_max can take
+    in at most `steps` steps. EMHASS treats the energy as an equality, so an unreachable
+    amount (less than one step at p_min, or more than the window holds) makes the plan
+    for the whole house infeasible (audits/2026-12-22-ev-model-choice.md, d and h).
+    Rounds up: a rest rounded away would leave the goal unmet, while a consumer that
+    reports its remaining energy stops by itself when it is done."""
     wanted = min(wanted, steps * p_max * step_h)
     k = max(1, math.ceil(wanted / (p_max * step_h) - 1e-9))
-    lowest = k * p_min * step_h
-    if wanted >= lowest:
-        return wanted
-    below = (k - 1) * p_max * step_h
-    return lowest if lowest - wanted <= wanted - below else below
+    return max(wanted, k * p_min * step_h)
 
 
 def build_runtimeparams(
