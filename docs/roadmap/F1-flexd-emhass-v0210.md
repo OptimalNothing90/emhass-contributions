@@ -49,3 +49,32 @@ authentication. Everyone who runs flexd is blocked from updating EMHASS, so this
 - `bash tests/e2e/test_compose_smoke.sh` passes against the `v0.21.0` image with authentication on.
 - The same E2E stack with a wrong token on flexd reports the token reason instead of adopting.
 - `docker compose logs flexd | grep -c <test token>` prints `0`.
+
+## Outcome
+
+2026-12-22, branch `fix/flexd-emhass-v0210`, on `main` as `232cbb0`.
+
+- `python -m pytest -q` in the package's venv: `440 passed, 1 warning` (411 before). New tests cover
+  the header on POST and GET, no header without a token, `1.0` to `1.10` adopted, `2.0` rejected with
+  the version, 401 and 503 reasons, and that no configuration error shows the token.
+- `bash tests/e2e/test_compose_smoke.sh` against `ghcr.io/davidusb-geek/emhass:v0.21.0`: `E2E OK`.
+  Authentication was on: `EMHASS without a token: HTTP 401`. The adopted plan:
+  `PASS (c) plan adopted: state='ok' generated_at='2026-12-22T22:25:14Z' schema='1.2'`.
+- Same stack, wrong token on flexd (second phase of the script): cycle `rejected`, adopted plan
+  unchanged, `last_cycle.json` says `EMHASS API token problem (HTTP 401): the token flexd sent was
+  refused; ...`.
+- Token in the flexd log: `flexd log lines with the token: 0`, for the right and the wrong token.
+
+Decisions:
+
+- A token problem keeps the state `rejected`; the reason tells it apart. Clients know the state
+  already and need no change. Every `rejected` cycle now has a reason.
+- A 503 counts as a token problem only when the body is the one from EMHASS's token check. Any other
+  503 stays `down`.
+- `EMHASS_API_TOKEN` may stay empty in compose, so that a flexd in front of an EMHASS without
+  authentication still starts. The bundled EMHASS then rejects flexd with the token reason.
+- `.gitignore` did not ignore `flexd.yaml`, because of a comment behind the pattern. Fixed, and `.env`
+  added, since both can hold the token.
+
+Not run: MQTT delivery of the reason in the E2E (the broker is off there; unit tests cover it) and the
+503 case against a real EMHASS.
