@@ -30,7 +30,9 @@ Anything not verified is listed under "Open questions" at the end rather than st
   - **Shipped since the last revision:** availability, target and discharge budget per battery
     (0.18.8), availability per load (0.18.9), a discharge-only mask, a soft SOC reserve and power
     budgets with batteries and weights (0.19.0). What used to be "phase 2 (proposed)" is now the
-    battery route, and the columns of the mapping summary are rewritten.
+    battery route.
+  - **Mapping summary rebuilt** as two tables: the EMHASS payload per requirement and whether it
+    was run, and what evcc and flexd do today as opposed to what is asked for.
   - **Still open in EMHASS:** minimum charge power for a battery (R10), energy used while away
     (R5), a reported shortfall (R16), a grid rule per tier or per battery (R21), and a rule that
     keeps the house battery out of the car (new note in R17).
@@ -42,9 +44,6 @@ Anything not verified is listed under "Open questions" at the end rather than st
     Wh, not kWh (R8, R18, R20). evcc's own schema said kWh until it was fixed; the code published
     Wh on 0.315.2 as well.
   - **Closed:** Q5 (names shipped) and Q6 (answered by a run).
-
-## Changelog
-
 - **2026-11-05.** Q9 answered by one installation (LesIT1's comment of 2026-11-04 in #1): the
   grid rule of a tier reads the SOC the plan reaches, not the SOC at solve time; R21 item 3 now
   points to that answer. No number was changed or reused.
@@ -557,8 +556,9 @@ limit can trim the EV's current below the plan without anyone deciding to.
   to the live charge power.
 - Lifecycle layer: accrues from the adopted plan (plan-slot overlap scaled by power ratio), but
   only for standing demands. A one-off demand, such as a car, does not count what it received:
-  the consumer has to refresh the remaining energy, or the full amount is asked for again (RFC
-  0001, known limitations). Requirement: a measured value takes precedence when present, and
+  the consumer has to register the demand again (PUT) with the remaining energy, or the full
+  amount is asked for again (RFC 0001, known limitations). A plain refresh only extends the
+  expiry. Requirement: a measured value takes precedence when present, and
   refresh accepts a measured delivered energy and `current_power_w` (exists) from the executor
   (field names in RFC 0001).
 
@@ -661,7 +661,8 @@ grid allowed; tier 2 = target at the desired SOC, no deadline, grid not allowed.
   - ceiling: `battery_maximum_state_of_charge`;
   - surplus without a deadline: `soc_final` at the current SOC plus a
     `battery_soc_final_reward_factor` above 0. In the PV scenario it took 13.5 kWh of surplus and
-    named no amount (measured). The factor applies to every battery in the house, and all ten
+    named no amount (measured). It is a price signal, not a "PV only" rule: with a high last
+    price in the horizon, charging from a cheap grid pays as well. The factor applies to every battery in the house, and all ten
     charging steps were below 6 A (R10).
 - **Open:** the grid rule. `set_nocharge_from_grid` is one switch for all batteries together, not
   per battery, per step or per tier. The EMHASS power balance does not attribute energy to
@@ -709,35 +710,62 @@ energy.
 
 ## Mapping summary
 
-"Checked on" says the evcc release the evcc column was read on: `0.321` = 0.321.1 (me),
-`0.315` = LesIT1 on tag 0.315.2 (see "evcc versions per field"). The EMHASS columns are
-`v0.21.0`. "Open" is what neither route can express. The former column "phase 2 (proposed)" is
-gone, because most of it shipped.
+Who does what today. The first table is EMHASS, the second is evcc and the lifecycle layer.
+R3, R9 (now R21) and R11 to R13 (now RFC 0001) are left out where they add nothing.
 
-| Requirement | evcc | Checked on | EMHASS, load route | EMHASS, battery route | Open in EMHASS | Lifecycle layer |
-|---|---|---|---|---|---|---|
-| R1 charge-only | no loadpoint discharge API; `d_max` 0 in the optimizer request | 0.321 | by construction | `battery_discharge_availability` or `battery_discharge_power_max` 0 for the car | the default is not off | `type: ev` |
-| R2 arrival | `connected`, `connectedDuration` | 0.321 | `start_timesteps_of_each_deferrable_load`, `def_availability` | `battery_availability` | | `window_start` |
-| R3 departure, target | folded into R21; evcc sends `s_goal` | 0.321 | | | | |
-| R4 several windows | repeating plans (departures only) | 0.321 | `def_availability`, one shared energy target | `battery_availability` | SOC of the second window (R5) | one window per demand |
-| R5 energy while away | `vehicleSoc` (float) on return, `vehicleRange` | 0.321, 0.315 for type | none | none, SOC is frozen | trip energy or SOC on return | consumer estimate |
-| R6 SOC, observation time, staleness per source | `vehicleSoc` (0 after disconnect since 0.319.1); no published timestamp (Q1); poll modes; no forced read | 0.321, 0.315 | none (consumer converts) | `soc_init` per battery | not a core matter | `soc_percent`, observation time, source, per-source max age (proposed) |
-| R7 usable capacity | `vehicles.<name>.capacity` kWh, `limitSoc` (0 = unset), `vehicleLimitSoc`, `effectiveLimitSoc`, `limitEnergy` | 0.321, 0.315 | none (consumer clips) | `battery_nominal_energy_capacity`, `battery_maximum_state_of_charge` | | clip, reason in RFC 0001 |
-| R8 losses | `chargedEnergy` (Wh) meter-side vs `vehicleSoc` | 0.321 | `overhead_power_of_deferrable_loads`, no proportional loss | `battery_charge_efficiency` | proportional loss of a load | `charge_efficiency` (proposed) |
-| R9 target per departure | folded into R21; evcc sends one `s_goal` per plan occurrence | 0.321 | | | several targets per battery and run | |
-| R10 min/max power, "off or at least p_min" | `minCurrent`, `maxCurrent`, `effectiveMinCurrent`, `effectiveMaxCurrent`, `phasesActive` | 0.321 | `nominal_power_of_deferrable_loads`, `minimum_power_of_deferrable_loads` | `battery_charge_power_max` only | **minimum charge power of a battery**; the 1p/3p gap | `nominal_power_w`, `p_min_w`, `modulating` |
-| R11 phase switching | moved to RFC 0001 | | | | | |
-| R12 current steps | moved to RFC 0001 | | | | | |
-| R13 interruptibility, wakes | moved to RFC 0001 | | | | | |
-| R14 no telemetry | `limitEnergy`, `planEnergy`, null `chargeRemainingEnergy`; `vehicleSoc` 0 = unknown | 0.321, 0.315 for 0 | energy-based plan | needs a SOC | | unknown-SOC flag (RFC 0001) |
-| R15 late arrival | `connected`, `planOverrun` | 0.321 | window moves, caller cuts the energy | mask moves, `soc_final` stays feasible | shortfall in the result | truncation flag (RFC 0001) |
-| R16 never infeasible | `planOverrun` | 0.321 | hard energy, lifecycle layer pre-shrinks | `soc_final` soft; `soc_target` hard | soft target at a chosen step, reported shortfall | reason vocabulary in RFC 0001 |
-| R17 responsibilities | `mode/{now\|off}`, `maxcurrent`, `minsoc`; `smartCostLimit`, `batteryBoost`, automatic mode off; evcc plans read, never written | 0.321; `minsoc` also 0.315 | `P_deferrable{n}`, `def_current_power` | `P_batt_{k}` | rule against house battery feeding the car | override detection in RFC 0001 |
-| R18 feedback | `chargedEnergy`, `sessionEnergy` (Wh), `chargePower` | 0.321 | `def_current_power` (0 or at least the minimum power), `def_current_state` | measured `soc_init` | pin to the live power of a battery | measured delivered energy (RFC 0001) |
-| R19 time zones | RFC 3339; repeating plans in the instance's `timezone` | 0.321 | `time_zone`, slot indices | same | | tz-aware, UTC internal |
-| R20 units | kWh, Wh, W, A, percent (`vehicleSoc` float) | 0.321 | Wh, W, slots | Wh, W, fraction, slots | | Wh, W, percent in, fraction out |
-| R21 tiers | `minSoc` (floor), `limitSoc` (ceiling), `effectivePlanTime`/`effectivePlanSoc` read only; no per-tier grid rule | 0.321, 0.315 for `minSoc` and `limitSoc` | exact energy, no upper-bound tier | floor: `soc_target` or `soc_final`; ceiling: `battery_maximum_state_of_charge`; surplus: `battery_soc_final_reward_factor` (all batteries) | **grid rule per tier or battery** (`set_nocharge_from_grid` is one switch) | a demand without a deadline (not representable today) |
-| R22 shared import cap | circuits, per-phase limits | 0.321 | `maximum_power_from_grid` scalar or per-step list; `deferrable_load_groups` for a circuit | same | true per-phase limits | check on plan import |
+### What EMHASS `v0.21.0` can do, and the payload for it
+
+In the examples the lists of the load route hold the car only, and the lists of the battery route
+hold the house battery first and the car second. Masks are shortened. "Run" says whether the
+payload was solved on 0.21.0: *yes* means in [`audits/ev-model/run.py`](../audits/ev-model/run.py)
+or in a separate run for this revision.
+
+| Requirement | Load route | Battery route | Run | Open in EMHASS |
+|---|---|---|---|---|
+| R1 charge-only | nothing to send | `battery_discharge_availability: [null, 0]` or `battery_discharge_power_max: [5000, 0]` | yes | discharging is on by default for a battery |
+| R2 arrival | `start_timesteps_of_each_deferrable_load: [s]` or `def_availability: [[0, 0, 1, ...]]` | `battery_availability: [null, [0, 0, 1, ...]]` | yes | |
+| R3, R21 target by a departure | `operating_hours_of_each_deferrable_load: [Wh AC / nominal W]`, `end_timesteps_of_each_deferrable_load: [d]` (hard) | mask 0 from step d on, plus `soc_final: [0.5, 0.8]` (soft) or `soc_target: [null, 0.8]` (hard) | yes | soft target at a chosen step |
+| R4 several windows | `def_availability: [[1, 1, 0, 0, 1, ...]]`, one energy for all windows | same pattern in `battery_availability` | yes | SOC of the second window (R5) |
+| R5 energy while away | none | none, the SOC is frozen | no | trip energy or SOC on return |
+| R6 current SOC | none, the caller converts it to energy | `soc_init: [0.5, 0.4]` | yes | not a core matter: age and source |
+| R7 usable capacity | none, the caller cuts the energy | `battery_nominal_energy_capacity: [10000, 60000]`, `battery_maximum_state_of_charge: [1.0, 0.8]` | yes | |
+| R8 losses | none, the caller divides by the efficiency; `overhead_power_of_deferrable_loads` for a constant loss (not run) | `battery_charge_efficiency: [0.95, 0.9]` | yes | proportional loss of a load |
+| R9 target per departure | one load per departure | one target step per battery and run | no | several targets per battery |
+| R10 off or at least p_min | `nominal_power_of_deferrable_loads: [11040]`, `minimum_power_of_deferrable_loads: [4140]`, `treat_deferrable_load_as_semi_cont: [false]` | `battery_charge_power_max: [5000, 11040]`, maximum only | yes | **minimum charge power of a battery**; the 1p/3p gap |
+| R14 no SOC | an assumed energy, as in R3 | not usable without a SOC | no | |
+| R15 late arrival | window as in R2, and the caller cuts the hours to it | mask as in R2, `soc_final` stays feasible | yes | shortfall in the result |
+| R16 never infeasible | only if the caller cuts the hours first | with `soc_final`; `soc_target` can be infeasible | yes | reported shortfall |
+| R17 result | `P_deferrable{n}` | `P_batt_{k}`, `SOC_opt_{k}` | yes | house battery feeding the car (workaround in R17) |
+| R18 feedback | `def_current_power: [W]`, 0 or at least the minimum power | measured `soc_init` | yes | pin to the live power of a battery |
+| R19, R20 time and units | slot indices, W, hours | slot indices, W, Wh, fraction | yes | |
+| R21 surplus without a deadline | none | `soc_final` at the current SOC, `battery_soc_final_reward_factor: 0.6` (all batteries) | yes | **grid rule per tier or battery**: `set_nocharge_from_grid` is one switch |
+| R22 shared import cap | `maximum_power_from_grid: 17000`, or a list per step (not run); `deferrable_load_groups: [{"names": ["deferrable0"], "max_power": 11000}]` for a circuit | the same grid limit; a group needs a deferrable load as a member | yes | per-phase limits |
+
+### What evcc and the lifecycle layer do
+
+The evcc columns were read on 0.321.1 (rows marked `0.315` also on that release by LesIT1).
+"flexd today" is the prototype in `prototypes/flexd/` as it is on `main`, not what the
+requirement asks for. The last column is what is missing there.
+
+| Requirement | evcc supplies | evcc carries out | flexd today | Missing in flexd |
+|---|---|---|---|---|
+| R1 charge-only | no loadpoint discharge API | charges only | load route, so by construction | |
+| R2 arrival | `connected`, `connectedDuration` | | `window_start` | |
+| R3, R21 target by a departure | `effectivePlanTime`, `effectivePlanSoc` (read only) | holds `minSoc` as a floor and `limitSoc` as a ceiling by itself (0.315) | one `energy_target_wh` and one required `deadline` per demand | SOC target; a demand without a deadline |
+| R4 several windows | repeating plans (departures only) | | one window per demand | several windows |
+| R5 energy while away | `vehicleSoc` on return, `vehicleRange` | | none, the consumer estimates | |
+| R6 SOC with age and source | `vehicleSoc` (0 after a disconnect), no timestamp (Q1) | polls the vehicle by its own rules | none, no SOC field | `soc_percent`, observation time, source, age limit per source (proposed) |
+| R7 usable capacity | `vehicles.<name>.capacity`, `limitSoc`, `vehicleLimitSoc`, `effectiveLimitSoc`, `limitEnergy` (0.315) | stops at `effectiveLimitSoc` | none, takes the energy as given | cut to the usable capacity, with a reason |
+| R8 losses | `chargedEnergy` (Wh, at the meter) | | the energy is AC by definition | `charge_efficiency` (proposed) |
+| R10 power limits | `effectiveMinCurrent`, `effectiveMaxCurrent`, `phasesActive` | sets current and phases inside its limits | `nominal_power_w`, `modulating` | `p_min_w` is stored and not sent to EMHASS |
+| R14 no SOC | `vehicleSoc` 0, `limitEnergy`, `planEnergy` | | works, energy only | flag for the unknown SOC |
+| R15 late arrival | `connected`, `planOverrun` | | cuts the energy to the window, flag `truncated` | shortfall in Wh |
+| R16 never infeasible | `planOverrun` | | same cut; `unschedulable` for a closed window | grid limits are not considered |
+| R17 responsibilities | modes and limits set by the person | `mode/{now\|off}`, `maxcurrent`, sent by the consumer's glue | publishes a setpoint per demand, commands nothing | override detection |
+| R18 feedback | `chargedEnergy`, `sessionEnergy` (Wh), `chargePower` | | `current_power_w` becomes `def_current_power` | delivered energy of a one-off demand |
+| R19, R20 time and units | RFC 3339; repeating plans in the instance's `timezone`; kWh, Wh, W, A, percent | | datetimes with offset, UTC inside; Wh and W | |
+| R21 grid rule | none per tier | | none | tiers, grid rule |
+| R22 shared import cap | circuits, per-phase limits | trims the current below the plan | passes `maximum_power_from_grid` through when the user supplies it | check of the planned import |
 
 ## Open questions
 

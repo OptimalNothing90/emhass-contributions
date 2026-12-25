@@ -14,11 +14,8 @@
   the federated backend with its participant API (0.19.0) have shipped, so the what-if question
   is unblocked. "One caller per EMHASS instance" is now a rule with its own section, including
   the built-in scheduler upstream plans in #1493. The EV mapping follows the measured choice of
-  model. New: evcc's optimizer interface as a possible source of EV demands, and two limitations
+  model. New: evcc's optimizer interface as a possible source of EV demands, and the limitations
   that work on the prototype showed.
-
-## Changelog
-
 - **2026-11-04.** New section "Executor concerns moved from ev-requirements.md": phase
   switching, current steps, interruptibility and wakes, override detection, and the transport
   and reason vocabulary left `docs/ev-requirements.md`, which is now the modelling contract
@@ -364,7 +361,10 @@ The target is **request-bound results** for live solves: a solve that returns it
 own response, or a plan store keyed by a run id that the response names. The dry run returns its
 plan in the response, which settles the non-persisting case. For live solves the gap remains at
 `v0.21.0`: EMHASS gives every stored plan an internal `plan_id`, but `GET /api/v1/plan` removes it
-from the answer. Until that changes, the sidecar uses an interim
+from the answer. A sidecar can narrow the gap without a core change:
+`GET /api/v1/last-run` names the action and shares its timestamp with the plan of the same run, so
+reading it after the POST shows whether the plan is new and which action made it. The prototype
+does not do that yet (roadmap F6). It uses an interim
 guard: it adopts a plan only if `status` is `ok`, the schema version is known, and
 `generated_at` is strictly newer than the last adopted plan's. The guard rejects a re-served
 plan; it cannot tell two fresh plans from two callers apart, which is why "One caller per EMHASS
@@ -447,12 +447,16 @@ This RFC delivered **N1**. The rest is sequenced, not bundled:
   several windows per load since 0.18.9 (`def_availability`); the sidecar still takes one window
   per demand. Energy used while away stays open in both models (synthesis F10).
 - **One-off demands do not count what they received.** Only standing demands subtract delivered
-  energy. A one-off demand whose consumer does not refresh the remaining energy asks for the full
-  amount again on every cycle: a 1.4 kWh dishwasher job was given 11.0 kWh in a rolling
+  energy. A one-off demand asks for the full amount again on every cycle unless its consumer
+  registers it again with the remaining energy (a refresh only extends the expiry): a 1.4 kWh dishwasher job was given 11.0 kWh in a rolling
   simulation (`audits/2026-12-25-appliance-model.md`). Machines with a program are not to be
   controlled by the sidecar; the plan for them is a suggested start time (roadmap A1).
-- **The minimum power is stored and not sent.** The prototype keeps `p_min_w` but does not pass
-  it as `minimum_power_of_deferrable_loads`, so a `modulating` car can still get steps below 6 A.
+- **Some fields are stored and not honoured.** The prototype keeps `p_min_w` but does not pass it as
+  `minimum_power_of_deferrable_loads`, so a `modulating` car can still get steps below 6 A.
+  `interruptible` and `priority` have no effect either (roadmap F6, F2, A1).
+- **The state after a rejected cycle is too friendly.** `/simple/status` keeps answering `ok` while
+  the old plan is young, and MQTT repeats the old setpoints. This and the loose binding between
+  request and plan have to be fixed before the sidecar drives real hardware (roadmap F6).
 - **The sidecar must own the instance's deferrable loads.** It sets
   `number_of_deferrable_loads` to its own demands, so loads from EMHASS's configuration drop out,
   and it does not solve without a demand (roadmap F4).
