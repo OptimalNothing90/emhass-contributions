@@ -369,6 +369,24 @@ def test_a_kind_brings_its_times(browser, tmp_path):
         assert len(saved["definition"]["deadline_rules"]) == 2
 
 
+def test_naming_what_the_meter_has_seen(browser, tmp_path):
+    from tests.test_metering import CURVES, machine, play
+
+    house = House(tmp_path, [machine("washer", "eco", "cotton")])
+    play(house, "washer", CURVES["washer"]["cotton-60"], house.now)
+    with visit(browser, house, at="#machines") as page:
+        page.get_by_text("Seen by the power meter").wait_for()
+        page.get_by_label("This was the program").fill("Cotton")
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("Saved.").wait_for()
+        (washer,) = house.actions.list_devices()
+        (group,) = washer["learned"]
+        assert (group["id"], group["used"]) == ("cotton", True)
+        page.get_by_role("button", name="Remove: cotton").click()
+        page.get_by_text("Seen by the power meter").wait_for(state="detached")
+        assert house.actions.list_devices()[0]["learned"] == []
+
+
 def test_changing_a_name_changes_nothing_else(browser, tmp_path):
     house = House(tmp_path, [])
     house.actions.save_device("washer", {"type": "washing-machine"})

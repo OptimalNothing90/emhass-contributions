@@ -60,6 +60,17 @@ NOTES = {
         "and whether everything works, with what to do if not. No setup, nothing loaded "
         "from other servers, and only the public API behind it."
     ),
+    "A2": (
+        "From a suggested time to a running machine: blueprints for Home Assistant, flows "
+        "for Node-RED, addresses for Loxone. A message with the delay to set, or a Home "
+        "Connect machine that gets the start as its own timer. Tested in both programs "
+        "against stand-in machines. Waits for the owner's first real run."
+    ),
+    "A3": (
+        "flexd learns programs from a power meter: it knows when a machine runs, keeps "
+        "the course of each run, and plans with it once somebody has said which program "
+        "it was. Readings over MQTT, REST or a plain address, no settings."
+    ),
     "F5": (
         "flexd can be opened to the home network: one switch per port, an optional API "
         "token, foreign web pages and unknown host names refused, and a bundled broker "

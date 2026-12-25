@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from flexd.actions import Actions
 from flexd.errors import Refused
-from flexd.models import ID_PATTERN, Demand
+from flexd.models import ID_PATTERN, MAX_POWER_W, Demand
 from flexd.transports.simple_api import create_simple_router
 
 SOURCE = Field(pattern=ID_PATTERN)
@@ -86,6 +86,19 @@ class Running(BaseModel):
     source: str = SOURCE
     started_at: str | None = None  # ISO 8601 with an offset; now when left out
     program: str | None = None  # only for a run nobody announced
+
+
+class Power(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    watts: float = Field(ge=0, le=MAX_POWER_W, allow_inf_nan=False)
+    at: str | None = None  # ISO 8601 with an offset; now when left out
+
+
+class LearnedName(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    program: str = Field(pattern=ID_PATTERN)
 
 
 def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
@@ -178,6 +191,22 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     def explain(device: str):
         """The newest need of the device, what its run costs at other times, and why."""
         return actions.explain(device)
+
+    @app.post("/api/v1/devices/{device}/power", status_code=204)
+    def power(device: str, body: Power):
+        """A reading of the machine's meter, whenever there is one. flexd knows from it when
+        the machine runs, and learns its programs."""
+        actions.reading(device, body.watts, body.at)
+
+    @app.put("/api/v1/devices/{device}/learned/{learned}")
+    def name_learned(device: str, learned: str, body: LearnedName):
+        """These runs were this program."""
+        return actions.name_learned(device, learned, body.program)
+
+    @app.delete("/api/v1/devices/{device}/learned/{learned}", status_code=204)
+    def forget_learned(device: str, learned: str):
+        actions.forget_learned(device, learned)
+        return Response(status_code=204)
 
     @app.get("/api/v1/needs")
     def list_needs(ended: bool = False):

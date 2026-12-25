@@ -239,6 +239,7 @@ def test_the_broker_only_lets_flexd_write_a_plan():
         "topic write flexd/demands/+/+/delete",
         "topic write flexd/demands/+/+/refresh",
         "topic write flexd/templates/+/+/start",
+        "topic write flexd/devices/+/+/power",
     ]
     conf = (FLEXD / "mosquitto" / "mosquitto.conf").read_text(encoding="utf-8")
     assert "allow_anonymous false" in conf

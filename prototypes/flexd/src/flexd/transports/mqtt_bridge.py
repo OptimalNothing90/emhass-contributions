@@ -100,7 +100,12 @@ class MqttBridge:
     async def _start(self, source: str, template_id: str, payload: str) -> None:
         self._actions.start_template(template_id, source)
 
+    async def _power(self, source: str, device: str, payload: str) -> None:
+        # the end of a run is written to the disk
+        await asyncio.to_thread(self._actions.reading, device, float(payload))
+
     _INTAKE = {
+        ("devices", "power"): _power,
         ("demands", "set"): _set,
         ("demands", "refresh"): _refresh,
         ("demands", "delete"): _delete,

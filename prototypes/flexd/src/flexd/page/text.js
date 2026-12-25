@@ -32,6 +32,7 @@ export const TEXT = {
     own_rules: "Times of its own, by the hour it is loaded", loaded_from: "Loaded from", loaded_to: "to", add_rule: "Another time",
     quiet_times: "Quiet times", quiet_why: "It does not run then. For a dryer the night is a good idea.", from: "From", to: "To",
     add_quiet: "Add a quiet time", save: "Save",
+    seen_programs: "Seen by the power meter", seen_runs: "{0} times", this_was: "This was the program", own_course_counts: "your own course of power counts",
     // health
     all_good: "Everything is working.", problem: "Something needs attention", what_to_do: "What to do", details: "Details from flexd",
     emhass: "EMHASS", answers: "answers", silent: "does not answer", last_plan: "Last plan", last_try: "Last attempt",
@@ -72,6 +73,7 @@ export const TEXT = {
     own_rules: "Eigene Zeiten, je nach Stunde des Beladens", loaded_from: "Beladen von", loaded_to: "bis", add_rule: "Weitere Zeit",
     quiet_times: "Ruhezeiten", quiet_why: "Dann läuft es nicht. Beim Trockner ist die Nacht eine gute Wahl.", from: "Von", to: "Bis",
     add_quiet: "Ruhezeit hinzufügen", save: "Speichern",
+    seen_programs: "Vom Stromzähler gesehen", seen_runs: "{0}-mal", this_was: "Das war das Programm", own_course_counts: "dein eigener Leistungsverlauf zählt",
     all_good: "Alles läuft.", problem: "Hier stimmt etwas nicht", what_to_do: "Was zu tun ist", details: "Einzelheiten von flexd (englisch)",
     emhass: "EMHASS", answers: "antwortet", silent: "antwortet nicht", last_plan: "Letzter Plan", last_try: "Letzter Versuch",
     never: "noch keiner", usable_until: "gilt bis {0}", solve_now: "Jetzt planen", solving: "Plane. Das kann einige Minuten dauern.",

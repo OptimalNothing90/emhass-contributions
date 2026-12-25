@@ -197,5 +197,8 @@ Behaviour that changes for existing installations:
 - flexd answers at `/mcp` for agents ([guide](docs/clients/agents.md)), behind the same token and host checks as
   the REST API.
 
+- Readings of a power meter per machine ([guide](docs/devices.md#let-a-power-meter-find-the-programs)). A device in
+  `GET /api/v1/devices` also has `learned`. The bundled broker lets clients write `flexd/devices/+/+/power`.
+
 New, and nothing changes until you use it: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`,
 `devices`, `power_groups`, `api_token`. Every setting that is a single value has an environment name now.

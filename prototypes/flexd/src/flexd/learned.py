@@ -1,0 +1,192 @@
+"""Programs flexd has seen on a power meter, per device, in learned.json.
+
+Runs that are the same program are kept together: by the program somebody named, else by
+length and energy. The typical one of a group is a run that has happened, the one with
+the middle energy; an average of several would smear the heating peaks.
+"""
+
+import logging
+import re
+import threading
+from datetime import timedelta
+from functools import cached_property
+from itertools import accumulate, zip_longest
+from pathlib import Path
+
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    model_validator,
+)
+
+from flexd.errors import Invalid, Unknown
+from flexd.metering import BIN, BIN_H, Run
+from flexd.models import ID_PATTERN
+from flexd.needs import MAX_DURATION_MIN, Program
+from flexd.storage import read_json, write_json
+
+log = logging.getLogger(__name__)
+
+RUNS = 5  # kept per group
+GROUPS = 20  # per device; the one not seen for longest makes room
+
+
+class SeenRun(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ended_at: AwareDatetime
+    minutes: float = Field(gt=0)
+    profile_w: list[float]  # mean power per metering.BIN
+
+    @property
+    def energy_wh(self) -> float:
+        return sum(self.profile_w) * BIN_H
+
+    def is_like(self, other: "SeenRun") -> bool:
+        """The same program, with other laundry and colder water: about as long, as much
+        energy, and at no moment far apart in what they have drawn until then."""
+        longer = max(self.minutes, other.minutes)
+        more = max(self.energy_wh, other.energy_wh)
+        apart = max(
+            abs(a - b)
+            for a, b in zip_longest(
+                accumulate(self.profile_w),
+                accumulate(other.profile_w),
+                fillvalue=more / BIN_H,
+            )
+        )
+        return (
+            abs(self.minutes - other.minutes) <= max(10, 0.1 * longer)
+            and abs(self.energy_wh - other.energy_wh) <= max(50, 0.15 * more)
+            and apart * BIN_H <= max(50, 0.2 * more)
+        )
+
+    def as_program(self, name: str) -> Program:
+        step = BIN / timedelta(minutes=1)
+        return Program(
+            id=name, profile_w=self.profile_w, step_min=step, origin="learned"
+        )
+
+    @model_validator(mode="after")
+    def _can_be_planned(self):
+        self.as_program("check")  # also for a file somebody has edited
+        return self
+
+
+class Group(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=ID_PATTERN)  # the program's name once somebody gave one
+    named: bool = False
+    runs: list[SeenRun] = Field(min_length=1)
+
+    @cached_property
+    def typical(self) -> SeenRun:
+        by_energy = sorted(self.runs, key=lambda r: r.energy_wh)
+        return by_energy[len(by_energy) // 2]
+
+    @cached_property
+    def program(self) -> Program:
+        return self.typical.as_program(self.id)
+
+    def with_runs(self, runs: list[SeenRun]) -> "Group":
+        kept = sorted(self.runs + runs, key=lambda r: r.ended_at)[-RUNS:]
+        return Group(id=self.id, named=self.named, runs=kept)
+
+
+_FILE = TypeAdapter(dict[str, list[Group]])
+
+
+class Learned:
+    def __init__(self, path: Path | None):
+        # runs end in the thread of a reading, names come from REST
+        self._lock = threading.RLock()
+        self._path = path  # None: only until the next start
+        self._groups: dict[str, list[Group]] = (
+            path and read_json(path, _FILE.validate_python)
+        ) or {}
+
+    def of(self, device: str) -> list[Group]:
+        return self._groups.get(device, [])
+
+    def add(self, device: str, run: Run, program: str | None) -> None:
+        """`program`: the one somebody chose for this run, None when nobody did."""
+        with self._lock:
+            self._add(device, run, program)
+
+    def _add(self, device: str, run: Run, program: str | None) -> None:
+        minutes = (run.end - run.start) / timedelta(minutes=1)
+        if not run.whole or minutes > MAX_DURATION_MIN:
+            log.info("%s: a run that was not seen whole is not learned", device)
+            return
+        seen = SeenRun(ended_at=run.end, minutes=minutes, profile_w=run.profile_w)
+        groups = list(self.of(device))
+        if program is None:
+            alike = [g for g in groups if g.typical.is_like(seen)]
+            nearest = min(
+                alike,
+                key=lambda g: abs(g.typical.energy_wh - seen.energy_wh),
+                default=None,
+            )
+        else:
+            nearest = next((g for g in groups if g.id == program), None)
+        if nearest is None:
+            name = program or self._new_id(seen, {g.id for g in groups})
+            groups.append(Group(id=name, named=program is not None, runs=[seen]))
+        else:
+            groups[groups.index(nearest)] = nearest.with_runs([seen])
+        groups.sort(key=lambda g: g.runs[-1].ended_at)
+        self._write(device, groups[-GROUPS:])
+
+    @staticmethod
+    def _new_id(seen: SeenRun, taken: set[str]) -> str:
+        """Says what it is: 135min-1300wh."""
+        name = f"{round(seen.minutes / 5) * 5}min-{round(seen.energy_wh, -2):.0f}wh"
+        n = 2
+        while name in taken:
+            name, n = f"{name.split('--')[0]}--{n}", n + 1
+        return name
+
+    def name(self, device: str, learned: str, program: str) -> None:
+        """These runs were this program. Joins what is known of it already."""
+        if not re.fullmatch(ID_PATTERN, program):
+            raise Invalid(
+                f"a program's name is lower case letters, digits and hyphens, not {program!r}"
+            )
+        with self._lock:
+            group = self._find(device, learned)
+            others = [g for g in self.of(device) if g is not group]
+            same = next((g for g in others if g.id == program), None)
+            if same is not None:
+                others[others.index(same)] = same.with_runs(group.runs)
+            else:
+                others.append(Group(id=program, named=True, runs=group.runs))
+            self._write(device, others)
+
+    def forget(self, device: str, learned: str | None = None) -> None:
+        """One group, or everything about a device that was removed."""
+        with self._lock:
+            left = []
+            if learned is not None:
+                gone = self._find(device, learned)
+                left = [g for g in self.of(device) if g is not gone]
+            if device in self._groups:
+                self._write(device, left)
+
+    def _find(self, device: str, learned: str) -> Group:
+        for group in self.of(device):
+            if group.id == learned:
+                return group
+        known = ", ".join(g.id for g in self.of(device)) or "nothing yet"
+        raise Unknown(f"{device} has learned no {learned!r}; it has: {known}")
+
+    def _write(self, device: str, groups: list[Group]) -> None:
+        after = {k: v for k, v in self._groups.items() if k != device}
+        if groups:
+            after[device] = groups
+        if self._path is not None:
+            write_json(self._path, _FILE.dump_python(after, mode="json"), backup=True)
+        self._groups = after  # not before it is on the disk

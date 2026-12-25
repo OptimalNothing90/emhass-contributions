@@ -18,10 +18,17 @@ from pydantic import ValidationError
 
 from flexd.config import DeviceDefinition
 from flexd.device_types import DEVICE_TYPES
-from flexd.devices import DeviceManager, as_json
+from flexd.devices import DeviceManager, as_json, past_instant
 from flexd.errors import Conflict, Invalid, Unknown
 from flexd.explain import reasons, run_costs
-from flexd.models import CONFIG, Demand, is_number, utcnow
+from flexd.meters import Meters
+from flexd.models import (
+    CONFIG,
+    MAX_POWER_W,
+    Demand,
+    is_number,
+    utcnow,
+)
 from flexd.needs import PLANNING, ProgramNeed, State
 from flexd.overview import problem, timeline
 from flexd.plan_view import DemandView
@@ -50,6 +57,7 @@ class Actions:
         self.devices = devices or DeviceManager([], tz="UTC", registry=registry)
         self._driver, self._standing = driver, standing
         self._fixed_loads = fixed_loads
+        self._meters = Meters(self.devices)
         self.settings, self._ttl_s, self.clock = settings, default_ttl_s, clock
 
     # -- energy ----------------------------------------------------------------------
@@ -239,6 +247,25 @@ class Actions:
         need, new = self.devices.announce(device, source=source, now=now, **wishes)
         return self.devices.describe(need, now), new
 
+    def reading(self, device: str, watts: float, at: str | None = None) -> None:
+        """What the machine's meter says it draws, since `at` or now."""
+        now = self.clock()
+        if not (is_number(watts) and 0 <= watts <= MAX_POWER_W):
+            raise Invalid(f"watts must be 0 to {MAX_POWER_W:.0f}, got {watts!r}")
+        when = now if at is None else past_instant(at, "at", now)
+        self._meters.feed(device, float(watts), at=when, now=now)
+
+    def tick(self) -> None:
+        """The end of a run a meter saw is only known some minutes later."""
+        self._meters.tick(self.clock())
+
+    def name_learned(self, device: str, learned: str, program: str) -> dict:
+        """These runs a meter saw were this program."""
+        return self.devices.name_learned(device, learned, program)
+
+    def forget_learned(self, device: str, learned: str) -> None:
+        self.devices.forget_learned(device, learned)
+
     # `need` is the id of a need, or of a device for its newest one
 
     def set_start(
@@ -258,11 +285,12 @@ class Actions:
         started_at: str | None = None,
         program: str | None = None,
     ) -> dict:
+        since = started_at and past_instant(started_at, "started_at", self.clock())
         return self._report(
             self.devices.running,
             need,
             source=source,
-            started_at=started_at,
+            started_at=since,
             program=program,
         )
 
