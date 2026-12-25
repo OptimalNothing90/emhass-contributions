@@ -99,7 +99,7 @@ def test_a_program_that_cannot_wait_for_a_step_gets_its_exact_minute(tmp_path):
     assert house.start("washer") == local(7, 23)
     house.at(7, 23)
     assert house.start("washer") == local(7, 23)
-    house.at(7, 24)
+    house.at(7, 25)
     assert house.view_of("washer")["state"] == "missed"
 
 
@@ -202,7 +202,7 @@ def test_who_is_left_out_is_not_the_one_with_the_least_room(tmp_path):
     # and it stays that way as long as nothing changes
     house.cycle()
     assert house.view_of("c")["reason"] == reason
-    house.at(7, 1)  # nobody has started A in time: now C fits
+    house.at(7, 2)  # nobody has started A in time: now C fits
     house.cycle()
     assert set(house.runs()) == {"b", "c"}
 
@@ -408,7 +408,7 @@ def test_a_result_that_comes_too_late_to_be_started(tmp_path):
 
     def later():
         house.solver.meanwhile = None
-        house.at(7, 2)
+        house.at(7, 3)
 
     house.solver.meanwhile = later
     house.solver.anchor = lambda: SEVEN
@@ -788,3 +788,24 @@ def test_a_machine_matters_more_than_calm(tmp_path):
     house.announce("washer", ready_by="08:30")
     assert house.cycle() == "ok"
     assert house.start("washer") == local(7, 30)
+
+
+# -- found on the day in fast motion (tests/e2e/check_day.py) ----------------------------------
+
+
+def test_the_last_moment_is_a_minute_long(tmp_path):
+    """The best start is also the last one, and whoever asks at 07:00:05 has not missed
+    it."""
+    house = House(tmp_path, [device("washer", [2000] * 4)])
+    house.announce("washer", ready_by="08:00")
+    assert house.cycle() == "ok"
+    house.at(7, second=5)
+    assert house.view_of("washer")["phase"] == "now"
+    assert house.cycle() == "ok"
+    assert house.view_of("washer")["phase"] == "now"
+    house.report("running", "washer", source="home")
+    assert house.view_of("washer")["misses_ready_by"] is False
+    late = House(tmp_path / "late", [device("washer", [2000] * 4)])
+    late.announce("washer", ready_by="08:00")
+    late.at(7, 1, second=1)
+    assert late.view_of("washer")["phase"] == "missed"

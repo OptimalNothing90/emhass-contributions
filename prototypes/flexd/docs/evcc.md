@@ -67,6 +67,9 @@ says. EMHASS learns about it with the next call and plans the rest of the house 
 Not passed on: late charging (evcc keeps that by itself), evcc's safety margin for the forecast, circuits and grid
 limits of evcc (EMHASS has its own grid limit), chargers for heating, cars whose capacity evcc does not know.
 
+When *Fast* leaves too little time for the rest of a plan, EMHASS may give a step less than the charger's minimum. evcc
+charges with the minimum then, a little more than planned.
+
 ## When flexd refuses
 
 evcc logs the text, and `GET /api/v1/evcc` has it in `problem`. evcc goes on with its last plan for up to 30

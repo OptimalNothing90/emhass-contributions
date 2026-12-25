@@ -241,7 +241,7 @@ class StandingManager:
                         # energy; the window after this one may still need it
                         if self._registry.get(defn.id) is not None:
                             self._registry.delete(defn.id, source=CONFIG)
-                except Conflict as exc:
+                except (Conflict, ValueError) as exc:  # one bad entry in the ledger
                     log.warning("standing %s skipped this cycle: %s", defn.id, exc)
             self._save_ledger()
 
@@ -252,6 +252,7 @@ class StandingManager:
         now: datetime,
         remaining_wh: float,
         nominal_power_w: float | None = None,
+        elapsed_lookup=None,
     ) -> float:
         """What is left today, as its meter says. Kept as `remaining + elapsed`, so that
         the usual `target - elapsed` goes on and survives restarts. Returns the hours at
@@ -269,6 +270,8 @@ class StandingManager:
                 hours,
             )
         with self._lock:
+            if elapsed_lookup:  # what ran until now is in the meter's answer already
+                self._accrue_one(defn, now, elapsed_lookup)
             entry = self._entry_for_client(demand_id, now)
             entry["day_target_override_h"] = hours + entry["elapsed_h"]
             self._save_ledger()

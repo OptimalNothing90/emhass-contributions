@@ -222,7 +222,7 @@ entity names it creates.
 - **Follow `on` (or `setpoint`), and only until its `valid_until`.** flexd puts every rule into this one
   value: it is off when the demand is not in a usable plan, its window is closed or its deadline has
   passed. After a failed cycle the plan before it stays in force for a while
-  ([why](../../README.md#what-a-setpoint-promises)). You need no check of the state word.
+  ([why](../emhass.md#what-a-setpoint-promises)). You need no check of the state word.
 - **Switch off by yourself** when `valid_until` has passed without a newer value, when `flexd/availability` says
   `offline`, or when Home Assistant loses the broker.
   Then flexd, the broker or the network is gone, and nobody will send the OFF. For an EV charger

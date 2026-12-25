@@ -13,7 +13,7 @@ from flexd.emhass_driver import EmhassDriver, NoSolution, PlanRejected
 from flexd.errors import Conflict, Invalid, NoAnswer, Refused, Unknown
 from flexd.joint import Schedule
 from tests.conftest import make_demand
-from tests.house import SEVEN, STEP, House, device
+from tests.house import HORIZON, SEVEN, STEP, House, device
 from tests.test_joint import HOUR, local, pump
 from tests.test_mcp import household
 
@@ -429,3 +429,34 @@ def test_a_shift_inside_a_block_is_a_move(tmp_path):
 
     (pump,) = moved(Plan(1000, 3000), Plan(3000, 1000), [], str)
     assert [b["mean_w"] for b in pump["before"]] == [1000, 3000]
+
+
+# -- found by an agent that saw flexd for the first time ---------------------------------------
+
+
+def test_now_costs_the_whole_run_when_the_plan_begins_later(tmp_path):
+    """At 07:10 the plan begins at 07:15. A run started now is not cheaper by what it draws
+    in between."""
+    house = House(tmp_path, [WASHER])
+    house.extra = {
+        "pv_power_forecast": [0.0] * HORIZON,
+        "load_cost_forecast": [0.30] * 20 + [0.29] * (HORIZON - 20),
+    }
+    house.at(7, 10)
+    house.announce("washer", ready_by="20:00")
+    house.cycle()
+    now = ask(house, house.actions.choices("washer"))["others"][0]
+    assert now["start"] == house.now.isoformat()
+    assert now["extra_cost"] == pytest.approx(0.02, abs=0.001)
+
+
+def test_starts_that_cost_the_same_are_said_to(tmp_path):
+    house = House(tmp_path, [WASHER])
+    cheap = [0.30] * 12 + [0.10] * 16 + [0.30] * (HORIZON - 28)  # 10:00 to 14:00
+    house.extra = {"pv_power_forecast": [0.0] * HORIZON, "load_cost_forecast": cheap}
+    house.announce("washer", ready_by="20:00")
+    house.cycle()
+    answer = house.actions.explain("washer")
+    same = answer["costs"]["same_cost"]
+    assert same == {"from": local(10).isoformat(), "until": local(13).isoformat()}
+    assert any("costs the same" in line for line in answer["because"])

@@ -250,7 +250,7 @@ class ProgramNeed(BaseModel):
 
     @property
     def misses_ready_by(self) -> bool:
-        return self.end is not None and self.end > self.ready_by
+        return self.end is not None and self.end > self.ready_by + JUST_NOW
 
 
 def settle(need: ProgramNeed, now: datetime) -> ProgramNeed:
@@ -258,7 +258,8 @@ def settle(need: ProgramNeed, now: datetime) -> ProgramNeed:
     decides, with or without a planning cycle or an EMHASS."""
     if need.state is State.OPEN:
         latest = need.latest_start
-        if latest is None or latest < now:
+        # the last moment lasts a minute: nobody hears of it before it has begun
+        if latest is None or latest + JUST_NOW < now:
             ended = max(latest or need.announced_at, need.announced_at)
             return need.model_copy(update={"state": State.MISSED, "ended_at": ended})
     elif need.state is State.SET and need.chosen_start + JUST_NOW < now:

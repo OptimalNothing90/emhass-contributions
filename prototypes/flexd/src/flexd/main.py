@@ -219,6 +219,8 @@ async def _run_once() -> bool:
     try:
         cfg = load_config(path)
         logging.basicConfig(level=cfg.log_level)
+        if cfg.log_level.upper() != "DEBUG":  # it logs whole addresses, keys included
+            logging.getLogger("httpx").setLevel(logging.WARNING)
         cfg.data_dir.mkdir(parents=True, exist_ok=True)
         driver = EmhassDriver(cfg.emhass_url, token=secret(cfg.emhass_token))
         await ask_emhass(cfg, driver)
@@ -239,6 +241,8 @@ async def _run_once() -> bool:
             flexd.web_app(),
             host="0.0.0.0",
             port=cfg.port,
+            # who calls is who is connected, not what a header says (evcc's address)
+            proxy_headers=False,
             log_level=cfg.log_level.lower(),
             # clients poll every few seconds, and the log is on the disk
             access_log=cfg.log_level.upper() == "DEBUG",

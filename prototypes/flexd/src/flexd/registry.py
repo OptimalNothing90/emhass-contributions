@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 MAX_PENDING_CLEAR = 1000
 # ended runs stay this long: a late report can still correct them
 KEEP_ENDED = timedelta(days=7)
+MAX_ENDED = 500  # runs that are over; a client can report one after the other
 
 
 class OwnershipError(Conflict):
@@ -96,6 +97,7 @@ class Registry:
     def _load(self) -> None:
         if read_json(self._path, self._take) is None:
             log.warning("no readable registry file, starting empty")
+        self._note_confirmed()
 
     def _take(self, raw: dict) -> bool:
         """One invalid entry is skipped and the others are kept; a file that is no
@@ -149,20 +151,37 @@ class Registry:
             "next_revision": self._next_revision,
             "pending_clear": self._pending_clear,
         }
-        write_json(self._path, content, backup=True)
+        try:
+            write_json(self._path, content, backup=True)
+        except OSError:
+            # nobody may be told that something is kept which a restart would forget
+            demands, programs, cleared, self._next_revision = self._confirmed
+            self._demands, self._programs = {**demands}, {**programs}
+            self._pending_clear = [*cleared]
+            raise
+        self._note_confirmed()
         self._dirty = False
         self._last_save = time.monotonic()
         if self._flush_timer is not None:
             self._flush_timer.cancel()
             self._flush_timer = None
 
+    def _note_confirmed(self) -> None:
+        self._confirmed = (
+            {**self._demands},
+            {**self._programs},
+            [*self._pending_clear],
+            self._next_revision,
+        )
+
     def _save_deferred(self) -> None:
         """Write now if the debounce window has passed, else arm one flush timer.
         Caller holds the lock."""
-        self._dirty = True
         if time.monotonic() - self._last_save >= self._save_debounce_s:
             self._save()
             return
+        self._dirty = True
+        self._note_confirmed()
         if self._flush_timer is None:
             self._flush_timer = threading.Timer(self._save_debounce_s, self.flush)
             self._flush_timer.daemon = True
@@ -269,8 +288,9 @@ class Registry:
             d = self._check_owner(demand_id, source)
             if d.expires_at <= now:
                 raise DemandExpired(f"demand {demand_id!r} has expired")
-            d.expires_at = max(d.expires_at, now + timedelta(seconds=d.ttl_s or 0))
-            d.updated_at = now
+            later = max(d.expires_at, now + timedelta(seconds=d.ttl_s or 0))
+            d = d.model_copy(update={"expires_at": later, "updated_at": now})
+            self._demands[demand_id] = d
             self._save_deferred()  # expires_at/updated_at only: coalesce bursts
             return d.model_copy()
 
@@ -310,7 +330,11 @@ class Registry:
     def _settle_all(self, now: datetime) -> bool:
         """Write down what time has changed and forget what ended long ago. The caller
         holds the lock and saves."""
-        after = {n.id: n for n in self._settled(now)}
+        needs = self._settled(now)
+        ended = sorted((n for n in needs if not n.is_live), key=lambda n: n.ended_at)
+        awaited = {n.after for n in needs if n.is_live}
+        gone = {n.id for n in ended[:-MAX_ENDED]} - awaited
+        after = {n.id: n for n in needs if n.id not in gone}
         changed = after != self._programs
         self._programs = after
         return changed

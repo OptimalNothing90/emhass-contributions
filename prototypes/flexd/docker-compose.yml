@@ -1,4 +1,4 @@
-# Set EMHASS_API_TOKEN in a .env file next to this file (quickstart, step 4): EMHASS
+# Set EMHASS_API_TOKEN in a .env file next to this file (quickstart, step 2): EMHASS
 # answers 401 without it, and flexd sends the same value. Left empty, EMHASS generates a
 # token inside its own volume, where flexd cannot read it.
 # Every port is published on this machine only. FLEXD_BIND_ADDR=0.0.0.0 (or the host's LAN
@@ -22,6 +22,7 @@ services:
       FLEXD_API_TOKEN_FOR_READS: ${FLEXD_API_TOKEN_FOR_READS:-}
       FLEXD_ALLOWED_HOSTS: ${FLEXD_ALLOWED_HOSTS:-}
       # your own broker: set the host, and user name and password if it asks for them
+      FLEXD_MQTT_ENABLED: ${FLEXD_MQTT_ENABLED:-}
       FLEXD_MQTT_HOST: ${FLEXD_MQTT_HOST:-mosquitto}
       FLEXD_MQTT_USERNAME: ${FLEXD_MQTT_USERNAME:-}
       FLEXD_MQTT_PASSWORD: ${FLEXD_MQTT_PASSWORD:-}
@@ -33,6 +34,10 @@ services:
       - emhass-data:/data
     environment:
       EMHASS_API_TOKEN: ${EMHASS_API_TOKEN:-}
+      # where EMHASS reads your sensors (quickstart, step 3)
+      EMHASS_URL: ${HASS_URL:-https://homeassistant.invalid:8123/}
+      EMHASS_KEY: ${HASS_TOKEN:-}
+      TIME_ZONE: ${FLEXD_TIMEZONE:-Europe/Paris}
 
   mosquitto:
     image: eclipse-mosquitto:2

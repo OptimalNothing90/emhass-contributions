@@ -22,7 +22,12 @@ from flexd.fixed_loads import check_complete
 from flexd.joint import JointPlanner, Proposal, Schedule, grid_cost
 from flexd.models import Demand, utcnow
 from flexd.needs import ProgramNeed
-from flexd.plan_check import PlanStartMoved, check_solution, verify_plan_structure
+from flexd.plan_check import (
+    PlanStartMoved,
+    check_on_off,
+    check_solution,
+    verify_plan_structure,
+)
 from flexd.runtime_params import MAX_ERROR_BODY_CHARS, StaleInputs
 from flexd.storage import write_json
 
@@ -32,6 +37,7 @@ TOGETHER_S = 0.5  # two machines announced one after the other share a solve
 LIVE_SHARE = 1 / 3  # of a cycle's time that dry runs must leave
 # for all plans one question needs, waiting for a cycle included
 QUESTION_BUDGET_S = 60.0
+MAX_QUESTIONS = 4
 
 
 class Solved(NamedTuple):
@@ -129,6 +135,7 @@ class Scheduler:
         self.last_error: PlanRejected | None = None  # tells the kinds of rejected apart
         self._cycle_lock = asyncio.Lock()
         self._question_lock = asyncio.Lock()
+        self._questions = 0  # being answered or waiting
         # for the REST handlers, which run in threads of their own
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -229,7 +236,8 @@ class Scheduler:
         except Exception:
             log.exception("on_cycle_end failed; swept ids kept for redelivery")
 
-    def _anchor(self, now: datetime) -> datetime:
+    def plan_begins(self, now: datetime) -> datetime:
+        """The first step of a plan asked for now."""
         return grid_anchor(now, self._timestep_min, self._ts_round)
 
     def _machines_at(self, now: datetime) -> list[ProgramNeed]:
@@ -256,7 +264,7 @@ class Scheduler:
         that costs the house its plan or a machine its place."""
         held = [self._as_announced(d, now) for d in demands]
         if held != demands:
-            ahead = self._anchor(now) + self._horizon * self._step
+            ahead = self.plan_begins(now) + self._horizon * self._step
             try:
                 solved = await solve(held)
                 if not self._left_out(solved.schedule, house, ahead):
@@ -284,7 +292,7 @@ class Scheduler:
         view = self._view.demand_view(d.id, now) if steady else None
         if view is None or view.revision != d.revision or not self._view.usable(now):
             return d
-        begins = self._anchor(now)
+        begins = self.plan_begins(now)
         after = begins + self._step
         for start, end, watts, _ in self._view.intervals(d.id):
             if not start <= begins < end:
@@ -325,6 +333,15 @@ class Scheduler:
         clock and forecasts. Nothing is adopted or written. One question at a time; a
         cycle gets in between two of its houses, because EMHASS has room for one dry run.
         TimeoutError when the answer, waiting included, takes too long."""
+        if self._questions >= MAX_QUESTIONS:
+            raise PlanRejected("too many questions at once; ask again")
+        self._questions += 1
+        try:
+            return await self._imagine(ask)
+        finally:
+            self._questions -= 1
+
+    async def _imagine(self, ask) -> list["Imagined | NoSolution"]:
         async with asyncio.timeout(QUESTION_BUDGET_S), self._question_lock:
             until, planner = time.monotonic() + QUESTION_BUDGET_S, None
             found: list[Imagined | NoSolution] = []
@@ -341,7 +358,7 @@ class Scheduler:
                         best, *_ = await planner.plan(
                             house,
                             now=now,
-                            anchor=self._anchor(now),
+                            anchor=self.plan_begins(now),
                             build=self._builder(demands, now, extra),
                             until=until,
                             solve_anyway=True,
@@ -362,7 +379,7 @@ class Scheduler:
         """(plan, mapping, start times), checked against what was submitted. No plan when
         there is nothing to solve. Raises PlanRejected."""
         extra = await self._fresh_extra(now)
-        anchor, build = self._anchor(now), self._builder(demands, now, extra)
+        anchor, build = self.plan_begins(now), self._builder(demands, now, extra)
         proposals = await self.planner.plan(
             house,
             now=now,
@@ -410,6 +427,8 @@ class Scheduler:
                 self._step,
                 anchor,
             )
+        else:
+            check_on_off(plan["plan"], self._payload, mapping)
         return plan, mapping
 
     def _demands_at(self, now: datetime) -> list:
@@ -418,7 +437,7 @@ class Scheduler:
         self._standing.materialize(
             now=now,
             elapsed_lookup=self._view.on_hours_elapsed,
-            plan_starts=self._anchor(now),
+            plan_starts=self.plan_begins(now),
         )
         return self._registry.list_active(now=now)
 
@@ -429,7 +448,7 @@ class Scheduler:
             extra = self._extra
         else:
             # the same step 0 build_runtimeparams anchors on
-            first_step = self._anchor(now)
+            first_step = self.plan_begins(now)
             fresh = await self._provider.fetch(now=now, first_step_start=first_step)
             extra = {**self._extra, **fresh}
         if self._fixed_loads:

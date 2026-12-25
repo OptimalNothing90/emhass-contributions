@@ -1,6 +1,4 @@
-# CI for the flexd prototype (prototypes/flexd/). This repo has no other
-# GitHub Actions workflow yet, so flexd gets its own rather than being
-# wedged into a shared one that doesn't exist.
+# CI for the flexd prototype (prototypes/flexd/), on main and on a release tag.
 #
 # flexd is a standalone Python package (its own pyproject.toml, its own
 # tests/conftest.py) nested inside the monorepo. The suite must run with
@@ -12,6 +10,7 @@ name: flexd tests
 on:
   push:
     branches: [main]
+    tags: ["flexd-v*"]
     paths:
       - "prototypes/flexd/**"
       - ".github/workflows/flexd-tests.yml"

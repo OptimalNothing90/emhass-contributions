@@ -1,8 +1,7 @@
 # Compose override for the e2e run: EMHASS gets a minimal offline config (no Home
 # Assistant, no weather API; forecasts arrive as runtime lists from flexd.e2e.yaml) and
 # flexd mounts the e2e config instead of ./flexd.yaml.
-# Usage (from prototypes/flexd):
-#   docker compose -f docker-compose.yml -f tests/e2e/compose.e2e.yml up -d --build
+# For test_compose_smoke.sh, which gives it a project name of its own.
 services:
   flexd:
     volumes:

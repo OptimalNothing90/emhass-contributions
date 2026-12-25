@@ -34,6 +34,9 @@ It is off by default. With it, every request that changes something needs one of
 MCP (`/mcp`, [agents](clients/agents.md)) goes through the same checks. Its requests are all `POST`, so with a token set
 every one of them needs it, reading too.
 
+Without it, whoever reaches flexd can also ask what another start would cost, which makes EMHASS calculate. At most four
+such questions wait at a time, and the plans of the house go in between.
+
 With `FLEXD_API_TOKEN_FOR_READS` the reading calls of every guide need it too. In evcc's `OPTIMIZER_URI` the
 token goes into the address in the same way ([guide](evcc.md)).
 
@@ -73,7 +76,10 @@ that topic can switch it. The bundled broker knows two users and no anonymous on
 | User | Password in `.env` | May |
 |---|---|---|
 | `flexd` | `FLEXD_MQTT_PASSWORD` | everything under `flexd/` |
-| `client` | `FLEXD_MQTT_CLIENT_PASSWORD` | read `flexd/#`; write `flexd/demands/+/+/set`, `delete`, `refresh` and `flexd/templates/+/+/start` |
+| `client` | `FLEXD_MQTT_CLIENT_PASSWORD` | read `flexd/#`; demands (`flexd/demands/+/+/set`, `delete`, `refresh`), templates (`start`) and machines (`flexd/devices/+/+/announce`, `set`, `running`, `done`, `cancel`, `power`) |
+
+**Every client can speak for every machine**: report the washing machine as done, or send readings its programs are learned
+from. A client that shall only read gets a user of its own without the `write` lines.
 
 Both passwords are required and must differ, or the broker does not start. More users and finer rules go into
 [`mosquitto/acl`](../mosquitto/acl).

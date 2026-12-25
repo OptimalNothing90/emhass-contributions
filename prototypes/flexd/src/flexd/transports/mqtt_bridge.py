@@ -19,7 +19,7 @@ from flexd.config import MqttConfig, secret
 from flexd.errors import Invalid, Refused, Unknown
 from flexd.models import CONFIG, Demand, utcnow
 from flexd.needs import JUST_NOW
-from flexd.transports.rest_api import Announce, Running
+from flexd.transports.rest_api import MAX_BODY_BYTES, Announce, Running
 
 log = logging.getLogger(__name__)
 
@@ -84,8 +84,11 @@ class MqttBridge:
 
     async def listen(self) -> None:
         async for message in self._client.messages:
-            payload = message.payload.decode("utf-8", "replace")
             topic = str(message.topic)
+            if len(message.payload) > MAX_BODY_BYTES:
+                log.warning("%s: %d bytes are too many", topic, len(message.payload))
+                continue
+            payload = message.payload.decode("utf-8", "replace")
             try:
                 if topic.startswith(f"{self._base}/plan/devices/"):
                     if message.retain and payload:
@@ -219,6 +222,7 @@ class MqttBridge:
                     planned and planned.changes_at,
                     dv and dv.valid_until,
                     demand.window_start,
+                    *(edge for window in demand.quiet for edge in window),
                 )
                 if at and at > now
             ]

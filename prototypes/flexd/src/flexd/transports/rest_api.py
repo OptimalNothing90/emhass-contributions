@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from flexd import __version__
 from flexd.actions import Actions
 from flexd.errors import Refused
 from flexd.models import ID_PATTERN, MAX_POWER_W, Demand
@@ -109,7 +110,9 @@ class LearnedName(BaseModel):
 
 def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     """`routes` and `lifespan` of what shares the app (MCP)."""
-    app = FastAPI(title="flexd", version="0.1.0", routes=[*routes], lifespan=lifespan)
+    app = FastAPI(
+        title="flexd", version=__version__, routes=[*routes], lifespan=lifespan
+    )
     app.add_middleware(BodyLimitMiddleware)
 
     @app.exception_handler(RequestValidationError)

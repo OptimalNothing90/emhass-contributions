@@ -6,6 +6,7 @@ EMHASS when nobody gives it. docs/settings.md is this file, written out:
 `python -m flexd.config`. Mistakes stop flexd at the start, never later.
 """
 
+import difflib
 import json
 import logging
 import os
@@ -626,6 +627,7 @@ def load_config(path: Path | str | None) -> FlexdConfig:
     if path is not None and not Path(path).is_file():
         raise SystemExit(f"flexd: config file not found at {path}")
     raw = {} if path is None else _read_file(Path(path))
+    _warn_of_unknown(raw)
     origins = _set_from_env(raw)
     for name in ("emhass_token", "api_token"):
         raw[name] = _clean_token(name, raw.get(name))
@@ -649,6 +651,22 @@ def load_config(path: Path | str | None) -> FlexdConfig:
     _check_names(cfg)
     cfg._origins = origins
     return cfg
+
+
+def _warn_of_unknown(raw: dict) -> None:
+    """A mistyped api_token would leave the door open without a word."""
+    known: dict[str, set[str]] = {}
+    for path, _ in _leaves():
+        known.setdefault(".".join(path[:-1]), set()).add(path[-1])
+    known[""] |= {name for name in known if name}
+    for block, names in known.items():
+        given = raw.get(block) if block else raw
+        for key in given if isinstance(given, dict) else ():
+            if key not in names:
+                near = difflib.get_close_matches(str(key), names, 1)
+                hint = f"; do you mean {near[0]}?" if near else ""
+                where = f"{block}." if block else ""
+                log.warning("flexd.yaml: no setting %s%s, ignored%s", where, key, hint)
 
 
 def _check_names(cfg: FlexdConfig) -> None:

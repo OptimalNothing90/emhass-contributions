@@ -26,8 +26,10 @@ from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.errors import Conflict, Invalid, NoAnswer, Unknown
 from flexd.explain import reasons, run_costs
 from flexd.meters import Meters
+from flexd.localtime import is_quiet
 from flexd.models import (
     CONFIG,
+    MAX_ENERGY_WH,
     MAX_POWER_W,
     Demand,
     is_number,
@@ -129,11 +131,15 @@ class Actions:
                 "correction requires numeric energy_target_wh >= 0 and "
                 "nominal_power_w > 0"
             )
+        if remaining_wh > MAX_ENERGY_WH or power_w > MAX_POWER_W:
+            raise Invalid("energy_target_wh or nominal_power_w is out of range")
+        now = self.clock()
         hours = self._standing.correct(
             demand_id,
             remaining_wh=remaining_wh,
             nominal_power_w=power_w,
-            now=self.clock(),
+            now=now,
+            elapsed_lookup=self.view.on_hours_elapsed,
         )
         self.scheduler.notify_change()
         return hours
@@ -175,6 +181,7 @@ class Actions:
 
     def remove_device(self, device: str) -> None:
         self.devices.remove_device(device, now=self.clock())
+        self._meters.forget(device)
 
     @staticmethod
     def device_types() -> dict[str, dict]:
@@ -225,7 +232,18 @@ class Actions:
             exact = max(datetime.fromisoformat(answer["start_at"]) - now, timedelta(0))
             below = exact // step
             steps = sorted((below, below + 1), key=lambda k: abs(k * step - exact))
-            fits = [k for k in steps if found.may_start(now + k * step)]
+            house, planner = self.registry.snapshot(now), self.scheduler.planner
+            loads = [
+                (d.id, begins, ends, watts)
+                for d in house.demands
+                for begins, ends, watts, _ in self.view.intervals(d.id)
+                if watts > 0
+            ]
+            fits = [
+                k
+                for k in steps
+                if planner.fits_beside(found, now + k * step, house.live, now, loads)
+            ]
             answer["delay_min"] = fits[0] * delay_step_min if fits else None
         return answer
 
@@ -247,6 +265,9 @@ class Actions:
         found = self.devices.find(need, now)
         answer = self.devices.describe(found, now)
         costs = self._costs(found, answer["start_at"], now)
+        if "same_cost" in costs:
+            same = costs["same_cost"].items()
+            costs["same_cost"] = {name: self.devices.iso(t) for name, t in same}
         if "by_start" in costs:
             hours = costs["by_start"].items()
             costs["by_start"] = {self.devices.iso(t): cost for t, cost in hours}
@@ -337,6 +358,11 @@ class Actions:
             others_live.extend(n for n in house.live if n.id != found.id)
 
             def only_at(at: datetime) -> list[ProgramNeed]:
+                # What a run draws before the plan begins is in no plan. Now is then the
+                # first step, a few minutes from now.
+                begins = self.scheduler.plan_begins(now)
+                if at < begins and found.may_start(begins):
+                    at = begins
                 due = at + found.program.duration
                 this = found.model_copy(update={"not_before": at, "ready_by": due})
                 return [this if n.id == found.id else n for n in house.live]
@@ -529,14 +555,16 @@ class Actions:
             or (dv.revision is not None and demand.revision > dv.revision)
             # declared again with other limits since the solve: that value is not for it
             or dv.setpoint_w > demand.nominal_power_w * 1.01
-            or (demand.modulating and 0 < dv.setpoint_w < demand.p_min_w * 0.99)
+            or 0 < dv.setpoint_w < demand.lowest_w * 0.99
         ):
             return None, "pending"
         opens = demand.window_start
-        if (opens is not None and now < opens) or now >= demand.deadline:
+        closed = is_quiet(demand.quiet, now, now + timedelta(seconds=1))
+        if (opens is not None and now < opens) or now >= demand.deadline or closed:
             return OFF, "outside-window"
         if dv.valid_until is not None:
-            end = min(dv.valid_until, demand.deadline, demand.expires_at)
+            soon = [begins for begins, _ in demand.quiet if begins > now]
+            end = min(dv.valid_until, demand.deadline, demand.expires_at, *soon)
             dv = replace(dv, valid_until=end)
         return dv, "ok"
 

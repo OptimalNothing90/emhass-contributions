@@ -1,0 +1,105 @@
+# Changes
+
+How to update: [Quickstart, Update](docs/quickstart.md#update). Files of the version before are read.
+Going back to 0.1.0 keeps the demands of your clients. Machines, their runs and evcc's cars are unknown there and gone as
+soon as 0.1.0 writes its files.
+
+## 0.2.0 (2026-12-25)
+
+New. Nothing of this changes an installation until you use it:
+
+- **Machines with a program.** Say that the dishwasher is loaded, and flexd says when to start it, planned together with all
+  others and the rest of the house. Power limits, one at a time, the dryer after the washer
+  ([guide](docs/devices.md)).
+- **A page** at flexd's own address, for a phone or a wall display ([guide](docs/page.md)).
+- **Agents** use flexd through MCP at `/mcp` ([guide](docs/clients/agents.md)).
+- **evcc's cars** are planned by EMHASS, tried in simulation only ([guide](docs/evcc.md)).
+- **Learned programs**: with a power meter at the machine flexd finds out how long its programs take and what they draw
+  ([guide](docs/devices.md#let-a-power-meter-find-the-programs)).
+- **From the suggested time to a running machine** with Home Assistant, Node-RED, ioBroker or Loxone, tried against
+  rebuilt machines ([Home Assistant](docs/clients/home-assistant.md)).
+- **Questions** that change nothing: what if we charge the car too, what does another start cost.
+- **A shared EMHASS**: loads that flexd does not manage keep their place (`fixed_loads`, `solve_without_demands`,
+  [guide](docs/emhass.md)).
+- **Access**: `FLEXD_API_TOKEN`, host names, a broker with users ([guide](docs/exposure.md)).
+- Almost nothing to set: step length and rounding come from EMHASS, `type: dishwasher` is enough for a machine, and every
+  setting that is no list has an environment name ([list](docs/settings.md)). A mistyped one is named in the log.
+- A demo in one command, without settings and without a Home Assistant ([quickstart](docs/quickstart.md)).
+
+What behaves differently from 0.1.0:
+
+- `/simple/status` and REST's `state` answer `rejected` and `skipped` too. REST also answers `down`
+  and `stale_inputs`. Before, a rejected cycle still read as `ok`.
+- After the plan's time is over (`stale_after_cycles`), setpoints are 0 on every transport. Before, the
+  old values stayed.
+- A plan that begins at another step than the request is solved again, then rejected. Before, one step
+  off was accepted. When every cycle ends as `rejected` with "payload was anchored at", `ts_round`
+  differs from EMHASS's `method_ts_round`.
+- When a new plan begins later than now (`ts_round: nearest` in the second half of a step, `last`
+  always), the plan before it is served until then. Before, the first step was served and counted
+  early, up to one step too long.
+- `p_min_w` reaches EMHASS for modulating demands. `interruptible: false` is planned as one block. A
+  `current_power_w` outside the window is left out.
+- `priority` and `flexibility` with another value than the default are refused with `422`, and so is
+  `interruptible: false` together with `modulating: true`. EMHASS cannot express them, and flexd used
+  to ignore them silently. Demands already registered are kept.
+- A `runtime_params_provider` document with lists over time needs `first_step_start`. Lists per battery
+  are now checked against the number of batteries and no longer refused.
+- **Compose bundle:** `FLEXD_BIND_ADDR` opens flexd only. If EMHASS or the broker have to be reachable from
+  other machines, set `FLEXD_EMHASS_BIND_ADDR` or `FLEXD_MQTT_BIND_ADDR`.
+- **Bundled broker:** no anonymous access any more. Set `FLEXD_MQTT_PASSWORD` and
+  `FLEXD_MQTT_CLIENT_PASSWORD`, and let your clients sign in as `client`. Only flexd can write plan topics.
+- flexd refuses requests to a host name that is not local (`FLEXD_ALLOWED_HOSTS` adds names), and changes sent
+  by a web page of another origin.
+- `FLEXD_EMHASS_URL` and `FLEXD_MQTT_HOST` from `.env` now count in the compose bundle, and
+  `docker compose up -d flexd` no longer starts the bundled EMHASS.
+- MQTT has a new topic per demand, `valid_until`. `mqtt.protocol: "5"` adds message expiry.
+
+- A standing demand is planned one cycle before its window opens and no longer loses the time up to the
+  first plan inside it. Before, a 10 h pump in a 10 h window with `cycle_offset_s: 1200` ran 9.67 h.
+  Its window may pass midnight. `interruptible: false` keeps a block that has begun in one piece.
+- After a start between a grid boundary and its offset the first timed cycle is the one of that boundary,
+  not the next.
+- A time of day that the spring clock change skips is refused in template rules (`422`), and in autumn
+  the next occurrence counts. Before, both moved the finish time by up to a day.
+
+- More than 100 loads, or more than 100,000 load and battery steps, end the cycle as `rejected` with the reason.
+  Before, EMHASS refused the request with a text only its log explained.
+- A solver's leftover below 1 W no longer counts as `on`.
+- A cycle ends after `planning_budget_s` (300), retries included. Before, each request had 300 seconds.
+
+- `timestep_min` and `ts_round` are asked from EMHASS when you leave them out; before, 30 minutes and `nearest`
+  were assumed. `horizon_steps` is then 24 hours. What you have in `flexd.yaml` still counts, and flexd names a
+  difference to EMHASS at the start.
+- The same demand sent again, at most with a later `expires_at`, starts no new plan and is written to the disk
+  with the next change. `unknown demand` and similar errors name the id.
+- An HTTP redirect from EMHASS's address counts as `down`, as before; a damaged `demands.json` is kept as
+  `demands.json.broken` while flexd goes on with its backup.
+- Files of versions before 2026-10-17 (`pending_clear.json`) are no longer taken over.
+
+- `GET /api/v1/devices` also has `definition` and `origin`, a need also has `phase`. Errors about an unknown device or
+  program name the ones there are.
+- flexd shows a page at `/` ([guide](docs/page.md)). Its files need no token; everything on it comes from the REST
+  API behind the token and host checks. An energy need in `GET /api/v1/needs` also has `on` and `pending`.
+- A start given as `HH:MM` that is the current minute means now. Before, it meant tomorrow.
+- **`type: dryer` without `quiet` and `deadline_rules` does not run from 22:00 to 06:00** and is ready by 22:00, or by
+  14:00 the next day ([why](docs/clients/home-assistant.md#the-dryer-at-night-and-when-nobody-is-home)). `quiet: []` lets it
+  run at night. `GET /api/v1/device-types` answers with whole definitions.
+- flexd answers at `/mcp` for agents ([guide](docs/clients/agents.md)), behind the same token and host checks as
+  the REST API.
+
+- Machines: `after` lets the dryer wait for the washer, `one_at_a_time` keeps the members of a power group apart, and
+  MQTT knows machines ([guide](docs/devices.md)). A need also has `after` and `waits_for`. `done` after the time was up
+  now counts as the end.
+- Questions that change nothing: `POST /api/v1/what-if` with the body of a demand, and
+  `GET /api/v1/devices/<id>/choices` for other starts of a machine ([examples](docs/clients/agents.md)).
+- `def_availability` in static or fetched runtime parameters counts for fixed loads only; which demand has which
+  position is flexd's business.
+- A demand can carry `course_w`, the watts it draws whatever anybody plans, in equal parts from `window_start` to
+  `deadline`. `steady: true` is for a client that asks only every few minutes: a new plan does not change the step
+  that begins, unless there is no other way. flexd uses both for evcc.
+
+## 0.1.0 (until 2026-12-24)
+
+Demands over REST, the simple API and MQTT, standing demands, templates, forecasts from outside, one plan per cycle from
+EMHASS's `naive-mpc-optim`.

@@ -1,0 +1,9 @@
+# To try flexd without a house (docker-compose.demo.yml): one machine, a house that draws
+# 400 W all day, and the example prices EMHASS brings along. Not for a real house.
+devices:
+  - type: dishwasher
+extra_runtime_params:
+  load_power_forecast: [400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400,
+                        400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400,
+                        400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400,
+                        400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400]

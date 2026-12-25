@@ -129,7 +129,7 @@ function form() {
 
   return h("form.card", { onsubmit: save },
     h("h1", {}, t(draft.id ? "edit" : "add_machine")),
-    h("div.row", {}, field(t("kind"), kind), field(t("name"), bound(draft, "name", { id: "name", maxlength: 80 }))),
+    h("div.row", {}, field(t("kind"), kind), field(t("name"), bound(draft, "name", { id: "name", maxlength: 60 }))),
     h("fieldset", {}, h("legend", {}, t("programs")),
       draft.type && check("typical_programs", "typical"),
       draft.typical

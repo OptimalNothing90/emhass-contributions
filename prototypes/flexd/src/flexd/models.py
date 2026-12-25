@@ -45,7 +45,12 @@ def parse_generated_at(value: str, field: str = "generated_at") -> datetime:
 
 
 def is_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """A finite one: JSON from Python can carry NaN and Infinity."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def utcnow() -> datetime:
@@ -53,12 +58,18 @@ def utcnow() -> datetime:
 
 
 def on_grid(
-    powers: list[float], entry: timedelta, step: timedelta, offset: timedelta
+    powers: list[float],
+    entry: timedelta,
+    step: timedelta,
+    offset: timedelta,
+    most: int | None = None,
 ) -> list[float]:
     """Mean watts per grid step of a course with `entry` per value that begins `offset`
     after the start of the first step. The energy stays the same; the outer steps may be
-    partly idle. A negative offset leaves out what lies before the first step."""
+    partly idle. A negative offset leaves out what lies before the first step, `most`
+    what lies behind so many steps."""
     count = math.ceil((offset + entry * len(powers)) / step - 1e-9)
+    count = count if most is None else min(count, most)
     out = [0.0] * max(0, count)
     for i, watts in enumerate(powers):
         begin, end = offset + i * entry, offset + (i + 1) * entry
@@ -99,7 +110,7 @@ class Demand(BaseModel):
         default=None, min_length=1, max_length=1440
     )
     # dated windows in which it must not draw power
-    quiet: list[tuple[AwareDatetime, AwareDatetime]] = []
+    quiet: list[tuple[AwareDatetime, AwareDatetime]] = Field(default=[], max_length=100)
     # its controller learns of a new plan only minutes later: the step that begins stays as
     # it was planned, else the device starts and stops at every new solution of equal cost
     steady: bool = False
@@ -183,13 +194,20 @@ class Demand(BaseModel):
         limits = self.nominal_power_w, self.p_min_w, self.modulating
         return *limits, self.interruptible, self.course_w
 
-    def course_from(self, origin: datetime, step: timedelta) -> list[float]:
-        """Mean watts of the fixed course per step from `origin` on; empty when it is over
-        or there is none."""
+    @property
+    def lowest_w(self) -> float:
+        """What it draws at least when it runs."""
+        if self.course_w is not None:
+            return 0.0
+        return self.p_min_w if self.modulating else self.nominal_power_w
+
+    def course_from(self, origin: datetime, step: timedelta, most: int) -> list[float]:
+        """Mean watts of the fixed course for the next `most` steps from `origin` on; empty
+        when it is over or there is none."""
         if self.course_w is None:
             return []
         entry = (self.deadline - self.window_start) / len(self.course_w)
-        return on_grid(self.course_w, entry, step, self.window_start - origin)
+        return on_grid(self.course_w, entry, step, self.window_start - origin, most)
 
     def prolongs(self, other: "Demand | None") -> bool:
         """The same demand, at most with more time to live: nothing to plan anew."""

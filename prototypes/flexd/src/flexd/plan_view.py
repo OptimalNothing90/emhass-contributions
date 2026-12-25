@@ -95,7 +95,10 @@ class PlanView:
             "lead": lead,
             "schedule": schedule,
         }
-        write_json(self._path, content)
+        try:
+            write_json(self._path, content)
+        except OSError as exc:  # the house goes on; the next cycle writes again
+            log.error("the plan cannot be kept for a restart: %s", exc)
 
     def _lead(self, plan: dict, now: datetime) -> dict | None:
         """A plan can begin after its adoption: a solve in the second half of a step

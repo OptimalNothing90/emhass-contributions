@@ -62,6 +62,7 @@ A client that only starts programs gets `flexd-mcp`, which passes everything on:
 | `explain` | what a run costs then, now, at the last moment and hour by hour, and why |
 | `choices` | up to three other starts and now, each with its extra cost |
 | `what_if` | the plan with one more amount of energy, for example a car: when, extra cost, what would move |
+| `name_program` | gives a program that a power meter found its name |
 | `save_device`, `remove_device` | the machines themselves; those in `flexd.yaml` are read-only |
 
 `overview`, `explain`, `choices` and `what_if` only read. `cancel` and `remove_device` are marked as destructive, so a client can ask
@@ -90,8 +91,8 @@ curl -X POST http://<flexd-host>:8321/api/v1/demands \
     "flexibility": "shiftable",
     "energy_target_wh": 20000,
     "nominal_power_w": 7400,
-    "deadline": "2026-07-06T07:00:00+02:00",
-    "expires_at": "2026-07-06T09:00:00+02:00"
+    "deadline": "<date>T07:00:00+02:00",
+    "expires_at": "<date>T09:00:00+02:00"
   }'
 ```
 
@@ -127,7 +128,7 @@ curl http://<flexd-host>:8321/api/v1/plan/demands/ev-garage
   "state": "ok",
   "pending": false,
   "expired": false,
-  "valid_until": "2026-07-06T02:30:00+00:00"
+  "valid_until": "<date>T02:30:00+00:00"
 }
 ```
 
@@ -169,16 +170,16 @@ is registered, and the plan stays as it is:
 ```bash
 curl -X POST http://<flexd-host>:8321/api/v1/what-if -H "Content-Type: application/json" -d '{
   "id": "car", "source": "agent", "energy_target_wh": 6000, "nominal_power_w": 7400, "modulating": true,
-  "deadline": "2026-07-07T07:00:00+02:00", "expires_at": "2026-07-07T07:00:00+02:00"
+  "deadline": "<date>T07:00:00+02:00", "expires_at": "<date>T07:00:00+02:00"
 }'
 ```
 
 ```json
 {
   "fits": true,
-  "slots": [{"start": "2026-07-07T03:00:00+02:00", "end": "2026-07-07T04:00:00+02:00", "mean_w": 6000}],
+  "slots": [{"start": "<date>T03:00:00+02:00", "end": "<date>T04:00:00+02:00", "mean_w": 6000}],
   "extra_cost": 1.14,
-  "moved": [{"id": "dishwasher-4", "device": "dishwasher", "before": "2026-07-07T03:00:00+02:00", "after": "2026-07-07T04:00:00+02:00"}]
+  "moved": [{"id": "dishwasher-4", "device": "dishwasher", "before": "<date>T03:00:00+02:00", "after": "<date>T04:00:00+02:00"}]
 }
 ```
 
@@ -217,7 +218,7 @@ detail to the user instead of retrying silently.
 - **Follow `on` (or `setpoint`), and only until its `valid_until`.** flexd puts every rule into this one
   value: it is off when the demand is not in a usable plan, its window is closed or its deadline has
   passed. After a failed cycle the plan before it stays in force for a while
-  ([why](../../README.md#what-a-setpoint-promises)). You need no check of the state word.
+  ([why](../emhass.md#what-a-setpoint-promises)). You need no check of the state word.
 - **Switch off by yourself** when `valid_until` has passed without a newer value, when a request fails or times out.
   Then flexd, the broker or the network is gone, and nobody will send the OFF. For an EV charger
   "off" can also mean its own mode, such as evcc's `pv`.

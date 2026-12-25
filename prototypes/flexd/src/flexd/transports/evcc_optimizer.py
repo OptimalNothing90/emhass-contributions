@@ -25,7 +25,7 @@ import contextlib
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from itertools import accumulate, zip_longest
+from itertools import accumulate, groupby, zip_longest
 
 import httpx
 from fastapi import APIRouter, Request
@@ -157,24 +157,33 @@ def goal_task(car: Battery, edges: list[datetime], eta_c: float) -> dict | None:
     energy = (car.s_goal[end - 1] - car.s_initial) / eta_c
     energy -= sum((car.p_demand or [])[:end])
     forced = forced_watts(car, edges)[:end]
-    if min(forced) < OFF_BELOW_W:
-        # forced at times (a price limit): the goal gets the slots between them
-        room, least = car.c_max, min(car.c_min, car.c_max)
-        open_slots = [w < OFF_BELOW_W for w in forced]
-    else:
-        # always charge: any power on top will do, as much as every slot has left
-        left = [car.c_max - w for w in forced]
-        open_slots = [w >= OFF_BELOW_W for w in left]
-        room, least = min([w for w in left if w >= OFF_BELOW_W], default=0.0), 0.0
+    hours = [(b - a) / timedelta(hours=1) for a, b in zip(edges, edges[1 : end + 1])]
+    left = [max(0.0, car.c_max - w) for w in forced]
+    idle = [w < OFF_BELOW_W for w in forced]
+
+    def offer(is_open: list[bool]) -> tuple[float, float, list[bool]]:
+        """(Wh, power every open slot has left, the slots)"""
+        room = min([w for w, o in zip(left, is_open) if o], default=0.0)
+        return room * sum(h for h, o in zip(hours, is_open) if o), room, is_open
+
+    # The slots without forced charging, at full power. When they do not suffice, or there
+    # are none (always charge), every slot with room, as much as each of them has left.
+    offers = [offer(idle), offer([w >= OFF_BELOW_W for w in left])]
+    enough = [o for o in offers if o[0] >= energy - 1]
+    _, room, open_slots = enough[0] if enough else max(offers, key=lambda o: o[0])
+    # on top of what runs already any power will do
+    alone = any(o and i for o, i in zip(open_slots, idle))
+    least = min(car.c_min, room) if alone else 0.0
     if energy <= 0 or room < OFF_BELOW_W:
         return None
-    slots = zip(edges, edges[1:], open_slots)
+    slots = groupby(zip(open_slots, edges, edges[1:]), key=lambda slot: slot[0])
+    closed = [[*run] for is_open, run in slots if not is_open]
     return {
         "nominal_power_w": room,
         "p_min_w": least,
         "deadline": edges[end],
         "energy_target_wh": energy,
-        "quiet": [(a, b) for a, b, is_open in slots if not is_open],
+        "quiet": [(run[0][1], run[-1][2]) for run in closed],
     }
 
 
@@ -476,8 +485,8 @@ class EvccOptimizer:
         if new.course_w:
             origin = new.window_start
             ahead = self._horizon // EVCC_SLOT
-            courses = (d.course_from(origin, EVCC_SLOT) for d in (known, new))
-            return same_course(*(c[:ahead] for c in courses))
+            courses = (d.course_from(origin, EVCC_SLOT, ahead) for d in (known, new))
+            return same_course(*courses)
 
         def limits(d: Demand) -> tuple:
             quiet = [end for _, end in d.quiet if end > now]

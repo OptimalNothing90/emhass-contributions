@@ -191,7 +191,7 @@ def test_no_default_is_written_a_second_time():
     for text in (switched_on(), (FLEXD / "flexd.yaml.example").read_text("utf-8")):
         given = yaml.safe_load(text)
         flat = {k: v for k, v in given.items() if not isinstance(v, dict)}
-        flat |= {f"mqtt.{k}": v for k, v in given["mqtt"].items()}
+        flat |= {f"mqtt.{k}": v for k, v in given.get("mqtt", {}).items()}
         for name, value in flat.items():
             assert name in defaults and value != defaults[name], name
 
@@ -205,7 +205,9 @@ def switched_on() -> str:
 def test_the_example_works_with_and_without_its_switched_off_parts(tmp_path):
     file = tmp_path / "flexd.yaml"
     file.write_text((FLEXD / "flexd.yaml.example").read_text("utf-8"), "utf-8")
-    assert [d.id for d in load_config(file).devices] == ["dishwasher"]
+    cfg = load_config(file)
+    assert [d.id for d in cfg.devices] == ["dishwasher"]
+    assert not cfg.mqtt.enabled  # the first start has no broker
     everything = yaml.safe_load(switched_on())
     file.write_text(yaml.safe_dump(everything), "utf-8")
     cfg = load_config(file)

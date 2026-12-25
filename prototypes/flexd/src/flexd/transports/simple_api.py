@@ -7,6 +7,7 @@ from fastapi.responses import PlainTextResponse
 
 from flexd.actions import Actions
 from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, MAX_TTL_S
+from flexd.needs import JUST_NOW
 
 MAX_HOURS = MAX_TTL_S / 3600
 
@@ -150,7 +151,12 @@ def create_simple_router(actions: Actions) -> APIRouter:
             if at is None:
                 return "-1"
             left = (datetime.fromisoformat(at) - actions.clock()).total_seconds()
-            return str(int(left // 60)) if left >= 0 else "-1"
+            # the minute that has just begun is 0, "now", and not passed
+            return (
+                str(max(0, int(left // 60)))
+                if left > -JUST_NOW.total_seconds()
+                else "-1"
+            )
         if value == "state":
             return need.get("state") or "none"
         if value in ("reason", "waits_for"):

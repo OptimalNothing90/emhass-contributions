@@ -24,6 +24,7 @@ class _Watched:
     reported: datetime | None = None  # the start of the last run that was
     # recorded readings can teach a program and say nothing about now
     is_live: bool = False
+    was_live: bool = False  # while the machine was on
     # start and end must reach the registry in their order
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -48,8 +49,18 @@ class Meters:
             return meter.feed(at, watts)
 
         with watched.lock:
+            newest = watched.meter.newest
+            if newest is not None and at <= newest:
+                return  # late or twice
             watched.is_live = now - at <= BIN
+            if watts > watched.meter.on_w:
+                watched.was_live |= watched.is_live
             self._step(device, watched, reading, now)
+
+    def forget(self, device: str) -> None:
+        """Removed: another machine may get its name."""
+        with self._lock:
+            self._watched.pop(device, None)
 
     def tick(self, now: datetime) -> None:
         """What time alone decides: meters that only send changes say nothing after the
@@ -72,17 +83,23 @@ class Meters:
         now: datetime,
     ) -> None:
         """The caller holds the lock."""
-        meter = watched.meter
+        meter, rested = watched.meter, watched.meter.rested_since
         ended = move(meter)
         if ended is not None:
+            # so short that it was over before it was one for certain
+            if watched.was_live and watched.reported != ended.start:
+                self._report(device, watched, ended.start, rested, now)
+            watched.was_live = False
             self._ended(device, watched, ended, now)
         runs = watched.is_live and meter.is_running and meter.is_on
-        if not runs or watched.reported == meter.start:
-            return
-        watched.reported = meter.start
+        if runs and watched.reported != meter.start:
+            self._report(device, watched, meter.start, meter.rested_since, now)
+
+    def _report(self, device: str, watched: _Watched, since, rested, now) -> None:
+        watched.reported = since
         try:
             need = self._devices.seen_running(
-                device, SOURCE, meter.start, rested_since=meter.rested_since, now=now
+                device, SOURCE, since, rested_since=rested, now=now
             )
             watched.need = need.id
         except Refused as exc:

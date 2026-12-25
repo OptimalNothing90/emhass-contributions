@@ -1,0 +1,23 @@
+# Try flexd without Home Assistant, sensors or settings (docs/quickstart.md):
+#   docker compose -f docker-compose.demo.yml up -d --build
+# Stands alone on purpose: nothing here comes from the .env of a real installation, and only
+# this computer reaches it. The token is known to everybody and guards nothing.
+name: flexd-demo
+services:
+  flexd:
+    build: .
+    ports: ["127.0.0.1:${FLEXD_HOST_PORT:-8321}:8321"]
+    volumes:
+      - ./flexd.demo.yaml:/config/flexd.yaml:ro
+    environment:
+      FLEXD_EMHASS_URL: http://emhass:5000
+      FLEXD_EMHASS_TOKEN: only-for-the-demo-on-this-machine
+      FLEXD_TIMEZONE: Europe/Berlin
+  emhass:
+    image: ghcr.io/davidusb-geek/emhass:v0.21.0  # as in docker-compose.yml
+    ports: ["127.0.0.1:${FLEXD_EMHASS_HOST_PORT:-5000}:5000"]
+    environment:
+      EMHASS_API_TOKEN: only-for-the-demo-on-this-machine
+      # empty: EMHASS does not look for a Home Assistant
+      SUPERVISOR_TOKEN: ""
+      TIME_ZONE: Europe/Berlin

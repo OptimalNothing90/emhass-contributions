@@ -286,10 +286,10 @@ def test_rules_around_bracket_edges():
 def test_missed_between_two_cycles_and_while_flexd_is_down(home):
     home.announce()  # due 15:00, two hours: 13:00 is the last start
     assert home.at(13).view()["state"] == "open"
-    home.now += timedelta(seconds=1)
+    home.now += timedelta(minutes=1, seconds=1)
     view = home.view()  # no cycle, no EMHASS
     assert view["state"] == "missed" and view["start_at"] is None
-    assert "started now it would be ready at 2026-07-06T15:00:01" in view["reason"]
+    assert "started now it would be ready at 2026-07-06T15:01:01" in view["reason"]
     home.at(8)
     assert home.view()["state"] == "open"  # reading wrote nothing down
     home.at(14).restart()

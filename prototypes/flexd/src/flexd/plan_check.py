@@ -4,7 +4,6 @@ EMHASS says "ok" to more than that: to a plan for another step of the clock, and
 from a second solve without the on/off rules, when the first found nothing.
 """
 
-import math
 from collections.abc import Sequence as Many
 from datetime import datetime, timedelta
 
@@ -70,7 +69,7 @@ def verify_plan_structure(
                     f"plan record {i} lacks {key}; {len(mapping)} demands were submitted"
                 )
             value = rec[key]
-            if not is_number(value) or not math.isfinite(value):
+            if not is_number(value):
                 raise PlanStructureError(
                     f"plan record {i} {key} is {value!r}, not a finite number"
                 )
@@ -78,7 +77,7 @@ def verify_plan_structure(
             nominal, least = entry.get("nominal_power_w"), entry.get("min_power_w")
             if nominal is None or least is None:
                 continue  # adopted by an earlier version
-            slack = max(1.0, 0.01 * nominal)
+            slack = 0.01 * nominal  # as in Actions.setpoint
             if value > nominal + slack or OFF_BELOW_W <= value < least - slack:
                 raise PlanStructureError(
                     f"plan record {i} runs {demand_id} at {value:.0f} W; it can only "
@@ -128,8 +127,7 @@ def check_solution(
         if status in DEGRADED:  # a demand at a power it cannot run at
             raise NoSolution(str(exc)) from exc
         raise
-    if status in DEGRADED:
-        _check_on_off(records, payload, first, status)
+    check_on_off(records, payload, mapping)
     watts = {
         q.id: [rec[f"P_deferrable{first + i}"] for rec in records]
         for i, q in enumerate(sequences)
@@ -172,22 +170,21 @@ def _find_start(
     return k
 
 
-def _check_on_off(records: list[dict], payload: dict, before: int, status: str) -> None:
-    """EMHASS drops the on/off rules when it finds no other plan. The `before` loads in
-    front of the programs must still be off or at nominal power, one-block loads in one
-    piece and a fixed load's sequence whole."""
+def check_on_off(records: list[dict], payload: dict, mapping: dict) -> None:
+    """EMHASS drops the on/off rules when it finds no other plan, and says so in the
+    status; an old one has no status. flexd's demands of one block must still run in one piece; at which power, see
+    verify_plan_structure. The fixed loads are EMHASS's business."""
+    status = solver_status(records)
+    if status in SOUND:
+        return
     nominal = payload["nominal_power_of_deferrable_loads"]
-    switched = payload["treat_deferrable_load_as_semi_cont"]
-    blocks = payload.get("set_deferrable_load_single_constant") or [False] * before
-    for k in range(before):
+    blocks = payload.get("set_deferrable_load_single_constant")
+    for k in (entry["slot"] for entry in mapping.values()):
         column = [rec.get(f"P_deferrable{k}") or 0.0 for rec in records]
         if isinstance(nominal[k], list):
             starts = range(len(column) - len(nominal[k]) + 1)
             _find_start(column, f"load {k}", nominal[k], starts)
             continue
-        full = 0.99 * nominal[k]
-        if switched[k] and any(OFF_BELOW_W <= w < full for w in column):
-            raise NoSolution(f"{status}: load {k} would run at part of its power")
         on = [i for i, w in enumerate(column) if w >= OFF_BELOW_W]
-        if blocks[k] and on and on[-1] - on[0] + 1 != len(on):
+        if blocks and blocks[k] and on and on[-1] - on[0] + 1 != len(on):
             raise NoSolution(f"{status}: load {k} would not run in one block")

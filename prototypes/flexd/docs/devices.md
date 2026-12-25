@@ -102,7 +102,7 @@ interval. A meter that only sends changes works too, if it speaks at least once 
 | It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at` |
 | It has finished | `POST /api/v1/needs/dishwasher/done` |
 | Not today | `POST /api/v1/needs/dishwasher/cancel` |
-| Why this time | `GET /api/v1/devices/dishwasher/explain`: what one run costs then, now, at the last moment and at each full hour, how much of it is your own sun, and the limits it is under |
+| Why this time | `GET /api/v1/devices/dishwasher/explain`: what one run costs then, now, at the last moment and at each full hour, how much of it is your own sun, between which starts it makes no difference (`same_cost`), and the limits it is under |
 | Another time | `GET /api/v1/devices/dishwasher/choices`: up to three other starts and now, each with what it costs more and which other machines would move. EMHASS plans the house anew for each, which takes some seconds |
 | Overview | `GET /api/v1/devices`, `GET /api/v1/needs` (`?ended=true` adds the last seven days) |
 
@@ -138,7 +138,8 @@ is the same run, also up to half an hour after its time was up; after `done` it 
 
 `announce` takes `"wait_s": 110` and then answers when there is a start or a reason. `GET
 /api/v1/needs/dishwasher?delay_step_min=60` adds `delay_min`, the delay to set on a machine whose button counts in
-hours: the nearest step that is not too late. `set` takes it as `{"in_min": 180}`.
+hours: the nearest step that is not too late and leaves everything else where it is planned, `null` when there is none.
+`set` takes it as `{"in_min": 180}`.
 
 ## One after the other
 
@@ -205,7 +206,7 @@ power_groups:
   - {id: one-tap, one_at_a_time: true, members: [washer, dishwasher]}   # devices
 ```
 
-Of these machines only one runs at a time, from its start to its end. A phase without power counts too. Together with
+Of these machines only one runs at a time, from its start to its end, to the minute. A phase without power counts too. Together with
 `max_power_w` both rules hold. What you start yourself is never moved; the others keep clear of it.
 
 ## MQTT

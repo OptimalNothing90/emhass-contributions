@@ -37,7 +37,7 @@ from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.errors import Invalid
 from flexd.localtime import is_quiet
 from flexd.models import parse_generated_at
-from flexd.needs import JUST_NOW, PLANNING, ProgramNeed, State
+from flexd.needs import JUST_NOW, PLANNING, Program, ProgramNeed, State
 from flexd.plan_check import PlanStartMoved, check_solution
 
 log = logging.getLogger(__name__)
@@ -182,6 +182,10 @@ class JointPlanner:
         """need id -> (start, reason) for every open need, all from one schedule. Checked
         against the clock and the registry when somebody asks: what has passed, or what
         the household has overruled since, is not repeated."""
+        return self._placed(house, now)[0]
+
+    def _placed(self, house: list[ProgramNeed], now: datetime) -> tuple[dict, list]:
+        """(what `times` says, the (need, start) of all that have a place)"""
         schedule, waiting = self.schedule, self.problem or PLANNING
         holds = self._holds(schedule, house)
         # (need, start) of what is certain; the times shown are added one by one
@@ -214,14 +218,40 @@ class JointPlanner:
                 stands
                 and holds
                 and at >= now
-                and need.may_start(at)
+                and need.may_start(real)
                 and self._has_room(need, real, taken)
             ):
                 out[need.id] = at, None
                 taken.append((need, real))
             else:
                 out[need.id] = None, need.blocked or waiting
-        return out
+        return out, taken
+
+    def fits_beside(
+        self,
+        need: ProgramNeed,
+        at: datetime,
+        house: list[ProgramNeed],
+        now: datetime,
+        loads: list[tuple[str, datetime, datetime, float]] = [],  # noqa: B006
+    ) -> bool:
+        """May it start at `at` while all others keep the times they are shown with?
+        `loads`: (id, begin, end, watts) of what else keeps its place."""
+        _, placed = self._placed(house, now)
+        taken = [(n, begins) for n, begins in placed if n.id != need.id]
+        if any(n.id == need.after for n in house) and not any(
+            n.id == need.after for n, _ in taken
+        ):
+            return False  # the one it waits for has no time
+        for other, begins in taken:
+            if other.id == need.after:
+                if at < begins + other.program.duration + need.transfer:
+                    return False
+            elif other.after == need.id and not other.is_fixed:
+                if begins < at + need.program.duration + other.transfer:
+                    return False
+        beside = [(_run_of(*load), load[1]) for load in loads]
+        return need.may_start(at) and self._has_room(need, at, taken + beside)
 
     def _holds(self, schedule: Schedule, house: list[ProgramNeed]) -> bool:
         """Has every machine that is set or running about the start it was planned with?"""
@@ -406,7 +436,7 @@ class JointPlanner:
         starts = tuple(
             k
             for k in range(last + 1)
-            if need.may_start(max(anchor + k * self._step, now))
+            if need.may_start(_start_at(anchor + k * self._step, now))
             and (quiet | busy.keys()).isdisjoint(range(k, k + len(powers)))
         )
         if starts:
@@ -539,7 +569,8 @@ class _Round:
 
     # -- order: branch and bound over what EMHASS cannot be told ----------------------
     def _begins(self, place: Placeable, k: int) -> datetime:
-        return place.exact or max(self.anchor + k * self._step, self._now)
+        step = self.anchor + k * self._step
+        return place.exact or _start_at(step, self._now)
 
     def _ready(self, first: Placeable, k: int, need: ProgramNeed) -> datetime:
         """When `need` can begin if `first` begins at step k."""
@@ -730,6 +761,19 @@ def _stranded(places: list[Placeable], lost) -> list[Placeable]:
 def _near(at: datetime, planned: datetime | None) -> datetime:
     """`planned` when it was meant: a cycle, a report and a hand are a little late."""
     return planned if planned and abs(at - planned) <= JUST_NOW else at
+
+
+def _run_of(load: str, begins: datetime, ends: datetime, watts: float) -> ProgramNeed:
+    """A load at constant power as if it were a run of a machine."""
+    minutes = (ends - begins) / timedelta(minutes=1)
+    program = Program(energy_wh=watts * minutes / 60, duration_min=minutes)
+    who = dict.fromkeys(("id", "device", "source"), load)
+    return ProgramNeed(**who, program=program, ready_by=ends, announced_at=begins)
+
+
+def _start_at(planned: datetime, now: datetime) -> datetime:
+    """When a run planned for this step begins: a step that has begun means now."""
+    return max(planned, _near(now, planned))
 
 
 def _more_than_they_cost(round_: _Round, todo: list[Placeable]) -> float:

@@ -235,7 +235,7 @@ def build_runtimeparams(
             if d.window_start is None
             else min(max(to_step(d.window_start), 0), horizon_steps)
         )
-        course = d.course_from(anchor, step)[:horizon_steps]
+        course = d.course_from(anchor, step, horizon_steps)
         while course and not course[-1]:  # it ends with power: only one place fits
             course.pop()
         free = [
@@ -258,9 +258,7 @@ def build_runtimeparams(
             # read-back accrual scales P_deferrable by this (nominal-equivalent hours)
             "nominal_power_w": d.nominal_power_w,
             # what the device can run at besides 0: a plan below it is no plan for it
-            "min_power_w": (
-                0 if course else d.p_min_w if d.modulating else d.nominal_power_w
-            ),
+            "min_power_w": d.lowest_w,
             "anchor": anchor.isoformat(),
             # the registry run this slot was solved for: a demand whose revision is
             # newer is a different run (deleted and registered again during the

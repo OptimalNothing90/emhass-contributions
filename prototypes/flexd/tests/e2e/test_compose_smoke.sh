@@ -8,14 +8,16 @@
 # solve without a solution after a good one: nothing may look planned that is not. Then
 # three machines get their times together (tests/e2e/check_machines.py).
 # Requires docker compose; not part of pytest CI (manual + release gate).
-# KEEP=1 leaves the bundle running for manual inspection.
+# It has its own project names, ports and settings: a flexd that runs from the same folder
+# is not touched, nor its volumes. KEEP=1 leaves the bundle running for manual inspection.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export FLEXD_MQTT_HOST_PORT="${FLEXD_MQTT_HOST_PORT:-0}" # any free port
+unset ${!FLEXD_@} ${!EMHASS_@} ${!HASS_@} ${!E2E_@} # an exported one would win over none.env
+export FLEXD_HOST_PORT=0 FLEXD_EMHASS_HOST_PORT=0 FLEXD_MQTT_HOST_PORT=0 # any free port
 # test values, no secrets
 export FLEXD_MQTT_PASSWORD="flexd-e2e-broker-1" FLEXD_MQTT_CLIENT_PASSWORD="flexd-e2e-broker-2"
 API_TOKEN="flexd-e2e-api-5d0b7c1e94aa"
-COMPOSE=(docker compose --profile mqtt -f docker-compose.yml -f tests/e2e/compose.e2e.yml)
+COMPOSE=(docker compose -p flexd-e2e --env-file tests/e2e/none.env --profile mqtt -f docker-compose.yml -f tests/e2e/compose.e2e.yml)
 TOKEN="flexd-e2e-only-3f9c1b7a52d84e60"  # same value as in compose.e2e.yml
 WRONG_TOKEN="flexd-e2e-wrong-81d20c6f47ab"
 # FLEXD_BIND_ADDR opens flexd and nothing else
@@ -23,12 +25,12 @@ open="$(FLEXD_BIND_ADDR=0.0.0.0 "${COMPOSE[@]}" config --format json | python -c
 print(*sorted(n for n, s in json.load(sys.stdin)["services"].items() if any(p.get("host_ip") != "127.0.0.1" for p in s["ports"])))')"
 echo "open with FLEXD_BIND_ADDR=0.0.0.0: $open"
 [ "$open" = "flexd" ] || exit 1
+DEMO=(docker compose -p flexd-e2e-demo --env-file tests/e2e/none.env -f docker-compose.demo.yml)
 "${COMPOSE[@]}" up -d --build
 if [ "${KEEP:-0}" != "1" ]; then
-  trap 'docker rm -f flexd-e2e-own-emhass >/dev/null 2>&1; "${COMPOSE[@]}" down -v' EXIT
+  trap 'docker rm -f flexd-e2e-own-emhass >/dev/null 2>&1; "${DEMO[@]}" down -v; "${COMPOSE[@]}" down -v' EXIT
 fi
-# host endpoints as compose actually published them (FLEXD_*_HOST_PORT from the shell or
-# .env, FLEXD_BIND_ADDR); a wildcard bind is reached via loopback
+# host endpoints as compose actually published them (any free port); a wildcard bind is reached via loopback
 published() {
   "${COMPOSE[@]}" port "$1" "$2" | sed -e 's/^0\.0\.0\.0:/127.0.0.1:/' -e 's/^\[::\]:/127.0.0.1:/'
 }
@@ -380,5 +382,19 @@ echo "$cycle_body" | grep -q '"result":"ok"' || {
   exit 1
 }
 assert_not_logged "$API_TOKEN"
+
+# -- the quickstart's demo: one command, no settings, and the dishwasher gets a time ---------
+"${DEMO[@]}" up -d --build
+FLEXD="http://$("${DEMO[@]}" port flexd 8321)"
+wait_for_flexd
+curl -fsS -X POST "$FLEXD"/api/v1/devices/dishwasher/announce -H "Content-Type: application/json" \
+  -d "{\"source\": \"e2e\", \"ready_by\": \"$(in_h 14)\"}" >/dev/null
+for i in $(seq 1 45); do
+  start="$(curl -fsS "$FLEXD"/simple/devices/dishwasher/start_at)"
+  [ "$start" != "-" ] && break
+  sleep 2
+done
+echo "demo: start the dishwasher at $start"
+[ "$start" != "-" ] || { curl -fsS "$FLEXD"/api/v1/status >&2; echo "FAIL: the demo gives no time" >&2; exit 1; }
 
 echo "E2E OK"

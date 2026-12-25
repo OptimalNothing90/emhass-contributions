@@ -237,6 +237,16 @@ class RuntimeParamsProvider:
                     found |= self._check_inner(where, [block[key]])
         return found
 
+    def _without_keys(self, text: str) -> str:
+        """An answer can repeat the address it was asked at."""
+        url = httpx.URL(self._url)
+        hidden = {url.username, url.password, *(v for _, v in url.params.multi_items())}
+        sent = url.query.decode().split("&")  # percent-encoded
+        hidden |= {part.partition("=")[2] for part in sent}
+        for key in sorted(filter(None, hidden), key=len, reverse=True):
+            text = text.replace(key, "***")
+        return without_secrets(text)
+
     async def _read(self) -> str:
         if self._path is not None:
             try:
@@ -255,7 +265,8 @@ class RuntimeParamsProvider:
             ) from exc
         except httpx.HTTPStatusError as exc:
             # the body is the relay's own explanation; keep it readable but bounded
-            body = exc.response.text[:MAX_ERROR_BODY_CHARS].strip()
+            body = self._without_keys(exc.response.text)
+            body = body[:MAX_ERROR_BODY_CHARS].strip()
             detail = f": {body}" if body else ""
             raise StaleInputs(
                 f"{self.source}: HTTP {exc.response.status_code}{detail}"

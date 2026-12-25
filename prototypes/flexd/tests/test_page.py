@@ -226,21 +226,13 @@ def test_costs_with_and_without_own_sun(browser, tmp_path, sun):
     if not sun:
         house.extra = {"pv_power_forecast": [0] * 96}
 
-    def with_same_cost(route):  # what `explain` adds when many starts cost the same
-        answer = route.fetch()
-        body = answer.json()
-        same = {"from": body["start_at"], "until": body["latest_start"]}
-        body["costs"]["same_cost"] = same
-        route.fulfill(response=answer, json=body)
-
     with visit(browser, house) as page:
-        if not sun:
-            page.route("**/explain", with_same_cost)
         page.get_by_role("button", name="It is loaded").click()
         page.get_by_text("Why then?").click()
         page.get_by_role("row", name="At this time").wait_for()
         assert page.get_by_text("Own sun").count() == sun
-        assert page.get_by_text("costs the same").count() == (not sun)
+        same = "same_cost" in house.actions.explain("washer")["costs"]
+        assert page.get_by_text("costs the same").count() == same
 
 
 def test_another_time_with_its_price(browser, tmp_path):

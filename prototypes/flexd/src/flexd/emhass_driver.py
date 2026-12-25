@@ -6,7 +6,7 @@ and after the POST. The plan counts only when that record is a new one, a succes
 naive-mpc-optim, and the plan carries its timestamp (EMHASS stamps both with one). The
 whole record is compared, not its timestamp: that has whole seconds, and two solves can
 share one, while the measured durations differ. Two callers that solve in turn can still
-swap plans between the POST and the reads: one caller per EMHASS instance (README).
+swap plans between the POST and the reads: one caller per EMHASS instance (docs/emhass.md).
 """
 
 import asyncio

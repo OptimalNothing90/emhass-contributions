@@ -9,6 +9,9 @@ from flexd.models import is_number
 from flexd.needs import ProgramNeed
 
 
+SAME = 0.005  # in the currency of the prices
+
+
 def run_costs(
     need: ProgramNeed,
     *,
@@ -21,8 +24,8 @@ def run_costs(
     """What one run costs at the time `shown` (`planned`), `now`, at the `latest` start and
     at every full hour (`by_start`), in the currency of the prices. `sun_share` is the
     part of its energy that would otherwise go to the grid, `price` what a kWh costs
-    then and `mean_price` what it costs over the whole plan. What the plan does not
-    cover is missing. `start` is where the plan in `records` has the run, if it has it."""
+    then and `mean_price` what it costs over the whole plan. `same_cost`: from when until
+    when a start costs as much as the planned one. What the plan does not cover is missing. `start` is where the plan in `records` has the run, if it has it."""
     if not records or not all(
         is_number(r.get(c)) for r in records for c in COST_COLUMNS
     ):
@@ -65,6 +68,21 @@ def run_costs(
     found = {name: run for name, at in starts.items() if (run := run_at(at))}
     if not found:
         return {}
+    if "planned" in found:
+        # a machine's own delay has hours or halves: how far the start may slip
+        cost, edges = found["planned"]["cost"], {}
+        for name, by in (("from", -step), ("until", step)):
+            at = starts["planned"]
+            while (
+                need.may_start(at + by)
+                and at + by >= soonest
+                and (run := run_at(at + by))
+                and abs(run["cost"] - cost) <= SAME
+            ):
+                at += by
+            edges[name] = at
+        if edges["from"] < edges["until"]:
+            found["same_cost"] = edges
     mean = sum(r["unit_load_cost"] for r in records) / len(records)
     found["mean_price"] = round(mean, 3)
     return found | ({"by_start": by_start} if by_start else {})
@@ -87,6 +105,10 @@ def reasons(need: dict, costs: dict, limits: list[dict]) -> list[str]:
                 f"A kWh costs {planned['price']:.2f} then and {costs['mean_price']:.2f} "
                 "on average over the plan"
             )
+    if same := costs.get("same_cost"):
+        said.append(
+            f"Every start from {same['from']} to {same['until']} costs the same"
+        )
     if need["latest_start"]:
         said.append(
             f"To be ready by {need['ready_by']} it has to start by {need['latest_start']}"

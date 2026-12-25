@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flexd"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Flexible-demand sidecar for EMHASS: register demands, get one whole-home plan back"
 license = {text = "MIT"}
 requires-python = ">=3.12"
@@ -25,6 +25,9 @@ dev = ["pytest>=8", "pytest-asyncio>=0.23", "respx>=0.21", "freezegun>=1.4", "op
 [project.scripts]
 flexd = "flexd.main:cli"
 flexd-mcp = "flexd.transports.mcp_stdio:cli"
+
+[tool.setuptools.dynamic]
+version = {attr = "flexd.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

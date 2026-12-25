@@ -9,10 +9,11 @@ emhass_url: http://emhass:5000
 # Your clock, for every time of day below.
 timezone: Europe/Berlin
 
-# MQTT for Home Assistant, ioBroker and others.
-mqtt:
-  enabled: true
-  host: mosquitto
+# MQTT for Home Assistant, ioBroker and others. With the broker of the bundle nothing is
+# needed here, see docs/quickstart.md. This is for a broker of your own.
+#mqtt:
+#  enabled: true
+#  host: homeassistant.local
 
 # -- machines ------------------------------------------------------------------------------
 # docs/devices.md. flexd says when to start them, the household starts them. A type brings
@@ -48,7 +49,7 @@ devices:
 #  max_age_s: 900
 
 # EMHASS also plans loads without flexd: how many, and what they are, one entry per load
-# (README, "Which EMHASS does flexd talk to"). Values that never change go here too.
+# (docs/emhass.md). Values that never change go here too.
 #fixed_loads: 1
 #solve_without_demands: true
 #extra_runtime_params:

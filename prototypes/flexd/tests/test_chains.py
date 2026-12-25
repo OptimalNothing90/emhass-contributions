@@ -415,7 +415,7 @@ def test_the_dryers_time_goes_at_once_when_the_washing_does(tmp_path, how):
     if how == "cancel":
         house.report("cancel", "washer")
     else:
-        house.at(8, 1)
+        house.at(8, 2)
     dryer = house.view_of("dryer")
     assert dryer["start_at"] is None and "it waits for washer" in dryer["reason"]
 
