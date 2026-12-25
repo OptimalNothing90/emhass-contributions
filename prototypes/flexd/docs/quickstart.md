@@ -47,8 +47,9 @@ Open `flexd.yaml` and work through it top to bottom:
   once, together, instead of rewriting the file on every refresh (SD-card hosts). Registrations
   and withdrawals are written immediately.
 - `mqtt:` block — only needed if you plan to use MQTT (Home Assistant, ioBroker). Set
-  `enabled: true` and point `host`/`port` at your broker, or leave the bundled Mosquitto profile
-  (step 4) running and keep `host: mosquitto`. Loxone and plain REST/agent use don't need this.
+  `enabled: true`. The compose bundle sets the host: the bundled Mosquitto of step 4, or your own broker
+  through `FLEXD_MQTT_HOST` in `.env`. `host` and `port` in this file count when flexd runs outside compose.
+  Loxone and plain REST/agent use don't need MQTT.
 - `extra_runtime_params` — advanced escape hatch merged into every EMHASS optim call (e.g.
   `soc_init`). Read once at boot, so only for values that never change. Leave commented out to
   start.
@@ -134,23 +135,26 @@ The token also signs you in to the EMHASS web UI. Keep `.env` out of version con
 docker compose up -d
 ```
 
-This starts `flexd` and `emhass`. If you need MQTT (Home Assistant, ioBroker), add the profile:
+This starts `flexd` and `emhass`. If you need MQTT (Home Assistant, ioBroker), choose two passwords and
+add the profile:
 
 ```bash
+echo "FLEXD_MQTT_PASSWORD=$(openssl rand -hex 16)" >> .env
+echo "FLEXD_MQTT_CLIENT_PASSWORD=$(openssl rand -hex 16)" >> .env
 docker compose --profile mqtt up -d
 ```
 
-That brings up a bundled Mosquitto broker too, using `mosquitto/mosquitto.conf`.
+That starts a Mosquitto broker too. flexd signs in as `flexd`. Your clients sign in as `client` with
+the second password; they can read everything and write demands only.
 
-The bundle publishes its ports on the host's loopback interface only, because flexd's API has no
-authentication and EMHASS's token would cross the network unencrypted. Four
-environment variables (shell or a `.env` file next to `docker-compose.yml`) adjust the host side:
-`FLEXD_BIND_ADDR` (default `127.0.0.1`; set it to `0.0.0.0` or the host's LAN address when
-clients on other machines, as in every guide under `docs/clients/`, must reach flexd, and keep
-both behind a firewall or a reverse proxy with TLS in that case), `FLEXD_HOST_PORT`
-(8321), `FLEXD_EMHASS_HOST_PORT` (5000) and `FLEXD_MQTT_HOST_PORT` (1883), e.g.
-`FLEXD_EMHASS_HOST_PORT=5001 docker compose up -d` when 5000 is taken. flexd itself keeps
-talking to EMHASS over the compose network at `http://emhass:5000`.
+Every port is published on this machine only. **For clients on other machines**, as in every guide under
+`docs/clients/`, set `FLEXD_BIND_ADDR=0.0.0.0` (or the host's LAN address). That opens flexd and nothing
+else, and everybody in the network can then use it, unless you set `FLEXD_API_TOKEN`. EMHASS and the broker
+have their own switches, `FLEXD_EMHASS_BIND_ADDR` and `FLEXD_MQTT_BIND_ADDR`.
+**[Who can reach what](exposure.md)** has the table, the token and TLS.
+
+Port numbers on the host are `FLEXD_HOST_PORT` (8321), `FLEXD_EMHASS_HOST_PORT` (5000) and
+`FLEXD_MQTT_HOST_PORT` (1883), for example `FLEXD_EMHASS_HOST_PORT=5001 docker compose up -d` when 5000 is taken.
 
 Verify flexd is up:
 
@@ -207,15 +211,14 @@ curl http://localhost:8321/simple/demands/e2e-load/setpoint
 
 ## 6. Bring your own EMHASS
 
-Already run EMHASS? Start flexd on its own and point it at your instance instead of the bundled
-one:
+Already run EMHASS? Name it in `.env` and start flexd alone:
 
 ```bash
+echo "FLEXD_EMHASS_URL=http://<your-emhass-host>:5000" >> .env
 docker compose up -d flexd
 ```
 
-with `FLEXD_EMHASS_URL=http://<your-emhass-host>:5000` set in the environment (or in
-`flexd.yaml`'s `emhass_url`). Give flexd that instance's API token: the value you set there as
+Give flexd that instance's API token: the value you set there as
 `EMHASS_API_TOKEN`, or the generated one (`docker exec <emhass-container> cat
 /data/emhass_api_token`; in the Home Assistant add-on, the key icon in the EMHASS web UI). Put it
 into `.env` as `EMHASS_API_TOKEN`, or into `flexd.yaml` as `emhass_token`. An older EMHASS, or one

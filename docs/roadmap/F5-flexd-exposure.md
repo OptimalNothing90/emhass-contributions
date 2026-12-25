@@ -41,3 +41,33 @@ network may be able to send.
 - `docker compose config` with only `FLEXD_BIND_ADDR=0.0.0.0` shows EMHASS and the broker on loopback.
 - An anonymous publish to the bundled broker is refused (output in `## Outcome`).
 - The compose smoke test passes, also with `FLEXD_EMHASS_URL` pointing at a separately started EMHASS.
+
+## Outcome
+
+2026-12-25, branch `fix/flexd-exposure`. For users: `prototypes/flexd/docs/exposure.md`.
+
+- `python -m pytest -q`: `757 passed`. `tests/test_access.py` covers the token (missing, wrong, right, as Bearer and
+  Basic), `Origin` (foreign, own, absent, `null`), host names, and that addresses and local names pass as before.
+- `bash tests/e2e/test_compose_smoke.sh` against `v0.21.0`: `E2E OK`, with
+  - `open with FLEXD_BIND_ADDR=0.0.0.0: flexd`, read from `docker compose config`;
+  - `anonymous publish: Connection error: Connection Refused: not authorised`;
+  - `retained after a client wrote a plan topic: flexd/availability=online`, so the plan topic never arrived;
+  - `token: none 401, wrong 401, foreign page 403, foreign name 403, right 200`;
+  - `own EMHASS: {"result":"ok"}` with `FLEXD_EMHASS_URL` at a container started on its own, and the bundled
+    EMHASS not started.
+- Codex review with `gpt-6.2-sol`: eleven findings, no way around the token among them. Fixed: a listed name let other
+  ports of it in, equal broker passwords, a configuration error that could print a token, `online` staying
+  after flexd was stopped, spellings of host names, docs and tests. Left: passwords show up in
+  `docker compose config`; the docs say so.
+
+Decisions:
+
+- "No port by default" means none on the network: EMHASS and the broker stay on loopback, where the quickstart and
+  the EMHASS web page use them. Each has its own variable.
+- A client that can only call a URL puts the token into the address (`http://flexd:<token>@host`). It
+  arrives as a Basic header. A token in the query string would end up in logs.
+- The checks for `Host` and `Origin` are on without a token too. They follow EMHASS's rules for local names, so
+  addresses, compose names and `.local` or `.lan` names need no setting. A public name has to be listed.
+- One user for all broker clients. Rules per client are possible in `mosquitto/acl` and are left to the user.
+
+Not run: a Loxone Miniserver, evcc and Home Assistant with a token, and TLS in front.

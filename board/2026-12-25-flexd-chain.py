@@ -37,6 +37,11 @@ NOTES = {
         "begun in one piece. LesIT1's pool case (10 h in a 10 h window, offset 1200 s) "
         "gives 10.0 h in the test. The reply in issue #1 is written and not posted yet."
     ),
+    "F5": (
+        "flexd can be opened to the home network: one switch per port, an optional API "
+        "token, foreign web pages and unknown host names refused, and a bundled broker "
+        "without anonymous access in which only flexd can write a plan."
+    ),
 }
 
 

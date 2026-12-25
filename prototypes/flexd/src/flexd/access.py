@@ -1,0 +1,170 @@
+"""Who may talk to flexd over HTTP: an optional token, and browsers kept out.
+
+Modelled on EMHASS (upstream docs/api_authentication.md), smaller. Two different dangers:
+
+- Somebody on the network calls the API. Only the token helps; it is off by default.
+- A web page opened inside the network makes the browser call the API. The simple API
+  changes state with requests that have no body, which any page can send. Such requests
+  carry an `Origin`, and it is not flexd's. A page can also point a name of its own at
+  flexd's address (DNS rebinding); then `Host` is a name nobody at home uses. Both are
+  refused with or without a token.
+
+Clients that are not browsers send no Origin and reach flexd by an address or a local
+name, so they notice nothing. The MQTT broker has its own users (mosquitto/).
+"""
+
+import base64
+import hmac
+import ipaddress
+import logging
+import re
+from urllib.parse import urlsplit
+
+from starlette.responses import JSONResponse, PlainTextResponse
+
+log = logging.getLogger(__name__)
+
+READING = ("GET", "HEAD", "OPTIONS")
+# names public DNS does not hand out, as in EMHASS's browser_guard
+LOCAL_SUFFIXES = (
+    "localhost",
+    "local",
+    "lan",
+    "home",
+    "home.arpa",
+    "internal",
+    "localdomain",
+)
+
+
+# a name or IPv4 address, or an IPv6 address in brackets, and a port
+_HOST = re.compile(r"([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?")
+
+
+def split_host(value: str) -> tuple[str, int | None]:
+    """("flexd.lan", 8321) from "flexd.lan:8321" or "[::1]:8321". ValueError when it is
+    neither."""
+    parts = urlsplit(f"//{value}")
+    if not _HOST.fullmatch(value) or not parts.hostname:
+        raise ValueError(f"not a host: {value!r}")
+    return normal(parts.hostname), parts.port
+
+
+def normal(host: str) -> str:
+    """One spelling per host: no final dot, lower case, the short form of an IPv6
+    address."""
+    host = host.lower().rstrip(".")
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return host
+
+
+def is_local(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return "." not in host or host.endswith(tuple(f".{s}" for s in LOCAL_SUFFIXES))
+
+
+class AccessGuard:
+    def __init__(
+        self,
+        app,
+        *,
+        token: str | None = None,
+        token_for_reads: bool = False,
+        allowed_hosts: tuple[str, ...] = (),
+    ):
+        self._app = app
+        self._token = None if token is None else token.encode()
+        self._reads = token_for_reads
+        self._any_host = "*" in allowed_hosts
+        self._hosts = {normal(h) for h in allowed_hosts}
+
+    async def __call__(self, scope, receive, send):
+        # /healthz says nothing about the house and is what container checks call
+        path = scope["path"].removeprefix(scope.get("root_path", ""))
+        if scope["type"] != "http" or path == "/healthz":
+            await self._app(scope, receive, send)
+            return
+        refusal = self._refuse(scope)
+        if refusal is None:
+            await self._app(scope, receive, send)
+            return
+        status, detail = refusal
+        log.warning("refused %s %s: %s", scope["method"], scope["path"], detail)
+        # Basic, because a client that can only call a plain URL puts the token there
+        headers = {"WWW-Authenticate": 'Basic realm="flexd"'} if status == 401 else {}
+        response = (
+            PlainTextResponse(detail, status, headers)
+            if path.startswith("/simple")
+            else JSONResponse({"detail": detail}, status, headers)
+        )
+        await response(scope, receive, send)
+
+    def _refuse(self, scope) -> tuple[int, str] | None:
+        headers: dict[str, list[str]] = {}
+        for name, value in scope["headers"]:
+            headers.setdefault(name.decode("latin-1").lower(), []).append(
+                value.decode("latin-1")
+            )
+        changes = scope["method"] not in READING
+        hosts = headers.get("host", [])
+        if not self._any_host:
+            if hosts and not self._known(hosts):
+                return 403, (
+                    f"unknown host name {hosts[0]!r:.100}; use the address, a local "
+                    "name, or list it in allowed_hosts (FLEXD_ALLOWED_HOSTS)"
+                )
+            if changes and not self._own_origin(headers.get("origin", []), hosts):
+                return 403, "a web page of another origin must not change anything here"
+        if self._token is not None and (changes or self._reads):
+            if not self._authorized(headers.get("authorization", [])):
+                return 401, "flexd asks for its API token (FLEXD_API_TOKEN)"
+        return None
+
+    def _known(self, hosts: list[str]) -> bool:
+        try:
+            (value,) = hosts
+            host, _ = split_host(value)
+        except ValueError:
+            return False
+        return is_local(host) or host in self._hosts
+
+    def _own_origin(self, origins: list[str], hosts: list[str]) -> bool:
+        if not origins:
+            return True  # not a browser, or a page of flexd itself in an old one
+        try:
+            (origin,) = origins
+            parts = urlsplit(origin)
+            if parts.path or parts.query or parts.fragment:
+                return False
+            default = {"http": 80, "https": 443}[parts.scheme]
+            host, port = split_host(parts.netloc)
+            if host in self._hosts and port is None:
+                return True  # a proxy may put another name into Host
+            own, own_port = split_host(hosts[0])
+        except (ValueError, KeyError, IndexError):
+            return False  # "null", two of them, or nothing a browser sends
+        # behind a proxy with TLS the scheme of the connection is not the browser's
+        port = default if port is None else port
+        own_port = default if own_port is None else own_port
+        return (host, port) == (own, own_port)
+
+    def _authorized(self, values: list[str]) -> bool:
+        if len(values) != 1:
+            return False
+        kind, _, given = values[0].partition(" ")
+        if kind.lower() == "basic":
+            try:
+                _, _, given = (
+                    base64.b64decode(given, validate=True).decode().partition(":")
+                )
+            except ValueError:
+                return False
+        elif kind.lower() != "bearer":
+            return False
+        return hmac.compare_digest(given.strip().encode(), self._token)

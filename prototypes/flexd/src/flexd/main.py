@@ -7,6 +7,7 @@ content problems are caught here and re-rendered).
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 from datetime import timedelta
@@ -15,6 +16,7 @@ import aiomqtt
 import uvicorn
 from pydantic import ValidationError
 
+from flexd.access import AccessGuard
 from flexd.config import load_config
 from flexd.devices import DeviceManager
 from flexd.emhass_driver import EmhassDriver
@@ -71,14 +73,24 @@ async def mqtt_loop(
                 await client.subscribe(f"{base_topic}/demands/+/+/delete")
                 await client.subscribe(f"{base_topic}/demands/+/+/refresh")
                 await client.subscribe(f"{base_topic}/templates/+/+/start")
-                async for message in client.messages:
-                    try:
-                        await bridge_holder["bridge"].handle_message(
-                            str(message.topic),
-                            message.payload.decode("utf-8", "replace"),
-                        )
-                    except Exception:
-                        log.exception("mqtt message handling failed; continuing")
+                try:
+                    async for message in client.messages:
+                        try:
+                            await bridge_holder["bridge"].handle_message(
+                                str(message.topic),
+                                message.payload.decode("utf-8", "replace"),
+                            )
+                        except Exception:
+                            log.exception("mqtt message handling failed; continuing")
+                except asyncio.CancelledError:
+                    # flexd is being stopped: a clean goodbye makes the broker drop the
+                    # last will, so say it ourselves
+                    with contextlib.suppress(Exception):
+                        async with asyncio.timeout(2):
+                            await client.publish(
+                                f"{base_topic}/availability", "offline", retain=True
+                            )
+                    raise
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — the loop must outlive any broker/client fault
@@ -220,6 +232,12 @@ async def run() -> None:
                 horizon=timedelta(minutes=cfg.timestep_min * cfg.horizon_steps),
             )
         )
+    app.add_middleware(
+        AccessGuard,
+        token=None if cfg.api_token is None else cfg.api_token.get_secret_value(),
+        token_for_reads=cfg.api_token_for_reads,
+        allowed_hosts=tuple(cfg.allowed_hosts),
+    )
     server = uvicorn.Server(
         uvicorn.Config(
             app,
@@ -247,7 +265,8 @@ async def run() -> None:
             mqtt_loop(
                 host=cfg.mqtt.host,
                 port=cfg.mqtt.port,
-                username=cfg.mqtt.username,
+                # the bundled broker's name for flexd (mosquitto/acl)
+                username=cfg.mqtt.username or ("flexd" if cfg.mqtt.password else None),
                 password=cfg.mqtt.password,
                 base_topic=cfg.mqtt.base_topic,
                 protocol=cfg.mqtt.protocol,

@@ -1,8 +1,9 @@
 # Loxone
 
 flexd talks to Loxone through the Simple-API: plain `text/plain` values over HTTP, matching what
-a Loxone Miniserver's Virtual Outputs and Virtual Inputs expect natively. No JSON, no
-authentication headers — everything is a query-string GET or POST.
+a Loxone Miniserver's Virtual Outputs and Virtual Inputs expect natively. No JSON; everything is a query-string
+GET or POST. With an API token write the address as `http://flexd:<token>@<flexd-host>:8321`; the
+Miniserver should turn that into an `Authorization` header (not tried on one).
 
 Replace `<flexd-host>` below with the flexd container's address on your LAN (e.g. its Docker
 host IP) and `8321` with your configured port.
@@ -160,10 +161,9 @@ deadline, call `done` first, then `start` again.
 - The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found
   no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document
   was unusable), `stale` (no plan young enough), `no-run` (none yet).
-- Never expose flexd, EMHASS, or the MQTT broker to the internet unauthenticated. Keep them on
-  the LAN, or put a reverse proxy with authentication in front. flexd's `source` parameter is an
-  ownership *convention*, not an authentication mechanism — it assumes a trusted LAN. Per-source
-  tokens are planned for a later phase, not the MVP.
+- Everybody who reaches flexd's port can use it unless you set `FLEXD_API_TOKEN`; `source` is a name and no
+  proof. Never open flexd, EMHASS or the broker to the internet.
+  [Who can reach what](../exposure.md) has the settings.
 - Simple-API poll endpoints (`setpoint`, `on`, `status`) never return a 404 or other HTTP error —
   they always return a value. Mutating endpoints (`register`, `done`, `refresh`,
   `templates/.../start`) fail loudly with a non-2xx status instead of failing silently.

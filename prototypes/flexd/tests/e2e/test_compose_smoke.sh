@@ -11,12 +11,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export FLEXD_MQTT_HOST_PORT="${FLEXD_MQTT_HOST_PORT:-0}" # any free port
+# test values, no secrets
+export FLEXD_MQTT_PASSWORD="flexd-e2e-broker-1" FLEXD_MQTT_CLIENT_PASSWORD="flexd-e2e-broker-2"
+API_TOKEN="flexd-e2e-api-5d0b7c1e94aa"
 COMPOSE=(docker compose --profile mqtt -f docker-compose.yml -f tests/e2e/compose.e2e.yml)
 TOKEN="flexd-e2e-only-3f9c1b7a52d84e60"  # same value as in compose.e2e.yml
 WRONG_TOKEN="flexd-e2e-wrong-81d20c6f47ab"
+# FLEXD_BIND_ADDR opens flexd and nothing else
+open="$(FLEXD_BIND_ADDR=0.0.0.0 "${COMPOSE[@]}" config --format json | python -c 'import json, sys
+print(*sorted(n for n, s in json.load(sys.stdin)["services"].items() if any(p.get("host_ip") != "127.0.0.1" for p in s["ports"])))')"
+echo "open with FLEXD_BIND_ADDR=0.0.0.0: $open"
+[ "$open" = "flexd" ] || exit 1
 "${COMPOSE[@]}" up -d --build
 if [ "${KEEP:-0}" != "1" ]; then
-  trap '"${COMPOSE[@]}" down -v' EXIT
+  trap 'docker rm -f flexd-e2e-own-emhass >/dev/null 2>&1; "${COMPOSE[@]}" down -v' EXIT
 fi
 # host endpoints as compose actually published them (FLEXD_*_HOST_PORT from the shell or
 # .env, FLEXD_BIND_ADDR); a wildcard bind is reached via loopback
@@ -156,8 +164,10 @@ solve_and_check() {
   }
   python tests/e2e/check_fixed.py "$FLEXD" "$1"
 }
+AS_CLIENT="-u client -P $FLEXD_MQTT_CLIENT_PASSWORD"
+AS_FLEXD="-u flexd -P $FLEXD_MQTT_PASSWORD"
 mqtt_read() { # payloads of one topic
-  "${COMPOSE[@]}" exec -T mosquitto sh -c "mosquitto_sub -t '$1' -W 2 || true" 2>/dev/null
+  "${COMPOSE[@]}" exec -T mosquitto sh -c "mosquitto_sub $AS_CLIENT -t '$1' -W 2 || true" 2>/dev/null
 }
 withdraw() { curl -fsS -X DELETE "$FLEXD/api/v1/demands/$1?source=e2e"; }
 
@@ -175,7 +185,7 @@ rest_setpoint="$(curl -fsS "$FLEXD"/simple/demands/e2e-dishwasher/setpoint)"
   exit 1
 }
 topics="$("${COMPOSE[@]}" exec -T mosquitto \
-  sh -c 'mosquitto_sub -t "flexd/plan/demands/#" -W 3 -F "%t=%p" || true' | sort)"
+  sh -c "mosquitto_sub $AS_CLIENT -t 'flexd/plan/demands/#' -W 3 -F '%t=%p' || true" | sort)"
 echo "published: $(echo $topics)"
 [ "$(echo "$topics" | grep -v '=$' | cut -d= -f1 | cut -d/ -f4 | sort -u)" = "e2e-dishwasher" ] || {
   echo "FAIL: setpoints for something else than the demand" >&2
@@ -230,5 +240,69 @@ echo "block of two steps: waiting at $waiting, running at $running"
 withdraw e2e-block
 shared_phase flexd.fixed.yaml thermal
 shared_phase flexd.battery.yaml battery
+
+# -- who may do what (docs/exposure.md) -----------------------------------------------------
+in_broker() { "${COMPOSE[@]}" exec -T mosquitto sh -c "$1" 2>&1 || true; }
+FAKE="flexd/plan/demands/pump/on"
+anonymous="$(in_broker "mosquitto_pub -t $FAKE -r -m 1")"
+echo "anonymous publish: $anonymous"
+echo "$anonymous" | grep -qi "not authorised" || {
+  echo "FAIL: the broker took an anonymous message" >&2
+  exit 1
+}
+# a client cannot write a plan (the broker drops it silently), but it can write a demand
+in_broker "mosquitto_pub $AS_CLIENT -t $FAKE -r -m 1" >/dev/null
+deadline="$(date -u -d '+4 hours' +%Y-%m-%dT%H:%M:%SZ)"
+in_broker "mosquitto_pub $AS_CLIENT -t flexd/demands/ha/e2e-mqtt/set -m '{\"energy_target_wh\": 500, \"nominal_power_w\": 1000, \"deadline\": \"$deadline\", \"expires_at\": \"$deadline\"}'" >/dev/null
+sleep 1
+# read as flexd, who may see everything; the second topic proves that reading works
+seen="$(in_broker "mosquitto_sub $AS_FLEXD -t $FAKE -t flexd/availability -W 2 -F '%t=%p'" | grep = | tr '\n' ' ')"
+echo "retained after a client wrote a plan topic: $seen"
+curl -fsS "$FLEXD"/api/v1/demands | grep -q e2e-mqtt && [ "$seen" = "flexd/availability=online " ] || {
+  echo "FAIL: a client may write demands and nothing else" >&2
+  exit 1
+}
+# stopping flexd says goodbye itself: a clean disconnect drops the last will
+"${COMPOSE[@]}" stop flexd >/dev/null 2>&1
+echo "after stopping flexd: $(mqtt_read flexd/availability)"
+[ "$(mqtt_read flexd/availability)" = "offline" ] || {
+  echo "FAIL: flexd still counts as online" >&2
+  exit 1
+}
+
+# API token, and an EMHASS that compose did not start for flexd
+"${COMPOSE[@]}" stop emhass >/dev/null 2>&1
+"${COMPOSE[@]}" run -d --no-deps --name flexd-e2e-own-emhass emhass >/dev/null
+E2E_FLEXD_CONFIG=flexd.battery.yaml FLEXD_API_TOKEN="$API_TOKEN" \
+  FLEXD_EMHASS_URL=http://flexd-e2e-own-emhass:5000 "${COMPOSE[@]}" up -d flexd
+FLEXD="http://$(published flexd 8321)"
+wait_for_flexd
+[ -z "$("${COMPOSE[@]}" ps -q emhass)" ] || {
+  echo "FAIL: starting flexd alone started the bundled EMHASS" >&2
+  exit 1
+}
+status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+CHANGE="$FLEXD/simple/demands/e2e-mqtt/done?source=ha"
+codes="none $(status -X POST "$CHANGE")"
+codes="$codes, wrong $(status -X POST -u "x:$WRONG_TOKEN" "$CHANGE")"
+codes="$codes, foreign page $(status -X POST -u "x:$API_TOKEN" -H 'Origin: http://evil.example' "$CHANGE")"
+codes="$codes, foreign name $(status -H 'Host: evil.example' "$FLEXD"/api/v1/plan)"
+codes="$codes, right $(status -X POST -u "x:$API_TOKEN" "$CHANGE")"
+echo "token: $codes"
+[ "$codes" = "none 401, wrong 401, foreign page 403, foreign name 403, right 200" ] || {
+  echo "FAIL: unexpected answers" >&2
+  exit 1
+}
+for i in $(seq 1 20); do
+  cycle_body="$(curl -fsS -X POST -H "Authorization: Bearer $API_TOKEN" "$FLEXD"/api/v1/cycle)"
+  echo "$cycle_body" | grep -q '"result":"ok"' && break
+  sleep 1
+done
+echo "own EMHASS: $cycle_body"
+echo "$cycle_body" | grep -q '"result":"ok"' || {
+  echo "FAIL: no plan from an EMHASS that was started separately" >&2
+  exit 1
+}
+assert_not_logged "$API_TOKEN"
 
 echo "E2E OK"

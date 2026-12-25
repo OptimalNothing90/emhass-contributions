@@ -11,6 +11,7 @@ Create (or reuse) an `mqtt` client adapter instance pointed at the broker config
 
 - **Host / Port** — the broker's address, e.g. `mosquitto` / `1883` if you're on the same
   docker-compose network, or the broker's LAN IP/port otherwise.
+- **User / Password** — for the bundled broker `client` and `FLEXD_MQTT_CLIENT_PASSWORD`.
 - **Subscribe** to `flexd/#` (or narrow it to `flexd/plan/#` and `flexd/availability` if you
   don't need to inspect flexd's raw plan or error events).
 
@@ -84,10 +85,9 @@ instead — the URL and query parameters are unchanged.
 - The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found
   no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document
   was unusable), `stale` (no plan young enough), `no-run` (none yet).
-- Never expose flexd, EMHASS, or the MQTT broker to the internet unauthenticated. Keep them on
-  the LAN, or put a reverse proxy with authentication in front. flexd's `source` claim is an
-  ownership convention, not authentication — it assumes a trusted LAN. Per-source tokens are a
-  later phase.
+- Everybody who reaches flexd's port can use it unless you set `FLEXD_API_TOKEN`; `source` is a name and no
+  proof. Never open flexd, EMHASS or the broker to the internet.
+  [Who can reach what](../exposure.md) has the settings.
 - Simple-API poll endpoints (`setpoint`, `on`, `status`) never return a 404 or other HTTP error —
   they always return a value. Mutating endpoints (`register`, `done`, `refresh`,
   `templates/.../start`) fail loudly with a non-2xx status instead of failing silently.

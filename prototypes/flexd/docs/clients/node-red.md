@@ -8,6 +8,9 @@ All URLs and entity references below are placeholders — replace `<flexd-host>`
 `<your-device-node>` with your own values before deploying. No private hostnames or tokens are
 included.
 
+With `FLEXD_API_TOKEN` set, open the `http request` nodes, tick "Use authentication", choose basic
+authentication, and enter any user name and the token as the password.
+
 ## Import this flow
 
 In Node-RED: hamburger menu → Import → paste the JSON below → Import to a new flow.
@@ -241,9 +244,9 @@ equivalent under `/api/v1/...` — see the [agent guide](agents.md) for the JSON
 - The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found
   no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document
   was unusable), `stale` (no plan young enough), `no-run` (none yet).
-- Never expose flexd, EMHASS, or the MQTT broker to the internet unauthenticated. Keep them on
-  the LAN, or put a reverse proxy with authentication in front. flexd's `source` parameter is an
-  ownership convention, not authentication — per-source tokens are a later phase.
+- Everybody who reaches flexd's port can use it unless you set `FLEXD_API_TOKEN`; `source` is a name and no
+  proof. Never open flexd, EMHASS or the broker to the internet.
+  [Who can reach what](../exposure.md) has the settings.
 - Simple-API poll endpoints (`setpoint`, `on`, `status`) never return a 404 or other HTTP error —
   they always return a value. Mutating endpoints (`register`, `done`, `refresh`,
   `templates/.../start`) fail loudly with a non-2xx status instead of failing silently.

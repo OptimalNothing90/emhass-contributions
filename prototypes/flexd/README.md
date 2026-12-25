@@ -21,6 +21,7 @@ of the quickstart.
 - [Quickstart](docs/quickstart.md) — zero to a running system in about 10 minutes.
 - [Machines with a program](docs/devices.md): dishwasher, washing machine and dryer in one registry,
   with the last moment to start each one.
+- [Who can reach what](docs/exposure.md): ports, token, broker users.
 - Client guides: [Loxone](docs/clients/loxone.md) · [Home Assistant](docs/clients/home-assistant.md) ·
   [Node-RED](docs/clients/node-red.md) · [ioBroker](docs/clients/iobroker.md) ·
   [LLM agents](docs/clients/agents.md)
@@ -139,6 +140,14 @@ Behaviour that changes for existing installations:
   to ignore them silently. Demands already registered are kept.
 - A `runtime_params_provider` document with lists over time needs `first_step_start`. Lists per battery
   are now checked against the number of batteries and no longer refused.
+- **Compose bundle:** `FLEXD_BIND_ADDR` opens flexd only. If EMHASS or the broker have to be reachable from
+  other machines, set `FLEXD_EMHASS_BIND_ADDR` or `FLEXD_MQTT_BIND_ADDR`.
+- **Bundled broker:** no anonymous access any more. Set `FLEXD_MQTT_PASSWORD` and
+  `FLEXD_MQTT_CLIENT_PASSWORD`, and let your clients sign in as `client`. Only flexd can write plan topics.
+- flexd refuses requests to a host name that is not local (`FLEXD_ALLOWED_HOSTS` adds names), and changes sent
+  by a web page of another origin.
+- `FLEXD_EMHASS_URL` and `FLEXD_MQTT_HOST` from `.env` now count in the compose bundle, and
+  `docker compose up -d flexd` no longer starts the bundled EMHASS.
 - MQTT has a new topic per demand, `valid_until`. `mqtt.protocol: "5"` adds message expiry.
 
 - A standing demand is planned one cycle before its window opens and no longer loses the time up to the
@@ -150,4 +159,4 @@ Behaviour that changes for existing installations:
   the next occurrence counts. Before, both moved the finish time by up to a day.
 
 New, and nothing changes until you use it: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`,
-`devices`.
+`devices`, `api_token`.

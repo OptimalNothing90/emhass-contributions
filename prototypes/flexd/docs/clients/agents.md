@@ -120,11 +120,9 @@ detail to the user instead of retrying silently.
 - The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found
   no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document
   was unusable), `stale` (no plan young enough), `no-run` (none yet).
-- Never expose flexd, EMHASS, or the MQTT broker to the internet unauthenticated. Keep them on
-  the LAN, or put a reverse proxy with authentication in front — an agent with unauthenticated
-  internet access to flexd's REST API could register or withdraw arbitrary demands. flexd's
-  `source` field is an ownership convention, not authentication; per-source tokens are planned
-  for a later phase.
+- Everybody who reaches flexd's port can use it unless you set `FLEXD_API_TOKEN`; `source` is a name and no
+  proof. Never open flexd, EMHASS or the broker to the internet.
+  [Who can reach what](../exposure.md) has the settings.
 - Simple-API poll endpoints (`setpoint`, `on`, `status`) never return a 404 or other HTTP error —
   they always return a value. The REST API's mutating endpoints (`POST`/`PUT`/`DELETE`
   `/api/v1/demands/...`) fail loudly with a non-2xx status and a JSON error detail instead of

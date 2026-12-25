@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from flexd.access import split_host
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
 from flexd.localtime import parse_window
 from flexd.models import ID_PATTERN
@@ -25,6 +26,7 @@ from flexd.needs import Program
 
 log = logging.getLogger(__name__)
 
+MIN_TOKEN_CHARS = 16  # as EMHASS asks for its own
 # a start later than this costs a standing demand time it can feel (standing.py has the
 # same number for the remainder of a slot)
 OFFSET_TOLERANCE_S = 300.0
@@ -37,7 +39,7 @@ class MqttConfig(BaseModel):
     port: int = 1883
     base_topic: str = "flexd"
     username: str | None = None
-    password: str | None = None
+    password: str | None = Field(default=None, repr=False)
     # "5" lets the broker drop a retained setpoint when its time is over; needs a broker
     # with MQTT 5 (Mosquitto 1.6 or later)
     protocol: Literal["3.1.1", "5"] = "3.1.1"
@@ -240,9 +242,17 @@ class EvccOptimizerConfig(BaseModel):
 
 
 class FlexdConfig(BaseModel):
+    # an error about one key must not print the tokens and passwords beside it
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     emhass_url: str = "http://localhost:5000"
     # EMHASS's API token (EMHASS_API_TOKEN there); None sends no Authorization header
     emhass_token: SecretStr | None = None
+    # flexd's own API (flexd.access). None: no token is asked for
+    api_token: SecretStr | None = None
+    api_token_for_reads: bool = False  # else only requests that change something
+    # public names flexd is reached by; addresses and local names need no entry
+    allowed_hosts: list[str] = []
     # must equal EMHASS optimization_time_step; every grid computation divides by it
     timestep_min: int = Field(default=30, gt=0)
     horizon_steps: int = 48
@@ -274,6 +284,23 @@ class FlexdConfig(BaseModel):
     templates: list[TemplateDefinition] = []
     devices: list[DeviceDefinition] = []
 
+    @field_validator("allowed_hosts", mode="before")
+    @classmethod
+    def _host_names(cls, v):
+        hosts = v.replace(",", " ").split() if isinstance(v, str) else v
+        for host in hosts or []:
+            if host != "*" and split_host(str(host))[1] is not None:
+                raise ValueError(
+                    f"allowed_hosts: {host!r} must be a name without a port"
+                )
+        return hosts or []
+
+    @model_validator(mode="after")
+    def _reads_need_a_token(self):
+        if self.api_token_for_reads and self.api_token is None:
+            raise ValueError("api_token_for_reads needs an api_token")
+        return self
+
     @field_validator("timestep_min")
     @classmethod
     def _divides_the_hour(cls, v: int) -> int:
@@ -296,6 +323,9 @@ class FlexdConfig(BaseModel):
 _ENV_MAP = {
     "FLEXD_EMHASS_URL": ("emhass_url",),
     "FLEXD_EMHASS_TOKEN": ("emhass_token",),
+    "FLEXD_API_TOKEN": ("api_token",),
+    "FLEXD_API_TOKEN_FOR_READS": ("api_token_for_reads",),
+    "FLEXD_ALLOWED_HOSTS": ("allowed_hosts",),
     "FLEXD_TIMESTEP_MIN": ("timestep_min",),
     "FLEXD_HORIZON_STEPS": ("horizon_steps",),
     "FLEXD_TIMEZONE": ("timezone",),
@@ -315,12 +345,21 @@ _ENV_MAP = {
     "FLEXD_RUNTIME_PARAMS_MAX_AGE_S": ("runtime_params_provider", "max_age_s"),
 }
 
+_EMPTY_IS_UNSET = {
+    "FLEXD_EMHASS_TOKEN",
+    "FLEXD_API_TOKEN",
+    "FLEXD_API_TOKEN_FOR_READS",
+    "FLEXD_ALLOWED_HOSTS",
+    "FLEXD_MQTT_USERNAME",
+    "FLEXD_MQTT_PASSWORD",
+}
+
 # keys that are mutually exclusive within one node: an env value for one member
 # drops the yaml value of the others, so env can swap the source
 _ENV_EXCLUSIVE = {("runtime_params_provider",): {"path", "url"}}
 
 
-def _clean_token(value) -> str | None:
+def _clean_token(name: str, value) -> str | None:
     """Strip the token and refuse what cannot go into a header; empty means unset.
 
     Checked here and not in a pydantic validator, whose error text quotes the input.
@@ -328,12 +367,10 @@ def _clean_token(value) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise ValueError("emhass_token must be a string; quote it in flexd.yaml")
+        raise ValueError(f"{name} must be a string; quote it in flexd.yaml")
     value = value.strip()
     if not all("!" <= c <= "~" for c in value):
-        raise ValueError(
-            "emhass_token must be one line of printable ASCII without spaces"
-        )
+        raise ValueError(f"{name} must be one line of printable ASCII without spaces")
     return value or None
 
 
@@ -359,8 +396,8 @@ def load_config(path: Path | str) -> FlexdConfig:
         val = os.environ.get(env)
         if val is None:
             continue
-        if env == "FLEXD_EMHASS_TOKEN" and not val.strip():
-            continue  # compose passes "" when .env has no token; keep the yaml value
+        if env in _EMPTY_IS_UNSET and not val.strip():
+            continue  # compose passes "" when .env has none; keep the yaml value
         node = raw
         for key in keypath[:-1]:
             node = node.setdefault(key, {})
@@ -369,7 +406,10 @@ def load_config(path: Path | str) -> FlexdConfig:
         if keypath[-1] in group:
             for sibling in group - {keypath[-1]}:
                 node.pop(sibling, None)
-    raw["emhass_token"] = _clean_token(raw.get("emhass_token"))
+    for name in ("emhass_token", "api_token"):
+        raw[name] = _clean_token(name, raw.get(name))
+    if raw["api_token"] is not None and len(raw["api_token"]) < MIN_TOKEN_CHARS:
+        raise ValueError(f"api_token must have at least {MIN_TOKEN_CHARS} characters")
     cfg = FlexdConfig(**raw)
     provider = cfg.runtime_params_provider
     if provider is not None and provider.path is not None:

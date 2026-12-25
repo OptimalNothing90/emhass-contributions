@@ -1,0 +1,13 @@
+# Only flexd says what a device may do. A client that switches a pump on `on` makes this file
+# the lock on the pump: whoever can write a plan topic can switch it.
+# Every topic below starts with mqtt.base_topic; change both together.
+user flexd
+topic readwrite flexd/#
+
+# all other clients: read everything, write needs only
+user client
+topic read flexd/#
+topic write flexd/demands/+/+/set
+topic write flexd/demands/+/+/delete
+topic write flexd/demands/+/+/refresh
+topic write flexd/templates/+/+/start

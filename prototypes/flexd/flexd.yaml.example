@@ -4,6 +4,11 @@ emhass_url: http://emhass:5000
 # for one). The compose bundle passes it as FLEXD_EMHASS_TOKEN from .env, so leave this
 # commented out there. Without a token flexd sends no Authorization header. Quote it.
 # emhass_token: "<your token>"
+# flexd's own API, see docs/exposure.md. Off: everybody who reaches the port may use it.
+# In compose set FLEXD_API_TOKEN in .env instead.
+# api_token: "<at least 16 characters>"   # requests that change something need it
+# api_token_for_reads: true               # reading too
+# allowed_hosts: ["flexd.example.org"]    # names flexd is reached by; local ones need no entry
 # MUST match EMHASS optimization_time_step
 timestep_min: 30
 # prediction horizon in steps
