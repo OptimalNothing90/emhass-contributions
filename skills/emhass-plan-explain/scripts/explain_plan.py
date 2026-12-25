@@ -194,7 +194,10 @@ def _col(records: list[dict], name: str) -> list[float | None]:
 def _parse_ts(value) -> datetime | None:
     if isinstance(value, (int, float)):
         # pandas to_json may emit epoch milliseconds
-        return datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
+        try:
+            return datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None  # NaN or out of range
     if not isinstance(value, str):
         return None
     try:
@@ -256,7 +259,10 @@ def analyze(
     if n > 1 and stamps[0] and stamps[1]:
         step_minutes = round((stamps[1] - stamps[0]).total_seconds() / 60)
     if step_minutes is None and config:
-        step_minutes = config.get("optimization_time_step")
+        try:
+            step_minutes = int(float(config.get("optimization_time_step"))) or None
+        except (TypeError, ValueError, OverflowError):
+            step_minutes = None
     dt_h = (step_minutes / 60.0) if step_minutes else None
     if dt_h is None:
         notes.append(
@@ -396,7 +402,7 @@ def analyze(
     if any(c is not None for c in costs):
         grid.cost_total = sum(c for c in costs if c is not None)
 
-    horizon_hours = sum(hours) if dt_h else None
+    horizon_hours = (n * dt_h) if dt_h else None  # length of the time grid
     return Summary(
         n_steps=n,
         step_minutes=step_minutes,

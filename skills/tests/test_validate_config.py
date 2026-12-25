@@ -739,3 +739,61 @@ def test_broken_two_inverter_setups_are_errors(
         validate_config_mod, _two_inverters(config_defaults, **changes)
     )
     assert any(f.severity == "ERROR" for f in _by_key(findings, key))
+
+
+# -- S1 review: boundary inputs ---------------------------------------------------------
+
+
+def test_stringly_typed_battery_count_is_read_like_emhass(
+    validate_config_mod, config_defaults
+):
+    cfg = _two_inverters(
+        config_defaults,
+        number_of_batteries="2",
+        battery_inverter_index=[0, 1],
+        pv_plant_inverter_index=[0, 1],
+    )
+    findings = _findings(validate_config_mod, cfg)
+    assert _by_key(findings, "battery_inverter_index") == []
+
+
+@pytest.mark.parametrize("count", [0, 101])
+def test_battery_count_outside_bounds_is_error(
+    validate_config_mod, config_defaults, count
+):
+    cfg = dict(config_defaults, number_of_batteries=count)
+    findings = _findings(validate_config_mod, cfg)
+    assert any(f.severity == "ERROR" for f in _by_key(findings, "number_of_batteries"))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("inverter_ac_output_max", [None, 5000]),
+        ("inverter_ac_input_max", [-5, 5000]),
+        ("inverter_efficiency_dc_ac", [1.5, 0.96]),
+        ("inverter_efficiency_ac_dc", 0),
+    ],
+)
+def test_values_refused_above_one_inverter(
+    validate_config_mod, config_defaults, key, value
+):
+    findings = _findings(
+        validate_config_mod, _two_inverters(config_defaults, **{key: value})
+    )
+    assert any(f.severity == "ERROR" for f in _by_key(findings, key))
+
+
+def test_stray_schema_directory_does_not_break_the_version_list(validate_config_mod):
+    assert validate_config_mod._is_version_dir("v0.21.0")
+    assert not validate_config_mod._is_version_dir("v0.22.0-rc1")
+    assert not validate_config_mod._is_version_dir("vnext")
+
+
+def test_legacy_section_that_is_no_mapping_is_an_input_error(tmp_path):
+    pytest.importorskip("yaml")
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text("plant_conf: 5\n", encoding="utf-8")
+    proc = _run_cli(cfg_path)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "Traceback" not in proc.stderr

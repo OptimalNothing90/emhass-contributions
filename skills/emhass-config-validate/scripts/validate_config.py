@@ -24,6 +24,7 @@ import csv
 import difflib
 import json
 import math
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,9 +34,15 @@ SEVERITY_ORDER = {"ERROR": 0, "WARN": 1, "INFO": 2}
 # Bundled schema copies, one directory per EMHASS release.
 SCHEMA_ROOT = Path(__file__).resolve().parent.parent / "schema"
 DEFAULT_VERSION = "0.21.0"
+
+
+def _is_version_dir(name: str) -> bool:
+    return re.fullmatch(r"v\d+(\.\d+)*", name) is not None
+
+
 BUNDLED_VERSIONS = tuple(
     sorted(
-        (d.name[1:] for d in SCHEMA_ROOT.glob("v*")),
+        (d.name[1:] for d in SCHEMA_ROOT.glob("v*") if _is_version_dir(d.name)),
         key=lambda v: tuple(int(part) for part in v.split(".")),
     )
 )
@@ -131,6 +138,8 @@ PARAM_BOUNDS = {
     "def_minimum_off_time": ("steps", 0, 5760),
     "n_trials": ("int", 1, 500),
     "num_lags": ("int", 1, 10080),
+    # not in PARAM_BOUNDS; validate_num_batteries / MAX_BATTERIES
+    "number_of_batteries": ("int", 1, 100),
 }
 
 SOC_FRACTION_PARAMS = (
@@ -334,7 +343,10 @@ def load_config(path: str | Path, legacy_names: dict[str, str] | None = None):
             legacy_names = load_schemas()["legacy_names"]
         flat: dict = {}
         for section in LEGACY_SECTIONS:
-            for key, value in (doc.get(section) or {}).items():
+            entries = doc.get(section) or {}
+            if not isinstance(entries, dict):
+                raise TypeError(f"section {section} must be a mapping")
+            for key, value in entries.items():
                 new_key = legacy_names.get(key, key)
                 if new_key != key:
                     notes.append(f"legacy name {key} mapped to {new_key}")
@@ -470,10 +482,16 @@ def _check_deferrable_arrays(
             )
 
 
+def _battery_count(config: dict) -> int:
+    """number_of_batteries as EMHASS reads it (numeric strings count), else 1."""
+    number = _number(config.get("number_of_batteries"))
+    if number is None or not number.is_integer() or number < 1:
+        return 1  # the bounds check reports an unusable count
+    return int(number)
+
+
 def _check_battery_arrays(config: dict, out: list[Finding]) -> None:
-    n = _int_or_none(config.get("number_of_batteries"))
-    if n is None:
-        n = 1
+    n = _battery_count(config)
     for key in BATT_ARRAY_PARAMS:
         value = config.get(key)
         if isinstance(value, list) and len(value) != n:
@@ -587,7 +605,23 @@ def _check_inverters(config: dict, schemas: dict, out: list[Finding]) -> None:
                     f"number_of_inverters={n}; a single value is not broadcast",
                 )
             )
-    batteries = _int_or_none(config.get("number_of_batteries")) or 1
+    for key in INVERTER_CAP_PARAMS:
+        value = config.get(key)
+        if isinstance(value, list):
+            caps = [_number(v) for v in value]
+            if any(c is None or c < 0 for c in caps):
+                out.append(
+                    Finding("ERROR", key, "every inverter needs a cap of 0 W or more")
+                )
+    for key in ("inverter_efficiency_dc_ac", "inverter_efficiency_ac_dc"):
+        value = config.get(key)
+        entries = value if isinstance(value, list) else [value]
+        numbers = [_number(v) for v in entries]
+        if any(e is not None and not 0 < e <= 1 for e in numbers):
+            out.append(
+                Finding("ERROR", key, "efficiency must be above 0 and at most 1")
+            )
+    batteries = _battery_count(config)
     attached: set[int] = set()
     usable = True
     for key in INVERTER_INDEX_PARAMS:

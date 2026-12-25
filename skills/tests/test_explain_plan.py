@@ -453,7 +453,7 @@ def test_energy_uses_step_duration_of_a_shortened_first_step(explain_plan_mod):
     summary = explain_plan_mod.analyze(explain_plan_mod.load_plan(records))
     # 3 kW for 10 min + 2 x 30 min
     assert summary.deferrables[0].energy_kwh == pytest.approx(3.5)
-    assert summary.horizon_hours == pytest.approx(3.5 + 1 / 6)
+    assert summary.horizon_hours == pytest.approx(4.0)  # the grid, not the sum
     assert any("step_duration_seconds" in n for n in summary.notes)
 
 
@@ -503,3 +503,14 @@ def test_missing_token_is_explained(api_server):
     )
     assert proc.returncode == 2
     assert "EMHASS_API_TOKEN" in proc.stdout
+
+
+@pytest.mark.parametrize("stamp", [float("nan"), 1e20])
+def test_unusable_epoch_timestamp_does_not_crash(explain_plan_mod, stamp):
+    records = _records()
+    for rec in records:
+        rec["timestamp"] = stamp
+    summary = explain_plan_mod.analyze(
+        explain_plan_mod.load_plan(records), config={"optimization_time_step": "30"}
+    )
+    assert summary.step_minutes == 30

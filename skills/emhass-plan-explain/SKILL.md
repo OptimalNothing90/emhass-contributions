@@ -20,12 +20,13 @@ The bundled script reads the public read API and prints per-load / per-battery f
 endpoints are read-only, but since EMHASS v0.21.0 they require the API token
 (`401` without it). Set `EMHASS_API_TOKEN` in the environment the script runs in, or
 pass `--token`. Do not ask the user to paste the token into the chat: have them set the
-variable, or save the plan JSON to a file and pass the file.
+variable, or save the plan JSON to a file and pass the file. `--token` exists as a fallback;
+a token on the command line shows up in the process list and shell history.
 
 ## Run
 
 ```bash
-python ${CLAUDE_SKILL_DIR}/scripts/explain_plan.py plan.json [--last-run last_run.json] [--config config.json] [--token TOKEN] [--tz Europe/Berlin] [--json]
+python ${CLAUDE_SKILL_DIR}/scripts/explain_plan.py plan.json [--last-run last_run.json] [--config config.json] [--tz Europe/Berlin] [--json]
 ```
 
 File paths or `http(s)://` URLs both work for `plan` and `--last-run`. Exit 0 when the
