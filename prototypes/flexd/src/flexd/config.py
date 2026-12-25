@@ -29,7 +29,7 @@ from pydantic import (
 )
 
 from flexd.access import split_host
-from flexd.device_types import DEVICE_TYPES, DeviceType
+from flexd.device_types import DEVICE_TYPES, TYPE_TIMES, DeviceType
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
 from flexd.localtime import minute_of_day, parse_window
 from flexd.models import ID_PATTERN, MAX_POWER_W
@@ -180,7 +180,7 @@ class DeviceDefinition(BaseModel):
     name: str | None = Field(default=None, max_length=60)
     programs: list[Program] = Field(min_length=1)  # those of the type when not given
     default_program: str | None = None  # the first one when not given
-    # when it has to be ready; the house's rules when not given, [] for none
+    # when it has to be ready; the type's or the house's rules when not given, [] for none
     deadline_rules: Rules | None = None
     quiet: list[str] = []  # daily windows in which it must not run, "22:00-06:00"
 
@@ -190,7 +190,12 @@ class DeviceDefinition(BaseModel):
         kind = data.get("type") if isinstance(data, dict) else None
         if not isinstance(kind, str) or kind not in DEVICE_TYPES:
             return data
-        return {"id": kind, "programs": DEVICE_TYPES[kind]} | data
+        times = (
+            {}
+            if data.keys() & {"quiet", "deadline_rules"}
+            else TYPE_TIMES.get(kind, {})
+        )
+        return {"id": kind, "programs": DEVICE_TYPES[kind]} | times | data
 
     @field_validator("quiet")
     @classmethod

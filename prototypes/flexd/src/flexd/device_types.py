@@ -33,3 +33,17 @@ DEVICE_TYPES: dict[DeviceType, list[Program]] = {
         _program("quick", 15, 550, 600, 600, 450),  # 1 h, 0.55 kWh
     ],
 }
+
+# Times of a type, for a machine that has none of its own. Dryers do not run at night,
+# when a fire is hardest to notice (audits/2026-12-25-appliance-model.md has the source);
+# "ready by 06:30" would leave them no hour, so one that is loaded late has the next
+# morning too.
+TYPE_TIMES: dict[str, dict] = {
+    "dryer": {
+        "quiet": ["22:00-06:00"],
+        "deadline_rules": [
+            {"if_started_between": "05:00-17:00", "finish_by": "22:00"},
+            {"if_started_between": "17:00-05:00", "finish_by": "14:00"},
+        ],
+    }
+}

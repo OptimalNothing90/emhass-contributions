@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from flexd import config, main
 from flexd.config import FlexdConfig, agree_with_emhass, env_name, settings
 from flexd.device_types import DEVICE_TYPES
-from tests.house import House
+from tests.house import TZ, House
 from tests.parts import load_config
 
 FLEXD = Path(__file__).parents[1]
@@ -82,6 +82,25 @@ def test_a_type_brings_programs_and_a_name(tmp_path, kind):
         assert program.is_estimate and program.origin == "typical"
         assert timedelta(minutes=30) < program.duration <= timedelta(hours=4)
         assert 200 < program.mean_w * program.duration / timedelta(hours=1) < 2000
+
+
+def test_a_dryer_does_not_run_at_night(tmp_path):
+    house = House(tmp_path, [{"type": "dryer"}, {"type": "washing-machine"}])
+    for hour, day in ((9, 6), (16, 6), (18, 6), (23, 6), (2, 7)):
+        house.at(hour, day=day)
+        house.announce("dryer")
+        house.cycle()
+        start = house.start("dryer")
+        assert start, hour  # there is always room
+        end = house.view_of("dryer")["ready_at"]
+        assert 6 <= start.astimezone(TZ).hour < 22 and end[11:16] <= "22:00", hour
+        house.report("cancel", "dryer")
+
+
+@pytest.mark.parametrize("own", ["quiet: []", "deadline_rules: []"])
+def test_own_times_win_over_the_type(tmp_path, own):
+    (dryer,) = bare(tmp_path, f"devices: [{{type: dryer, {own}}}]\n").devices
+    assert dryer.quiet == [] and not dryer.deadline_rules
 
 
 def test_own_programs_win_over_the_type(tmp_path):

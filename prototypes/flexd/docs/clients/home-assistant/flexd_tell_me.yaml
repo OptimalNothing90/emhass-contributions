@@ -1,0 +1,162 @@
+blueprint:
+  name: "flexd: tell me when to start a machine"
+  description: >-
+    For any machine. Press "loaded", get a message with the best start and the delay to set
+    on the machine, and answer with one tap. Nothing is switched.
+    Needs the two rest_commands from the flexd guide for Home Assistant.
+  domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    machine:
+      name: Machine
+      description: Its id in flexd, such as dishwasher
+      selector: {text: {}}
+    loaded:
+      name: It is loaded
+      description: A button, or a sensor that turns on when the machine is loaded
+      selector:
+        entity:
+          filter:
+            - domain: [input_button, button, event, input_boolean, binary_sensor]
+    notify_action:
+      name: Who gets the message
+      description: The action of a phone with the companion app
+      default: notify.mobile_app_phone
+      selector: {text: {}}
+    delay_step:
+      name: Steps of the machine's delay button
+      description: Most machines count whole hours
+      default: 60
+      selector: {number: {min: 1, max: 180, unit_of_measurement: min, mode: box}}
+    ready_by:
+      name: Ready by
+      description: HH:MM; leave it empty for the machine's usual times
+      default: ""
+      selector: {text: {}}
+
+# pressing again starts over, with the time that is best by then
+mode: restart
+
+triggers:
+  - trigger: state
+    entity_id: !input loaded
+    not_to: ["off", unavailable, unknown]
+    not_from: unavailable # Home Assistant has started, nobody has loaded anything
+
+variables:
+  machine: !input machine
+  notify_action: !input notify_action
+  delay_step: !input delay_step
+  ready_by: !input ready_by
+  tag: "flexd-{{ machine }}"
+
+actions:
+  - variables: # an answer to an older message must not count for this one
+      set_it: "FLEXD_SET_{{ context.id }}"
+      start_now: "FLEXD_NOW_{{ context.id }}"
+      not_today: "FLEXD_NO_{{ context.id }}"
+      it_runs: "FLEXD_RUNS_{{ context.id }}"
+  - action: rest_command.flexd_post
+    data:
+      path: "devices/{{ machine }}/announce"
+      # flexd plans before it answers; that takes seconds, sometimes minutes
+      body: "{{ dict(source='home-assistant', ready_by=ready_by or none, wait_s=110) }}"
+    response_variable: answer
+    continue_on_error: true
+  - variables:
+      need: "{{ answer.content if answer is defined else dict(detail='it does not answer') }}"
+      name: "{{ need.name or machine }}"
+  - if: "{{ not need.start_at }}"
+    then:
+      - action: "{{ notify_action }}"
+        data:
+          title: "{{ name }}"
+          message: >-
+            flexd has no time for it: {{ need.detail or need.reason }}.
+            {% if need.latest_start %}Latest start {{ as_timestamp(need.latest_start) | timestamp_custom('%H:%M') }}.{% endif %}
+          data: {tag: "{{ tag }}"}
+      - stop: no time
+  - action: rest_command.flexd_get
+    data: {path: "needs/{{ need.id }}?delay_step_min={{ delay_step | int }}"}
+    response_variable: rounded
+    continue_on_error: true
+  - variables:
+      # none: no step of the button hits an hour at which it may run
+      delay: "{{ rounded.content.delay_min if rounded is defined and rounded.status < 400 else none }}"
+      delay_text: >-
+        {{ '' if delay is none else '%d min' % delay if delay < 60 else '%d h' % (delay // 60)
+           if delay % 60 == 0 else '%d h %d min' % (delay // 60, delay % 60) }}
+  - action: "{{ notify_action }}"
+    data:
+      title: "{{ name }}"
+      message: >-
+        {% if delay == 0 %}Best start: now.
+        {%- else %}Best start {{ as_timestamp(need.start_at) | timestamp_custom('%H:%M') }}.
+        {%- if delay_text %} Set the delay to {{ delay_text }}.{% endif %}
+        {%- endif %} Latest start {{ as_timestamp(need.latest_start) | timestamp_custom('%H:%M') }}.
+      data:
+        tag: "{{ tag }}"
+        actions:
+          - {action: "{{ set_it }}", title: I set it}
+          - {action: "{{ start_now }}", title: Start now}
+          - {action: "{{ not_today }}", title: Not today}
+  - wait_for_trigger:
+      - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ set_it }}"}}
+      - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ start_now }}"}}
+      - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ not_today }}"}}
+    timeout: {seconds: "{{ [as_timestamp(need.latest_start) - as_timestamp(now()), 0] | max | int + 60 }}"}
+    continue_on_timeout: false # flexd marks it as missed by itself
+  - variables:
+      said: "{{ wait.trigger.event.data.action }}"
+  - if: "{{ said == start_now }}"
+    then:
+      - action: "{{ notify_action }}"
+        data:
+          title: "{{ name }}"
+          message: Start it now, then tell me.
+          data:
+            tag: "{{ tag }}"
+            actions:
+              - {action: "{{ it_runs }}", title: It runs}
+              - {action: "{{ not_today }}", title: Not today}
+      - wait_for_trigger:
+          - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ it_runs }}"}}
+          - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ not_today }}"}}
+        timeout: {hours: 1}
+        continue_on_timeout: false
+      - variables:
+          said: "{{ wait.trigger.event.data.action }}"
+  - variables:
+      heard: null
+  - choose:
+      - conditions: "{{ said == set_it }}" # the machine counts from the moment it was set
+        sequence:
+          - action: rest_command.flexd_post
+            data:
+              path: "needs/{{ need.id }}/set"
+              body: "{{ dict(start='suggested') if delay is none else dict(in_min=delay) }}"
+            response_variable: heard
+            continue_on_error: true
+      - conditions: "{{ said == it_runs }}"
+        sequence:
+          - action: rest_command.flexd_post
+            data: {path: "needs/{{ need.id }}/running", body: "{{ dict(source='home-assistant') }}"}
+            response_variable: heard
+            continue_on_error: true
+    default:
+      - action: rest_command.flexd_post
+        data: {path: "needs/{{ need.id }}/cancel", body: "{{ dict() }}"}
+        response_variable: heard
+        continue_on_error: true
+  - if: "{{ heard is none or heard.status >= 400 or heard.content.misses_ready_by }}"
+    then:
+      - action: "{{ notify_action }}"
+        data:
+          title: "{{ name }}"
+          message: >-
+            {% if heard is none %}flexd does not answer and does not know that.
+            {%- elif heard.status >= 400 %}flexd says no: {{ heard.content.detail }}
+            {%- else %}It will be ready at {{ as_timestamp(heard.content.ready_at) | timestamp_custom('%H:%M') }}, later than wanted.
+            {%- endif %}
+          data: {tag: "{{ tag }}"}

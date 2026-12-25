@@ -16,8 +16,9 @@ from datetime import datetime, timedelta
 
 from pydantic import ValidationError
 
+from flexd.config import DeviceDefinition
 from flexd.device_types import DEVICE_TYPES
-from flexd.devices import DeviceManager
+from flexd.devices import DeviceManager, as_json
 from flexd.errors import Conflict, Invalid, Unknown
 from flexd.explain import reasons, run_costs
 from flexd.models import CONFIG, Demand, is_number, utcnow
@@ -159,25 +160,29 @@ class Actions:
         self.devices.remove_device(device, now=self.clock())
 
     @staticmethod
-    def device_types() -> dict[str, list[dict]]:
-        """The machines flexd knows, with their typical programs."""
-        return {
-            kind: [p.model_dump(mode="json", exclude_none=True) for p in programs]
-            for kind, programs in DEVICE_TYPES.items()
-        }
+    def device_types() -> dict[str, dict]:
+        """The machines flexd knows: what a definition with nothing but the type becomes."""
+        return {kind: as_json(DeviceDefinition(type=kind)) for kind in DEVICE_TYPES}
 
     async def wait_for_times(
-        self, seconds: float, *, fresh: bool = False, ask: bool = True
+        self,
+        seconds: float,
+        *,
+        need: str | None = None,
+        fresh: bool = False,
+        ask: bool = True,
     ) -> None:
         """Until every machine that waits has its time or a reason, or until that takes
-        too long; planning goes on then. `fresh`: not before a plan that begins now.
+        too long; planning goes on then. `need`: that one is enough. `fresh`: not before a plan that begins now.
         `ask`: solve at once; else wait for the solve that is coming anyway."""
 
         def planning() -> bool:
             now = self.clock()
             house = self.registry.program_needs(now)
             needs = self.devices.describe_all(house, now)
-            return any(n["phase"] == PLANNING for n in needs)
+            return any(
+                n["phase"] == PLANNING and need in (None, n["id"]) for n in needs
+            )
 
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(seconds):
@@ -191,10 +196,21 @@ class Actions:
                         return
                     await asyncio.shield(self.scheduler.next_cycle())
 
-    def need(self, need: str) -> dict:
-        """One need, by its id or as the newest of a device."""
+    def need(self, need: str, *, delay_step_min: int | None = None) -> dict:
+        """One need, by its id or as the newest of a device. `delay_step_min` adds
+        `delay_min`: what to set as the machine's delay when it counts in such steps, the
+        nearest one to the start at which it may run; None when there is none."""
         now = self.clock()
-        return self.devices.describe(self.devices.find(need, now), now)
+        found = self.devices.find(need, now)
+        answer = self.devices.describe(found, now)
+        if delay_step_min and answer["start_at"]:
+            step = timedelta(minutes=delay_step_min)
+            exact = max(datetime.fromisoformat(answer["start_at"]) - now, timedelta(0))
+            below = exact // step
+            steps = sorted((below, below + 1), key=lambda k: abs(k * step - exact))
+            fits = [k for k in steps if found.may_start(now + k * step)]
+            answer["delay_min"] = fits[0] * delay_step_min if fits else None
+        return answer
 
     def explain(self, need: str) -> dict:
         """Why a need has the time it has, and what other starts would cost."""
@@ -225,8 +241,13 @@ class Actions:
 
     # `need` is the id of a need, or of a device for its newest one
 
-    def set_start(self, need: str, start: str) -> dict:
-        """The household has taken this time: ISO 8601, HH:MM or "now"."""
+    def set_start(
+        self, need: str, start: str | None, *, in_min: float | None = None
+    ) -> dict:
+        """The household has taken this time: ISO 8601, HH:MM, "suggested" or "now", or a
+        delay from now in minutes."""
+        if in_min is not None:
+            start = (self.clock() + timedelta(minutes=in_min)).isoformat()
         return self._report(self.devices.set, need, start=start)
 
     def running(

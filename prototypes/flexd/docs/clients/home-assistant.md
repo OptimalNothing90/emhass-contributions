@@ -1,22 +1,98 @@
 # Home Assistant
 
-flexd publishes retained MQTT topics under `flexd/` and accepts commands the same way. This
-guide uses manual YAML (`mqtt:` sensors + `rest_command:`) — MQTT Discovery, which would create
-these entities automatically, is planned for a later phase but not in the MVP.
+## Machines with a program
+
+flexd names the best time, and the machine or you start it.
+Home Assistant and flexd never switch the machine, and nobody should cut its power.
+
+First tell flexd about the machine, for example on [its page](../page.md). Then add this to `configuration.yaml`
+and restart Home Assistant. With `FLEXD_API_TOKEN` set, uncomment the two lines and put
+`flexd_authorization: "Bearer <token>"` into `secrets.yaml`.
+
+```yaml
+rest_command:
+  flexd_get:
+    url: "http://<flexd-host>:8321/api/v1/{{ path }}"
+    method: get
+    # headers: {Authorization: !secret flexd_authorization}
+  flexd_post:
+    url: "http://<flexd-host>:8321/api/v1/{{ path }}"
+    method: post
+    content_type: application/json
+    payload: "{{ body | to_json }}"
+    timeout: 120
+    # headers: {Authorization: !secret flexd_authorization}
+```
+
+Then import the blueprint that fits (Settings, Automations & scenes, Blueprints, Import blueprint; paste the address of
+the file on GitHub) and make one automation of it per machine.
+
+### Any machine: a message with three answers
+
+[`flexd_tell_me.yaml`](home-assistant/flexd_tell_me.yaml). You need the companion app and something that says
+"loaded": a button on the dashboard (helper of the type Button), a real one, or a sensor.
+
+> **Dryer.** Best start 01:15. Set the delay to 3 h. Latest start 03:40.
+> *I set it* · *Start now* · *Not today*
+
+- **I set it**: flexd plans the other machines around it. The delay counts from the moment you answer, as it does in the machine.
+- **Start now** asks you to start the machine, and flexd hears that it runs when you confirm it.
+- The delay is rounded to the steps of your machine's button, but never to an hour at which the machine must not run. When no
+  step fits, the message has the best start alone.
+- The buttons belong to one message. After a restart of Home Assistant press "loaded" again.
+
+### Home Connect (Bosch, Siemens, Neff, Gaggenau)
+
+[`flexd_home_connect.yaml`](home-assistant/flexd_home_connect.yaml). Needs the `home_connect` integration. What you
+do: load the machine, choose the program, close the door, press **remote start** on the machine. What happens:
+
+1. flexd gets the need and answers with a time.
+2. The machine gets it as its own delay, with `home_connect.start_selected_program`. Dishwashers count to the
+   start, washing machines and dryers to the end; choose that in the automation.
+3. **From here on the machine keeps the timer.** Home Assistant and flexd may be switched off.
+4. flexd hears when it runs and when it has finished.
+
+When somebody opens the door, or remote start ends (usually after 24 hours), flexd forgets the run and your
+phone says so. Close the door and press remote start again.
+
+The delay to the end uses the length of the program flexd knows. If your machine needs longer, it starts earlier and
+is ready on time all the same.
+
+### The dryer, at night and when nobody is home
+
+A `type: dryer` in flexd is quiet from 22:00 to 06:00 unless you say otherwise, and it has times of its own that fit
+to that. The loss institute of the German insurers has advised against running such machines
+at night or with nobody at home, because of the risk of fire
+([IFS, 2018](https://www.ifs-ev.org/archiv/pressemitteilungen/1805_PM_IFS_Brandursachen_Elektrogeraete.pdf)). flexd does not know who is
+at home. So take the first blueprint for a dryer: a person starts it, and is there. If you use the second one all the
+same, add a condition to the automation that somebody is at home, and remember that the machine's timer runs on when they
+leave.
+
+**All machines on a wall display:** [flexd's page](../page.md#on-a-wall-display).
+
+### Tested with
+
+Home Assistant 2026.12.3 in Docker, both blueprints, two Home Connect machines and a phone that were stand-ins
+([`run_home_assistant.py`](../../tests/e2e/clients/run_home_assistant.py)). Not yet with a real machine.
+
+## Loads that may be switched at any time
+
+A pool pump, a water heater, an EV charger. flexd publishes retained MQTT topics under `flexd/` and accepts commands the same way. This
+part uses manual YAML; MQTT discovery does not exist yet.
 
 Make sure the `mqtt:` block in `flexd.yaml` is enabled and points at the same broker your Home
 Assistant `mqtt` integration uses (the bundled Mosquitto, or your own). With the bundled one, Home
 Assistant signs in as `client` with `FLEXD_MQTT_CLIENT_PASSWORD`.
 
-## 1. MQTT sensors
+### 1. MQTT sensors
 
 ```yaml
 mqtt:
   sensor:
-    - name: "flexd dishwasher setpoint"
-      state_topic: "flexd/plan/demands/dishwasher/setpoint"
+    - name: "flexd water heater setpoint"
+      state_topic: "flexd/plan/demands/water-heater/setpoint"
       unit_of_measurement: "W"
-      unique_id: flexd_dishwasher_setpoint
+      unique_id: flexd_water_heater_setpoint
 
     - name: "flexd plan state"
       state_topic: "flexd/plan/state"
@@ -24,11 +100,11 @@ mqtt:
       unique_id: flexd_plan_state
 
   binary_sensor:
-    - name: "flexd dishwasher on"
-      state_topic: "flexd/plan/demands/dishwasher/on"
+    - name: "flexd water heater on"
+      state_topic: "flexd/plan/demands/water-heater/on"
       payload_on: "1"
       payload_off: "0"
-      unique_id: flexd_dishwasher_on
+      unique_id: flexd_water_heater_on
 
     - name: "flexd availability"
       state_topic: "flexd/availability"
@@ -46,12 +122,12 @@ a text on `rejected` (an EMHASS API token problem, an unsupported plan schema, a
 refused) and on `stale_inputs` (why flexd did not solve: document age, a `first_step_start` that
 is not this solve's step 0, a list of the wrong length, or the HTTP status and body the
 provider answered with); a second sensor with `value_template: "{{ value_json.reason }}"`
-shows it. On `stale_inputs` it can be text from the provider (a 503 body is whatever the relay wrote), bounded to a
+shows it. On `stale_inputs` it can be text from the provider (a 503 body is whatever that program wrote), bounded to a
 few hundred characters: show it, never key an automation on its content.
 `flexd/availability` is flexd's MQTT last-will topic — `offline` means flexd itself
 (not just EMHASS) is unreachable.
 
-## 2. `rest_command` for register / done / refresh
+### 2. `rest_command` for register / done / refresh
 
 With `FLEXD_API_TOKEN` set, add `headers: {Authorization: !secret flexd_authorization}` to each command, with
 `flexd_authorization: "Bearer <token>"` in `secrets.yaml`.
@@ -76,7 +152,7 @@ Call from an automation or script with, e.g.:
 ```yaml
 action: rest_command.flexd_register
 data:
-  id: dishwasher
+  id: water-heater
   power_w: 2000
   energy_wh: 1400
   deadline_in_h: 8
@@ -91,10 +167,10 @@ If `id` names a standing demand (configured under `standing_demands` in `flexd.y
 — to zero out a standing demand's remaining for today use `done`/`DELETE`, not a 0-energy
 correction (REST rejects `energy_target_wh: 0`).
 
-## 3. Automation: `on` → switch / EV mode
+### 3. Automation: `on` → switch / EV mode
 
 For a device that may be switched on and off at any time, such as a pool pump. For machines with a
-program see section 4.
+program see above.
 
 ```yaml
 mqtt:
@@ -140,112 +216,6 @@ The automation looks at the whole situation every time instead of following one 
 therefore stops when flexd goes `offline`, when the broker is gone (both sensors become
 `unavailable`) and when the value's time is over. Not tried on a Home Assistant instance; check the
 entity names it creates.
-
-## 4. Home Connect dishwasher walkthrough
-
-> **For a machine with a program use a [device](../devices.md), not a demand.** flexd then tells when to
-> start it and keeps the run in one piece. A demand, as used below, is planned again every cycle without
-> subtracting what already ran, and it may be split
-> ([audit](../../../../audits/2026-12-25-appliance-model.md)). If you use one all the same, let `on`
-> only *start* the machine, never stop it, and withdraw the demand as soon as the machine has
-> **started**. Never switch the mains of a dishwasher or washing machine.
-
-This is the reference flow for BSH Home Connect appliances (Neff/Bosch/Siemens) using a
-[trigger template](../devices.md#templates). It requires **remote start enabled on the
-appliance itself** (set on the dishwasher's own control panel or its Home Connect app profile —
-Home Assistant's `home_connect` integration cannot start a program unless the appliance has
-already armed remote start).
-
-Configure the template once in `flexd.yaml`:
-
-```yaml
-templates:
-  - id: dishwasher
-    type: generic
-    nominal_power_w: 2000
-    energy_wh: 1400
-    interruptible: false
-    default_finish_in_h: 8
-    deadline_rules:
-      - if_started_between: "06:00-12:00"
-        finish_by: "15:00"
-      - if_started_between: "20:00-06:00"
-        not_before: "21:30"
-        finish_by: "06:30"
-```
-
-`interruptible: false` makes EMHASS plan the run as one block. It does not keep the start in place:
-the next cycle may choose another one.
-
-Read as: load the dishwasher and select a program in the morning (06:00–12:00) and flexd targets
-"done by 15:00 the same day". Load it in the evening (20:00 through 06:00, the bracket wraps
-midnight) and flexd targets "don't start before 21:30, done by 06:30" — letting cheap
-overnight power do the work without running the machine in the early evening peak. Any start
-time falling in neither bracket uses `default_finish_in_h` (8 hours) with a warning logged at
-boot if the gap wasn't intentional. The deadline is computed once, at the first trigger — a
-`home_connect` event that fires again for the same run (e.g. on reconnect) is a harmless
-refresh, not a new deadline.
-
-**Wiring:**
-
-1. **Program selected / remote start armed** — `home_connect` fires an event when a program is
-   selected and the appliance is armed for remote start. An automation on that event publishes
-   an empty MQTT message to trigger the template:
-
-   ```yaml
-   automation:
-     - alias: "Home Connect dishwasher -> flexd trigger"
-       trigger:
-         - platform: event
-           event_type: home_connect_program_selected  # confirm the exact event name/data
-             # for your integration version; some setups instead watch a state change on
-             # the appliance's "operation state" or "remote control active" entity
-       action:
-         - service: mqtt.publish
-           data:
-             topic: "flexd/templates/ha/dishwasher/start"
-             payload: ""
-   ```
-
-   This publishes to `flexd/templates/{source}/{id}/start` (here `source=ha`) — flexd resolves
-   the matching `deadline_rules` bracket against the current local time and registers the
-   demand.
-
-2. **Plan says start it** — a second automation watches the resulting `on` topic and starts the
-   program once flexd says to:
-
-   ```yaml
-   automation:
-     - alias: "flexd dishwasher on -> start Home Connect program"
-       trigger:
-         - platform: mqtt
-           topic: "flexd/plan/demands/dishwasher/on"
-           payload: "1"
-       action:
-         - service: home_connect.start_program
-           target:
-             entity_id: <your-dishwasher-entity>
-   ```
-
-3. **Program started** — when Home Connect reports that the program is running, withdraw the demand.
-   Waiting for the end would let flexd plan the same run again:
-
-   ```yaml
-   automation:
-     - alias: "Home Connect dishwasher started -> flexd delete"
-       trigger:
-         - platform: event
-           event_type: home_connect_program_started  # confirm against your integration version
-       action:
-         - service: mqtt.publish
-           data:
-             topic: "flexd/demands/ha/dishwasher/delete"
-             payload: ""
-   ```
-
-The exact `home_connect` event names and payload shapes depend on your Home Assistant and
-Home Connect integration version — check **Developer Tools → Events** while operating the
-appliance to confirm the event type and attributes before wiring the automations above.
 
 ## Fail-safe contract
 

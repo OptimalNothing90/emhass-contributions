@@ -24,6 +24,12 @@ does.
 Below are other needs such as a car, and the next 24 hours: machines and needs in blue, the loads that
 EMHASS plans by itself in grey, and the price. "As a table" has the same as text.
 
+### On a wall display
+
+Open `http://<flexd-host>:8321/#today` in the display's browser. It refreshes itself. flexd refuses to be shown
+inside another page (a frame), because a foreign page could put something over the buttons: link to it from a
+dashboard instead of embedding it.
+
 ## Machines
 
 ![Machines: what flexd knows about each one](images/page-machines.png)
@@ -45,6 +51,3 @@ Everybody who reaches flexd, until you set a token: [who can reach what](exposur
 `FLEXD_API_TOKEN` the page asks for it at the first change, with `FLEXD_API_TOKEN_FOR_READS` before it shows
 anything. It keeps the token until the browser is closed, or longer on a device where you tick the box. For a
 wall display that everybody can touch, that means everybody can use flexd there.
-
-The page cannot be shown inside another page (a frame): a foreign page could put something over the buttons.
-Open it directly.

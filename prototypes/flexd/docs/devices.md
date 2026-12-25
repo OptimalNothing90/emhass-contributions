@@ -21,7 +21,11 @@ devices:
 ```
 
 A type brings a name and typical programs. They are estimates (`estimate: true`), good enough to find the right
-hour. Better are the programs of your own machine:
+hour. **A `dryer` also brings times**: quiet from 22:00 to 06:00, ready by 22:00, or by 14:00 the next day when it is
+loaded after 17:00. They count when you give neither `quiet` nor `deadline_rules`; `quiet: []` switches them
+off. [Why](clients/home-assistant.md#the-dryer-at-night-and-when-nobody-is-home).
+
+Better than typical programs are those of your own machine:
 
 ```yaml
 devices:
@@ -52,14 +56,14 @@ time.
 example `{"type": "dryer", "name": "Dryer"}`. It replaces the whole definition; `DELETE` removes the machine once
 it has no open need. `GET /api/v1/devices` shows every machine with its `definition` and `origin`: `file` is
 changed in `flexd.yaml` only, `saved` lies in `devices.json` in flexd's data folder. When both describe the
-same id, the file counts. `GET /api/v1/device-types` lists the types with their programs.
+same id, the file counts. `GET /api/v1/device-types` lists what each type brings.
 
 ## Announce, start, report
 
 | What happens | Call |
 |---|---|
 | The machine is loaded | `POST /api/v1/devices/dishwasher/announce` with `{"source": "agent"}`. Optional: `program`, `ready_by`, `not_before` |
-| Somebody has taken a time, for example as the machine's own delay | `POST /api/v1/needs/dishwasher/set` with `{"start": "02:15"}` |
+| Somebody has taken a time, for example as the machine's own delay | `POST /api/v1/needs/dishwasher/set` with `{"start": "02:15"}`, `"suggested"` or `"now"` |
 | It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at` |
 | It has finished | `POST /api/v1/needs/dishwasher/done` |
 | Not today | `POST /api/v1/needs/dishwasher/cancel` |
@@ -95,6 +99,10 @@ Any client may report on any device; `source` only records who announced it.
 
 One machine has one run at a time. A report on an old need counts for the current one. Repeating "it runs"
 is the same run, also up to half an hour after its time was up; after `done` it is a new one.
+
+`announce` takes `"wait_s": 110` and then answers when there is a start or a reason. `GET
+/api/v1/needs/dishwasher?delay_step_min=60` adds `delay_min`, the delay to set on a machine whose button counts in
+hours: the nearest step that is not too late. `set` takes it as `{"in_min": 180}`.
 
 ## How the times come about
 
@@ -140,7 +148,7 @@ For clients such as Loxone, always about the newest need of the device:
 | Call | Answer |
 |---|---|
 | `POST /simple/devices/dishwasher/announce?source=loxone` | `1` |
-| `POST .../set?start=02:15`, `POST .../done`, `POST .../cancel` | `1` |
+| `POST .../set?start=02:15` or `?start=suggested`, `POST .../done`, `POST .../cancel` | `1` |
 | `POST .../running?source=loxone` | `1`, or `late` when it will not be ready in time |
 | `GET .../state` | a state from above, or `none` |
 | `GET .../latest_start`, `.../start_at`, `.../ready_at` | time with date and offset, `-` for none |

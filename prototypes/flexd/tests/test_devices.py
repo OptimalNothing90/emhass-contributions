@@ -723,7 +723,7 @@ def test_devices_are_saved_changed_and_removed(client, home):
     listed = {d["id"]: d for d in home.devices.devices(home.now)}
     assert listed["heat-dryer"]["name"] == "Dryer"
     assert listed["dishwasher"]["origin"] == "file"
-    assert client.get("/api/v1/device-types").json().keys() >= {"dishwasher", "dryer"}
+    assert client.get("/api/v1/device-types").json()["dryer"]["quiet"]
 
 
 def test_a_device_in_use_stays_and_a_removed_one_is_gone(client):

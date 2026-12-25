@@ -1,0 +1,4 @@
+<script type="text/javascript">
+for (const type of ["home-connect-auth", "home-connect-event", "home-connect-request"])
+    RED.nodes.registerType(type, { category: type.endsWith("auth") ? "config" : "stand-in", defaults: { name: { value: "" } }, inputs: 1, outputs: 1 });
+</script>

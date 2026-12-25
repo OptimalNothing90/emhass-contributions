@@ -4,6 +4,10 @@ flexd's MQTT topics are the same regardless of consumer, so the ioBroker path is
 configuration: point the `mqtt` adapter at the same broker flexd uses, and read/write the
 `flexd/` topic tree from there.
 
+**Dishwasher, washing machine or dryer?** They are not switched. Announce them and read their start time with
+the addresses of the [Loxone guide](loxone.md#machines-with-a-program), which work the same from a script, or use
+[flexd's page](../page.md). This guide is about loads that may be switched at any time.
+
 ## 1. `mqtt` adapter instance
 
 Create (or reuse) an `mqtt` client adapter instance pointed at the broker configured in
@@ -19,9 +23,9 @@ Once connected, the same topics documented for [Home Assistant](home-assistant.m
 appear as ioBroker states under the adapter's namespace, e.g.:
 
 ```
-mqtt.0.flexd.plan.demands.dishwasher.setpoint
-mqtt.0.flexd.plan.demands.dishwasher.on
-mqtt.0.flexd.plan.demands.dishwasher.valid_until
+mqtt.0.flexd.plan.demands.water-heater.setpoint
+mqtt.0.flexd.plan.demands.water-heater.on
+mqtt.0.flexd.plan.demands.water-heater.valid_until
 mqtt.0.flexd.plan.state
 mqtt.0.flexd.availability
 ```
@@ -49,10 +53,10 @@ For registering, updating, or withdrawing demands, call flexd's Simple-API direc
 for a one-shot action):
 
 ```javascript
-// Register a dishwasher demand: 1400 Wh at up to 2000 W, done within 8 hours.
+// Register a water heater: 1400 Wh at up to 2000 W, done within 8 hours.
 const url =
   "http://<flexd-host>:8321/simple/demands/register" +
-  "?source=iobroker&id=dishwasher&power_w=2000&energy_wh=1400&deadline_in_h=8";
+  "?source=iobroker&id=water-heater&power_w=2000&energy_wh=1400&deadline_in_h=8";
 
 request.post(url, (err, response, body) => {
   if (err || response.statusCode >= 300) {
@@ -63,8 +67,8 @@ request.post(url, (err, response, body) => {
 });
 ```
 
-Withdraw the same way against `POST /simple/demands/dishwasher/done?source=iobroker` when the
-appliance finishes. See the [Loxone guide](loxone.md#1-register-a-demand--virtual-output-http)
+Withdraw the same way against `POST /simple/demands/water-heater/done?source=iobroker` when the
+water is hot. See the [Loxone guide](loxone.md#1-register-a-demand--virtual-output-http)
 for the full parameter reference (`power_w`, `energy_wh` vs `hours`, `deadline_in_h`) — the
 Simple-API itself is identical across every client.
 
