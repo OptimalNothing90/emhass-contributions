@@ -62,6 +62,10 @@ extra_runtime_params:
 #   enabled: true
 # recurring daily loads owned by flexd config; daily_energy_wh wins over daily_hours when both given
 # non-modulating loads run in whole timesteps; a remainder of a few minutes counts as delivered
+# window: local time, may pass midnight ("22:00-06:00"); the day is the one it opens on.
+# flexd plans it one cycle before it opens, so that the first slot is not lost. Only steps that lie
+# wholly in the window count: put its edges on the grid of timestep_min.
+# interruptible: false plans the hours as one block and goes on with it once it has begun
 standing_demands:
   - id: waterheater
     type: generic

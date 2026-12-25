@@ -141,6 +141,11 @@ Behaviour that changes for existing installations:
   are now checked against the number of batteries and no longer refused.
 - MQTT has a new topic per demand, `valid_until`. `mqtt.protocol: "5"` adds message expiry.
 
+- A standing demand is planned one cycle before its window opens and no longer loses the time up to the
+  first plan inside it. Before, a 10 h pump in a 10 h window with `cycle_offset_s: 1200` ran 9.67 h.
+  Its window may pass midnight. `interruptible: false` keeps a block that has begun in one piece.
+- After a start between a grid boundary and its offset the first timed cycle is the one of that boundary,
+  not the next.
 - A time of day that the spring clock change skips is refused in template rules (`422`), and in autumn
   the next occurrence counts. Before, both moved the finish time by up to a day.
 

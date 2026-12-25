@@ -196,7 +196,11 @@ class Scheduler:
     def _demands_at(self, now: datetime) -> list:
         # ORDER MATTERS: materialize accrues the OLD plan's on-hours into the standing
         # ledger up to now; the tail until the real switch is accrued before adoption.
-        self._standing.materialize(now=now, elapsed_lookup=self._view.on_hours_elapsed)
+        self._standing.materialize(
+            now=now,
+            elapsed_lookup=self._view.on_hours_elapsed,
+            plan_starts=grid_anchor(now, self._timestep_min, self._ts_round),
+        )
         return self._registry.list_active(now=now)
 
     async def _fresh_extra(self, now: datetime) -> dict:
@@ -317,9 +321,10 @@ class Scheduler:
         skipped in favour of the next one.
         """
         step = timedelta(minutes=self._timestep_min)
-        target = grid_anchor(now, self._timestep_min, "last") + timedelta(
-            seconds=self.cycle_offset_s
-        )
+        offset = (
+            timedelta(seconds=self.cycle_offset_s) % step
+        )  # beyond a step: the same
+        target = grid_anchor(now, self._timestep_min, "first") + offset
         if target <= now:
             target += step
         return (target - now).total_seconds()

@@ -205,6 +205,29 @@ echo "$cycle_body $mqtt_state" | grep -q '"result":"rejected".*"state": "rejecte
 }
 withdraw e2e-late
 withdraw e2e-dishwasher
+# half a block is left and the device runs: EMHASS has to go on with it now, although two
+# hours later it would be cheaper; before it has begun it may take the cheap hours
+block_steps() { # current_power_w -> plan steps in which the block runs
+  curl -fsS -X POST "$FLEXD"/api/v1/demands -H "Content-Type: application/json" -d "{
+    \"id\": \"e2e-block\", \"source\": \"e2e\", \"energy_target_wh\": 2000, \"nominal_power_w\": 2000,
+    \"interruptible\": false, \"current_power_w\": $1,
+    \"deadline\": \"$(date -u -d '+8 hours' +%Y-%m-%dT%H:%M:%SZ)\",
+    \"expires_at\": \"$(date -u -d '+9 hours' +%Y-%m-%dT%H:%M:%SZ)\"}" >/dev/null
+  curl -fsS -X POST "$FLEXD"/api/v1/cycle | grep -q '"result":"ok"' || return 1
+  curl -fsS "$FLEXD"/api/v1/plan | python -c 'import json, sys
+print(*[i for i, r in enumerate(json.load(sys.stdin)["plan"]) if r["P_deferrable0"] > 1])'
+}
+E2E_FLEXD_CONFIG=flexd.e2e.yaml "${COMPOSE[@]}" up -d --no-deps flexd
+FLEXD="http://$(published flexd 8321)"
+wait_for_flexd
+waiting="$(block_steps 0)"
+running="$(block_steps 2000)"
+echo "block of two steps: waiting at $waiting, running at $running"
+[ "$running" = "0 1" ] && [ "$waiting" != "0 1" ] && [ "$(echo $waiting | wc -w)" = 2 ] || {
+  echo "FAIL: a running block must go on, a waiting one may take the cheap hours" >&2
+  exit 1
+}
+withdraw e2e-block
 shared_phase flexd.fixed.yaml thermal
 shared_phase flexd.battery.yaml battery
 

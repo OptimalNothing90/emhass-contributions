@@ -31,6 +31,12 @@ NOTES = {
         "answers with the last possible start and keeps the state from open to done. "
         "The household starts the machine. Start times planned together are package A4."
     ),
+    "F2": (
+        "Standing demands reach their full hours: planned one cycle before the window "
+        "opens, windows may pass midnight, `interruptible: false` keeps a block that has "
+        "begun in one piece. LesIT1's pool case (10 h in a 10 h window, offset 1200 s) "
+        "gives 10.0 h in the test. The reply in issue #1 is written and not posted yet."
+    ),
 }
 
 

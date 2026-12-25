@@ -25,6 +25,9 @@ from flexd.needs import Program
 
 log = logging.getLogger(__name__)
 
+# a start later than this costs a standing demand time it can feel (standing.py has the
+# same number for the remainder of a slot)
+OFFSET_TOLERANCE_S = 300.0
 _WINDOW_RE = re.compile(r"^(\d{2}:\d{2})-(\d{2}:\d{2})$")
 
 
@@ -86,10 +89,19 @@ class StandingDefinition(BaseModel):
             if not m:
                 raise ValueError(f"window must look like '06:00-22:00', got {v!r}")
             start, end = m.group(1), m.group(2)
-            if start >= end:
-                raise ValueError(f"window start must be before end, got {v!r}")
+            if start == end:
+                raise ValueError(f"window {v!r} has no length")
             return (start, end)
         return v
+
+    def whole_steps_h(self, step_min: int) -> float:
+        """Hours of the steps that lie wholly in the window; only those can be planned. A
+        window past midnight ends on the next day."""
+        opens, closes = (
+            int(h) * 60 + int(m) for h, m in (t.split(":") for t in self.window)
+        )
+        closes += 24 * 60 if closes <= opens else 0
+        return (closes // step_min - -(-opens // step_min)) * step_min / 60
 
     @property
     def effective_daily_hours(self) -> float:
@@ -400,5 +412,26 @@ def load_config(path: Path | str) -> FlexdConfig:
             )
         device_ids.add(device.id)
     for sd in cfg.standing_demands:
-        sd.effective_daily_hours  # raises at boot if neither hours nor energy given
+        # raises at boot if neither hours nor energy given
+        spare_h = sd.whole_steps_h(cfg.timestep_min) - sd.effective_daily_hours
+        if spare_h < -1e-9:
+            log.warning(
+                "standing demand %s: %.2f h do not fit into the whole steps of the "
+                "window %s-%s",
+                sd.id,
+                sd.effective_daily_hours,
+                *sd.window,
+            )
+        elif cfg.cycle_offset_s > OFFSET_TOLERANCE_S and (
+            spare_h * 3600 < cfg.cycle_offset_s
+        ):
+            log.warning(
+                "standing demand %s: %.2f h in the window %s-%s leave less room than "
+                "cycle_offset_s (%.0f s). The full hours need the plan from the cycle "
+                "before the window opens; when that one fails they cannot be made up",
+                sd.id,
+                sd.effective_daily_hours,
+                *sd.window,
+                cfg.cycle_offset_s,
+            )
     return cfg

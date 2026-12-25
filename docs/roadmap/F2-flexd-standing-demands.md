@@ -48,3 +48,35 @@ runs at 05:50 instead of 05:20.
 - A test covers `interruptible: false` with half the demand delivered. Code merges to `main` before the
   gate; only the reply waits.
 - `.tmp/F2-post.md` exists and has been shown to the owner.
+
+## Outcome
+
+2026-12-25, branch `fix/flexd-standing-seed`. The code is on `main`; the reply in issue #1 waits for the owner.
+
+- `python -m pytest -q`: `676 passed`. `tests/test_standing_window.py` runs scheduler, ledger and plan view minute by
+  minute. With LesIT1's numbers (850 W, 10 h, 07:00-17:00, offset 1200 s) the pump is told to run for 600
+  minutes and the ledger ends at 10.0 h, for `ts_round` first, nearest and last. A start at 05:05 leads to 05:20.
+  Windows that open at midnight, span it, or fall on either clock change are covered.
+- `bash tests/e2e/test_compose_smoke.sh` against `v0.21.0`: `E2E OK`. For the half-delivered block:
+  `block of two steps: waiting at 6 7, running at 0 1`. Those are EMHASS's own answers to the same demand,
+  once without and once with a reported power.
+- Codex review with `gpt-6.2-sol`: eight findings; it confirmed the pool case. Fixed: credit after a demand was
+  withdrawn, a block that got up to a slot too much when the plan begins later than now, a block forced to
+  restart after an outage, windows in the hour the spring change skips, the next window blocked by one that is
+  satisfied but still open, offsets longer than a step, the warning for windows off the grid, weak tests. Not
+  fixed: when a correction shortens a demand and every solve after it fails, the device runs on by the old plan
+  until that plan's time is over.
+
+Decisions:
+
+- The demand is registered one step and one minute ahead, the minute being the time a solve may take.
+- A window belongs to the day it opens on. That is the key in the ledger, so windows past midnight are allowed.
+- What the plan in force still delivers before the new one begins is subtracted from the request.
+- "Running" is what the plan had on within the last minute, and not the hours in the ledger. After an outage EMHASS
+  may choose a new place for the rest, inside the window of that day.
+- The warning about a tight window stays although seeding solves the normal case: if the cycle before the
+  opening fails, the time is lost.
+
+Not run: a real pump, and LesIT1's own configuration.
+
+Gate `post`: the reply is in `.tmp/F2-post.md` of the owner's checkout. Recommendation: post it as it is.

@@ -56,7 +56,7 @@ class FakeView:
 
 
 class FakeStanding:
-    def materialize(self, now, elapsed_lookup):
+    def materialize(self, now, elapsed_lookup, plan_starts=None):
         pass
 
     def accrue(self, now, elapsed_lookup):
@@ -368,7 +368,7 @@ class RecordingStanding:
     def accrue(self, now, elapsed_lookup):
         self.accrued.append(now)
 
-    def materialize(self, now, elapsed_lookup):
+    def materialize(self, now, elapsed_lookup, plan_starts=None):
         self.materialized.append(now)
 
 

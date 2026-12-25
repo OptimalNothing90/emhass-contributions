@@ -74,7 +74,7 @@ def test_standing_daily_energy_precedence(tmp_path):
 
 def test_bad_window_rejected(tmp_path):
     p = tmp_path / "flexd.yaml"
-    p.write_text(YAML.replace("06:00-22:00", "22:00-06:00"), encoding="utf-8")
+    p.write_text(YAML.replace("06:00-22:00", "06:00-06:00"), encoding="utf-8")
     with pytest.raises(ValueError, match="window"):
         load_config(p)
 

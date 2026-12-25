@@ -1,6 +1,7 @@
 """Standing demands: config definitions materialized into ordinary registry demands.
 
-Day-state (elapsed accrual, corrections, done) lives in a ledger keyed (id, local_date).
+Day-state (elapsed accrual, corrections, done) lives in a ledger keyed (id, local date on
+which the window opens).
 """
 
 import json
@@ -8,7 +9,7 @@ import logging
 import os
 import tempfile
 import threading
-from datetime import datetime, time, timezone
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -29,6 +30,9 @@ CONFIG_SOURCE = "config"
 # the tolerance is in seconds: a residual below it is dropped, bounded at half a slot
 # so that no grid ever rounds up more than it rounds down.
 SLOT_RESIDUAL_TOLERANCE_S = 300.0
+SOLVE_ALLOWANCE = timedelta(minutes=1)
+# a device the plan had on within this time is running
+RUNS_NOW = timedelta(minutes=1)
 
 
 def _drop_residual_noise(hours: float, slot_h: float) -> float:
@@ -52,6 +56,8 @@ class StandingManager:
     ):
         self._defs = {d.id: d for d in definitions}
         self._slot_h = timestep_min / 60
+        # one step ahead, plus the time a solve may take
+        self._lead = timedelta(minutes=timestep_min) + SOLVE_ALLOWANCE
         self._ledger_path = Path(ledger_path)
         self._bak = self._ledger_path.with_suffix(self._ledger_path.suffix + ".bak")
         self._tz = ZoneInfo(tz)
@@ -101,13 +107,36 @@ class StandingManager:
             os.replace(self._ledger_path, self._bak)
         os.replace(tmp_name, self._ledger_path)
 
-    def _day_key(self, demand_id: str, now: datetime) -> str:
-        local_date = now.astimezone(self._tz).date().isoformat()
-        return f"{demand_id}:{local_date}"
+    def _windows(
+        self, defn: StandingDefinition, now: datetime
+    ) -> list[tuple[str, datetime, datetime]]:
+        """(ledger key, start, end) of the windows that opened yesterday, open today and
+        open tomorrow. The key carries the local date of the opening, so a window that
+        spans midnight stays one entry."""
+        today = now.astimezone(self._tz).date()
+        opens, closes = (time(*map(int, t.split(":"))) for t in defn.window)
+        out = []
+        for shift in (-1, 0, 1):
+            day = today + timedelta(days=shift)
+            until = day + timedelta(days=closes <= opens)
+            start = datetime.combine(day, opens, tzinfo=self._tz)
+            end = datetime.combine(until, closes, tzinfo=self._tz).astimezone(UTC)
+            # in the hour the spring change skips, the earlier reading: a window from
+            # 02:50 to 03:10 is 20 minutes long that night too
+            start = min(start.replace(fold=f).astimezone(UTC) for f in (0, 1))
+            if out and out[-1][2] > start:  # the change pushed two windows together
+                out[-1] = (*out[-1][:2], start)
+            out.append((f"{defn.id}:{day.isoformat()}", start, end))
+        return out
 
-    def _entry(self, demand_id: str, now: datetime) -> dict:
+    def _candidates(self, defn: StandingDefinition, now: datetime) -> list[tuple]:
+        """The window that is open and the one that opens before the cycle after this one
+        could plan it, in that order. Usually one of them or none."""
+        return [w for w in self._windows(defn, now) if w[1] - self._lead <= now < w[2]]
+
+    def _entry(self, key: str) -> dict:
         return self._ledger.setdefault(
-            self._day_key(demand_id, now),
+            key,
             {
                 "done": False,
                 "day_target_override_h": None,
@@ -116,39 +145,47 @@ class StandingManager:
             },
         )
 
-    def _window_utc(
-        self, defn: StandingDefinition, now: datetime
-    ) -> tuple[datetime, datetime]:
-        local = now.astimezone(self._tz)
-        start_h, start_m = map(int, defn.window[0].split(":"))
-        end_h, end_m = map(int, defn.window[1].split(":"))
-        start = datetime.combine(local.date(), time(start_h, start_m), tzinfo=self._tz)
-        end = datetime.combine(local.date(), time(end_h, end_m), tzinfo=self._tz)
-        return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    def _entry_for_client(self, demand_id: str, now: datetime) -> dict:
+        """What a client means by "today": the open (or seeded) window, else the one of
+        the local date."""
+        defn = self._defs[demand_id]
+        windows = self._candidates(defn, now) or [self._windows(defn, now)[1]]
+        return self._entry(windows[0][0])
 
     # -- API ------------------------------------------------------------------
     def _accrue_one(
         self, defn: StandingDefinition, now: datetime, elapsed_lookup
-    ) -> tuple[dict, datetime, datetime]:
-        """Credit old-plan on-hours since the last accrual, clamped to the window."""
-        win_start, win_end = self._window_utc(defn, now)
-        entry = self._entry(defn.id, now)
-        accrual_start = win_start
-        if entry["last_accrual"] is not None:
-            last = datetime.fromisoformat(entry["last_accrual"])
-            if last.tzinfo is None:
-                last = last.replace(tzinfo=timezone.utc)
-            accrual_start = max(last, win_start)
-        accrual_end = min(now, win_end)
-        if accrual_end > accrual_start:
-            entry["elapsed_h"] += elapsed_lookup(defn.id, accrual_start, accrual_end)
-            entry["last_accrual"] = accrual_end.isoformat()
-        return entry, win_start, win_end
+    ) -> None:
+        """Credit on-hours since the last accrual to the window they fell into. A window
+        that has just closed gets its tail; one that opened yesterday only if it was
+        being counted."""
+        for key, win_start, win_end in self._windows(defn, now)[:2]:
+            opened_yesterday = win_start.astimezone(self._tz).date() < (
+                now.astimezone(self._tz).date()
+            )
+            if win_start >= now or (opened_yesterday and key not in self._ledger):
+                continue
+            entry = self._entry(key)
+            if entry["done"] or entry.get("off"):
+                continue  # withdrawn: the plan may still show it, nobody was told to run
+            accrual_start = win_start
+            if entry["last_accrual"] is not None:
+                last = datetime.fromisoformat(entry["last_accrual"])
+                if last.tzinfo is None:
+                    last = last.replace(tzinfo=UTC)
+                accrual_start = max(last, win_start)
+            accrual_end = min(now, win_end)
+            if accrual_end > accrual_start:
+                entry["elapsed_h"] += elapsed_lookup(
+                    defn.id, accrual_start, accrual_end
+                )
+                entry["last_accrual"] = accrual_end.isoformat()
 
     def _prune_ledger(self, now: datetime) -> None:
-        # day-keyed: past days are dead weight; prune so the file can't grow unbounded
-        today = now.astimezone(self._tz).date().isoformat()
-        self._ledger = {k: v for k, v in self._ledger.items() if k.endswith(today)}
+        # keyed by day: past days are dead weight; prune so the file can't grow unbounded
+        today = now.astimezone(self._tz).date()
+        kept = {(today + timedelta(days=d)).isoformat() for d in (-1, 0, 1)}
+        self._ledger = {k: v for k, v in self._ledger.items() if k[-10:] in kept}
 
     def accrue(self, now: datetime, elapsed_lookup) -> None:
         """Credit the CURRENT adopted plan's on-hours up to `now` into the ledger.
@@ -161,58 +198,87 @@ class StandingManager:
                 self._accrue_one(defn, now, elapsed_lookup)
             self._save_ledger()
 
-    def materialize(self, now: datetime, elapsed_lookup) -> None:
+    def _remaining_h(self, defn: StandingDefinition, entry: dict) -> float:
+        if entry["done"]:
+            return 0.0
+        override = entry["day_target_override_h"]
+        # explicit None-check: correct(remaining=0.0) legitimately writes override 0.0
+        target_h = override if override is not None else defn.effective_daily_hours
+        remaining_h = target_h - entry["elapsed_h"]
+        if not defn.modulating:
+            remaining_h = _drop_residual_noise(remaining_h, self._slot_h)
+        return remaining_h
+
+    def _demand(self, defn, now, remaining_h, win_start, win_end) -> Demand:
+        return Demand(
+            id=defn.id,
+            source=CONFIG_SOURCE,
+            type=defn.type,
+            nominal_power_w=defn.nominal_power_w,
+            energy_target_wh=remaining_h * defn.nominal_power_w,
+            window_start=win_start if win_start > now else None,
+            deadline=win_end,
+            expires_at=win_end,
+            interruptible=defn.interruptible,
+            modulating=defn.modulating,
+        )
+
+    def _bridge(self, defn, demand: Demand, now, plan_starts, elapsed_lookup) -> None:
+        """The coming plan may begin later than now (ts_round `nearest`, `last`). Until
+        then the plan in force goes on, and what it delivers must not be asked for
+        again. A block that is running stays one: EMHASS goes on with it at once."""
+        if plan_starts is not None and plan_starts > now:
+            left = demand.energy_target_wh / defn.nominal_power_w
+            left -= elapsed_lookup(defn.id, now, min(plan_starts, demand.deadline))
+            if not defn.modulating:
+                left = _drop_residual_noise(left, self._slot_h)
+            if left > 0:
+                demand.energy_target_wh = left * defn.nominal_power_w
+            elif plan_starts < demand.deadline:
+                demand.deadline = plan_starts  # the plan in force finishes it
+        if not defn.interruptible:
+            running = elapsed_lookup(defn.id, now - RUNS_NOW, now) > 0
+            demand.current_power_w = defn.nominal_power_w if running else 0
+
+    def materialize(
+        self, now: datetime, elapsed_lookup, plan_starts: datetime | None = None
+    ) -> None:
         """elapsed_lookup(id, since_utc, until_utc) -> nominal-equivalent on-hours in the
         CURRENT adopted plan over [since, until). Bounds are live instants (never
         grid-aligned); the lookup credits partial slots so consecutive cycles
         partition the day exactly.
 
-        Accrues up to `now`, then (re)registers each standing definition inside its
-        window with the remaining energy. Runs at cycle start, before this cycle's
-        plan is adopted; the demands it writes feed this cycle's payload. Plan
-        energy is an estimate of delivery until a consumption feedback exists.
+        Accrues up to `now`, then (re)registers each standing definition with the
+        remaining energy, inside its window and one cycle before it opens. That earlier
+        registration carries `window_start`: the plan that is in force at the opening
+        then holds the first slot already, and the device does not lose the time until
+        the next adoption (LesIT1, issue #1: 9.67 of 10 h). The ledger counts inside the
+        window only.
 
-        After downtime across local midnight, yesterday's un-accrued tail is
-        deliberately dropped: yesterday's ledger entry and instance are both
-        dead; today accrues from today's window start.
+        Runs at cycle start, before this cycle's plan is adopted; the demands it writes
+        feed this cycle's payload. Plan energy is an estimate of delivery until a
+        consumption feedback exists.
         """
         with self._lock:
             self._prune_ledger(now)
             for defn in self._defs.values():
                 try:
-                    entry, win_start, win_end = self._accrue_one(
-                        defn, now, elapsed_lookup
-                    )
-                    if entry["done"] or not (win_start <= now < win_end):
-                        continue
-                    override = entry["day_target_override_h"]
-                    # explicit None-check: correct(remaining=0.0) legitimately writes override 0.0
-                    target_h = (
-                        override if override is not None else defn.effective_daily_hours
-                    )
-                    remaining_h = target_h - entry["elapsed_h"]
-                    if not defn.modulating:
-                        remaining_h = _drop_residual_noise(remaining_h, self._slot_h)
-                    if remaining_h <= 0:
-                        # a previously-materialized instance must not keep soliciting energy
+                    self._accrue_one(defn, now, elapsed_lookup)
+                    for key, win_start, win_end in self._candidates(defn, now):
+                        entry = self._entry(key)
+                        remaining_h = self._remaining_h(defn, entry)
+                        entry["off"] = remaining_h <= 0
+                        if remaining_h > 0:
+                            demand = self._demand(
+                                defn, now, remaining_h, win_start, win_end
+                            )
+                            self._bridge(defn, demand, now, plan_starts, elapsed_lookup)
+                            self._registry.upsert(demand, now=now)
+                            break
+                        # a previously-materialized instance must not keep soliciting
+                        # energy; the window after this one may still need it
                         if self._registry.get(defn.id) is not None:
                             self._registry.delete(defn.id, source=CONFIG_SOURCE)
-                        continue
-                    self._registry.upsert(
-                        Demand(
-                            id=defn.id,
-                            source=CONFIG_SOURCE,
-                            type=defn.type,
-                            nominal_power_w=defn.nominal_power_w,
-                            energy_target_wh=remaining_h * defn.nominal_power_w,
-                            window_start=None,  # materialize only runs inside the window (guard above); pre-window seeding is future work
-                            deadline=win_end,
-                            expires_at=win_end,
-                            interruptible=defn.interruptible,
-                            modulating=defn.modulating,
-                        ),
-                        now=now,
-                    )
                 except (OwnershipError, RegistryFull) as exc:
                     log.warning("standing %s skipped this cycle: %s", defn.id, exc)
                     continue
@@ -258,7 +324,7 @@ class StandingManager:
                 remaining_hours,
             )
         with self._lock:
-            entry = self._entry(demand_id, now)
+            entry = self._entry_for_client(demand_id, now)
             entry["day_target_override_h"] = remaining_hours + entry["elapsed_h"]
             self._save_ledger()
         return remaining_hours
@@ -267,7 +333,7 @@ class StandingManager:
         if demand_id not in self._defs:
             raise KeyError(demand_id)
         with self._lock:
-            entry = self._entry(demand_id, now)
+            entry = self._entry_for_client(demand_id, now)
             entry["done"] = True
             if self._registry.get(demand_id) is not None:
                 self._registry.delete(demand_id, source=CONFIG_SOURCE)

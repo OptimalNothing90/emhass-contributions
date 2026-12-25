@@ -233,7 +233,7 @@ def test_past_day_ledger_keys_pruned(tmp_path):
     (tmp_path / "ledger.json").write_text(
         json.dumps(
             {
-                "waterheater:2026-07-04": {
+                "waterheater:2026-07-03": {
                     "done": True,
                     "day_target_override_h": None,
                     "elapsed_h": 5.0,
@@ -246,7 +246,7 @@ def test_past_day_ledger_keys_pruned(tmp_path):
     reg, mgr = mk(tmp_path)
     mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
     saved = json.loads((tmp_path / "ledger.json").read_text(encoding="utf-8"))
-    assert "waterheater:2026-07-04" not in saved
+    assert "waterheater:2026-07-03" not in saved
     assert "waterheater:2026-07-05" in saved
 
 
