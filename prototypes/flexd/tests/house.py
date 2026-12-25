@@ -1,9 +1,14 @@
 """A household on the audit's July day: flexd's own parts around a stand-in for EMHASS."""
 
 import asyncio
+import contextlib
 import math
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+import uvicorn
 
 from tests.parts import load_config
 from flexd.emhass_driver import NoSolution, PlanRejected
@@ -23,6 +28,19 @@ SELL = 0.08
 def device(name, watts, step_min=15, **kw):
     program = {"profile_w": list(watts), "step_min": step_min}
     return {"id": name, "programs": [program], **kw}
+
+
+def fixed_load(first=20):
+    """Settings for a load of 1.5 kW that EMHASS plans itself, two hours from step
+    `first`."""
+    lists = {
+        "nominal_power_of_deferrable_loads": [1500],
+        "operating_hours_of_each_deferrable_load": [2],
+        "treat_deferrable_load_as_semi_cont": [True],
+        "start_timesteps_of_each_deferrable_load": [first],
+        "end_timesteps_of_each_deferrable_load": [60],
+    }
+    return {"fixed_loads": 1, "extra_runtime_params": lists}
 
 
 def forecasts(anchor, noise=None, horizon=HORIZON):
@@ -177,13 +195,17 @@ class LiveDriver:
         self.solver, self.house = solver, house
         self.live: list[dict] = []
         self.live_errors: list = []
+        self.answers = "ok"
 
     async def dry_run(self, payload, *, timeout_s):
         assert timeout_s > 0
         return await self.solver.dry_run(payload, timeout_s=timeout_s)
 
+    async def reach(self):
+        return self.answers
+
     async def healthy(self):
-        return True
+        return self.answers == "ok"
 
     async def run_cycle(self, payload, last_generated_at=None):
         self.live.append(payload)
@@ -221,7 +243,7 @@ class House:
         return datetime.fromtimestamp(stamp * STEP.total_seconds(), UTC)
 
     def restart(self):
-        flexd = Flexd(self.cfg, self.driver)
+        self.flexd = flexd = Flexd(self.cfg, self.driver)
         self.actions, self.scheduler = flexd.actions, flexd.scheduler
         self.registry, self.view = self.actions.registry, self.actions.view
         self.devices, self.planner = self.actions.devices, self.scheduler.planner
@@ -276,3 +298,33 @@ class House:
             strict=True,
         )
         return [row for row in rows if isinstance(row[2], list)]
+
+
+@contextlib.contextmanager
+def served(house, port=0):
+    """The house's flexd on a real port, with its own reaction to changes. Yields the
+    address."""
+    scheduler = house.scheduler
+    # as in production: a change is solved, only sooner
+    del scheduler.notify_change
+    house.devices._on_change = scheduler.notify_change
+    scheduler.debounce_s = 0.05
+    app = house.flexd.web_app()
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    )
+
+    async def serve():
+        scheduler.bind_loop(asyncio.get_running_loop())
+        await server.serve()
+
+    thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+    thread.start()
+    while not server.started:
+        assert thread.is_alive(), "the server did not start"
+        time.sleep(0.01)
+    try:
+        yield f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(10)

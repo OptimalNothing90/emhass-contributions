@@ -160,13 +160,21 @@ class DeviceManager:
             )
 
     def save_device(
-        self, device_id: str, definition: dict, *, now: datetime, keep: bool = False
+        self,
+        device_id: str,
+        definition: dict,
+        *,
+        now: datetime,
+        keep: bool = False,
+        only_new: bool = False,
     ) -> tuple[dict, bool]:
-        """(device, is it new). Takes the place of the one before; `keep`: what is left
-        out stays as it is instead of going back to its default. A need that is under
-        way keeps the program it was announced with."""
+        """(device, is it new). Takes the place of the one before, or with `only_new` of
+        none; `keep`: what is left out stays as it is instead of going back to its
+        default. A need that is under way keeps the program it was announced with."""
         with self._lock:
             self._check_saved(device_id)
+            if only_new and device_id in self._saved:
+                raise Conflict(f"there is a device {device_id!r} already")
             if keep and device_id in self._saved:
                 before = _as_json(self._saved[device_id])
                 other_type = definition.get("type", before.get("type")) != before.get(
@@ -405,7 +413,8 @@ class DeviceManager:
             newest = self._newest(need.device, now)
             if newest.id != need.id and newest.is_live:
                 raise Conflict(f"{need.id} has ended; {newest.id} is the one to set")
-            at = now if start == "now" else parse_when(start, now, self._tz)
+            # the minute that has just begun is meant, not the same one tomorrow
+            at = now if start == "now" else parse_when(start, now - JUST_NOW, self._tz)
             if at < now - JUST_NOW:
                 raise Invalid(
                     f"{self.iso(at)} has passed; report the machine as running instead"
@@ -534,6 +543,13 @@ class DeviceManager:
         """By the id of a need, or of a device for its newest one."""
         return self._require(target, now)
 
+    @property
+    def timezone(self) -> str:
+        return self._tz.key
+
+    def names(self) -> dict[str, str]:
+        return {d.id: d.name or d.id for d in self._defs.values()}
+
     def newest(self, device_id: str, now: datetime) -> dict | None:
         self._device(device_id)
         need = self._newest(device_id, now)
@@ -579,6 +595,7 @@ class DeviceManager:
                 "kind": "program",
                 "program": program.id,
                 "duration_min": program.duration / timedelta(minutes=1),
+                "mean_w": round(program.mean_w),
                 "origin": program.origin,
                 **program.model_dump(
                     include={"profile_w", "step_min", "energy_wh", "peak_w"},

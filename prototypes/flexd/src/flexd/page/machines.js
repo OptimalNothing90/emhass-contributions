@@ -1,0 +1,166 @@
+// The machines of the house: the list, and one form to add or change one.
+import { api, change, draw, field, h, kwh, span, state, t } from "./page.js";
+
+let types = {}; // kind -> typical programs
+let draft = null; // what the form holds; null: the list is shown
+export const isEditing = () => draft !== null;
+
+const minutes = (p) => (p.profile_w ? p.profile_w.length * p.step_min : p.duration_min);
+const energy = (p) => (p.profile_w ? (p.profile_w.reduce((a, b) => a + b, 0) * p.step_min) / 60 : p.energy_wh);
+const isTypical = (programs) => programs.every((p) => p.origin === "typical");
+const size = (min, wh) => `${span(min)}, ${kwh(wh)}`;
+// ids are lower case letters, digits and hyphens
+const slug = (text) =>
+  text.toLowerCase().replaceAll("ß", "ss").replaceAll("ä", "ae").replaceAll("ö", "oe").replaceAll("ü", "ue")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+
+export function machines() {
+  if (draft) return [form()];
+  return [
+    h("div.row", {}, h("button.main", { id: "add", onclick: () => edit(null) }, t("add_machine"))),
+    state.devices.length ? h("div.cards", {}, ...state.devices.map(card)) : h("p", {}, t("no_machines")),
+  ];
+}
+
+function card(device) {
+  const { definition: d, id } = device;
+  const remove = () => {
+    if (confirm(t("really_remove", device.name))) change(() => api("DELETE", `devices/${id}`), t("removed"));
+  };
+  return h("section.card", { "aria-labelledby": `${id}-title` },
+    h("div.head", {}, h("h2", { id: `${id}-title` }, device.name), d.type && h("span.tag", {}, t(d.type))),
+    h("ul", {}, ...d.programs.map((p) =>
+      h("li", {}, `${p.id}: ${size(minutes(p), energy(p))}`, p.origin !== "manual" && h("span.quiet", {}, ` (${t(p.origin)})`)))),
+    h("p", {}, `${t("ready_by")}: `, d.deadline_rules ? d.deadline_rules.map(ruleText).join("; ") || "-" : t("house_rules")),
+    d.quiet.length > 0 && h("p", {}, `${t("quiet_times")}: ${d.quiet.join(", ")}`),
+    device.origin === "file"
+      ? h("p.quiet", {}, t("from_file"))
+      : h("div.row", {}, h("button", { id: `${id}-edit`, onclick: () => edit(device) }, t("edit")),
+          h("button", { id: `${id}-remove`, onclick: remove }, t("remove"))));
+}
+
+const ruleText = (r) =>
+  t("rule", ...r.if_started_between, r.finish_by) + (r.not_before ? `, ${t("not_before")} ${r.not_before}` : "");
+
+// -- the form ----------------------------------------------------------------------------
+const edit = (device) => change(async () => {
+  types = await api("GET", "device-types");
+  const d = device?.definition ?? { type: Object.keys(types)[0], quiet: [] };
+  draft = {
+    id: device?.id,
+    type: d.type ?? "",
+    name: d.name ?? (device ? "" : t(d.type)),
+    typical: Boolean(d.type) && isTypical(d.programs ?? []),
+    programs: (d.programs ?? []).map(row),
+    ownRules: Boolean(d.deadline_rules),
+    rules: (d.deadline_rules ?? []).map((r) => ({
+      from: r.if_started_between[0], to: r.if_started_between[1], by: r.finish_by, opens: r.not_before ?? "" })),
+    quiet: d.quiet.map((q) => ({ from: q.slice(0, 5), to: q.slice(6) })),
+  };
+  // the entry itself, as its name may change; undefined: the first one
+  draft.usual = listed().find((p) => p.id === d.default_program);
+}).then(() => document.getElementById("name")?.focus());
+
+const listed = () => (draft.typical ? types[draft.type] : draft.programs);
+const row = (p) => ({ kept: p, id: p.id, min: minutes(p), kwh: energy(p) / 1000, peak: p.peak_w ?? "" });
+
+function form() {
+  const programs = listed();
+  // an input that writes into the draft, so that the form can be drawn again at any time
+  const bound = (of, key, attributes) =>
+    h("input", { value: String(of[key]), oninput: (e) => (of[key] = e.target.value), required: true, ...attributes });
+  const time = (of, key, id, more) => bound(of, key, { id, type: "time", ...more });
+  const redrawing = (action) => () => { action(); draw(); };
+  const drop = (list, i, id) =>
+    h("button", { id, type: "button", "aria-label": t("remove"), onclick: redrawing(() => list.splice(i, 1)) }, "✕");
+  const more = (id, list, item) =>
+    h("button", { id, type: "button", onclick: redrawing(() => list.push(item)) }, t(id));
+  const check = (id, key) => h("label.check", {},
+    h("input", { id, type: "checkbox", checked: draft[key], onchange: redrawing(() => (draft[key] = !draft[key])) }), t(id));
+
+  const kind = h("select", { id: "kind", onchange: (e) => {
+    if (!draft.name || draft.name === t(draft.type)) draft.name = e.target.value && t(e.target.value);
+    draft.type = e.target.value;
+    if (draft.programs.every((p) => p.kept?.origin === "typical")) draft.programs = []; // of the kind before
+    draft.typical = Boolean(draft.type) && !draft.programs.length;
+    draft.usual = undefined;
+    if (!draft.type && !draft.programs.length) draft.programs.push(empty());
+    draw();
+  } }, ...[...Object.keys(types), ""].map((k) => h("option", { value: k, selected: k === draft.type }, t(k || "other"))));
+
+  const ownProgram = (p, i) => h("div.row", {},
+    field(t("program"), bound(p, "id", { id: `p${i}`, oninput: (e) => {
+      p.id = e.target.value;
+      const listedName = document.getElementById("usual")?.options[i];
+      if (listedName) listedName.textContent = p.id;
+    } })),
+    ...(p.kept?.profile_w
+      ? [h("span", {}, `${size(p.min, p.kwh * 1000)}, ${t("with_course")}`)]
+      : [field(t("lasts"), bound(p, "min", { id: `p${i}-min`, type: "number", min: 1, max: 1440, step: "any" })),
+         field(t("uses"), bound(p, "kwh", { id: `p${i}-kwh`, type: "number", min: 0.01, step: "any" })),
+         field(t("peak"), bound(p, "peak", { id: `p${i}-peak`, type: "number", min: 1, step: "any", required: false }))]),
+    drop(draft.programs, i, `p${i}-drop`));
+
+  return h("form.card", { onsubmit: save },
+    h("h1", {}, t(draft.id ? "edit" : "add_machine")),
+    h("div.row", {}, field(t("kind"), kind), field(t("name"), bound(draft, "name", { id: "name", maxlength: 80 }))),
+    h("fieldset", {}, h("legend", {}, t("programs")),
+      draft.type && check("typical_programs", "typical"),
+      draft.typical
+        ? h("p.quiet", {}, programs.map((p) => `${p.id} (${size(minutes(p), energy(p))})`).join("; "))
+        : [...draft.programs.map(ownProgram), h("div.row", {}, more("add_program", draft.programs, empty()))],
+      programs.length > 1 && h("div.row", {}, field(t("usual"), h("select", { id: "usual", onchange: (e) => (draft.usual = programs[e.target.value]) },
+        ...programs.map((p, i) => h("option", { value: String(i), selected: p === draft.usual }, p.id || "…")))))),
+    h("fieldset", {}, h("legend", {}, t("ready_by")),
+      check("own_rules", "ownRules"),
+      draft.ownRules && [...draft.rules.map((r, i) => h("div.row", {},
+        field(t("loaded_from"), time(r, "from", `r${i}-from`)), field(t("loaded_to"), time(r, "to", `r${i}-to`)),
+        field(t("ready_by"), time(r, "by", `r${i}-by`)), field(t("not_before"), time(r, "opens", `r${i}-opens`, { required: false })),
+        drop(draft.rules, i, `r${i}-drop`))),
+        h("div.row", {}, more("add_rule", draft.rules, { from: "", to: "", by: "", opens: "" }))]),
+    h("fieldset", {}, h("legend", {}, t("quiet_times")), h("p.quiet", {}, t("quiet_why")),
+      ...draft.quiet.map((q, i) => h("div.row", {}, field(t("from"), time(q, "from", `q${i}-from`)), field(t("to"), time(q, "to", `q${i}-to`)),
+        drop(draft.quiet, i, `q${i}-drop`))),
+      h("div.row", {}, more("add_quiet", draft.quiet, { from: "22:00", to: "06:00" }))),
+    h("div.row", {}, h("button.main", { id: "save", type: "submit" }, t("save")),
+      h("button", { id: "leave", type: "button", onclick: redrawing(() => (draft = null)) }, t("cancel"))));
+}
+
+const empty = () => ({ id: "", min: "", kwh: "", peak: "" });
+
+function save(event) {
+  event.preventDefault();
+  const isKept = (p) => p.kept && (p.kept.profile_w || (+p.min === minutes(p.kept) && +p.kwh * 1000 === energy(p.kept) && +p.peak === (p.kept.peak_w ?? 0)));
+  const program = (p) => isKept(p) ? { ...p.kept, id: slug(p.id) }
+    : { id: slug(p.id), duration_min: +p.min, energy_wh: +p.kwh * 1000, ...(p.peak ? { peak_w: +p.peak } : {}) };
+  const programs = draft.typical ? undefined : draft.programs.map(program);
+  const definition = {
+    type: draft.type || undefined,
+    name: draft.name,
+    programs,
+    default_program: draft.usual && listed().includes(draft.usual) ? slug(draft.usual.id) : undefined,
+    deadline_rules: draft.ownRules
+      ? draft.rules.map((r) => ({ if_started_between: `${r.from}-${r.to}`, finish_by: r.by, ...(r.opens ? { not_before: r.opens } : {}) }))
+      : undefined,
+    quiet: draft.quiet.map((q) => `${q.from}-${q.to}`),
+  };
+  change(async () => {
+    if (draft.id) await api("PUT", `devices/${draft.id}`, definition);
+    else {
+      state.devices = await api("GET", "devices");
+      // somebody else may add one at the same moment
+      await api("PUT", `devices/${freeId()}`, definition, { headers: { "If-None-Match": "*" } });
+    }
+    draft = null;
+  }, t("saved"));
+}
+
+function freeId() {
+  const taken = new Set(state.devices.map((d) => d.id));
+  const wish = slug(draft.name) || draft.type || "machine";
+  // the plain type name reads best in addresses and automations
+  const first = draft.type && !taken.has(draft.type) ? draft.type : wish;
+  let id = first;
+  for (let n = 2; taken.has(id); n++) id = `${first}-${n}`;
+  return id;
+}

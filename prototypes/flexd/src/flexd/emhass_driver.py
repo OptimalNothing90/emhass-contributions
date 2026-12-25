@@ -236,9 +236,16 @@ class EmhassDriver:
         return body if isinstance(body, dict) else None
 
     async def healthy(self) -> bool:
+        return await self.reach() == "ok"
+
+    async def reach(self) -> str:
+        """ "ok", "no-run" (EMHASS answers, but has planned nothing yet) or "down"."""
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.get(f"{self._base}/healthz")
-                return resp.status_code == 200
         except httpx.HTTPError:
-            return False
+            return "down"
+        body = _json(resp)
+        if resp.status_code == 503 and isinstance(body, dict) and "boot_ts" in body:
+            return "no-run"
+        return "ok" if resp.status_code == 200 else "down"

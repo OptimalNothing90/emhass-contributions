@@ -90,6 +90,8 @@ class Scheduler:
         self.last_result: str = "no-run"
         # why the last cycle was stale_inputs or rejected; None on every other result
         self.last_reason: str | None = None
+        self.last_at: datetime | None = None
+        self.last_error: PlanRejected | None = None  # tells the kinds of rejected apart
         self._cycle_lock = asyncio.Lock()
         # for the REST handlers, which run in threads of their own
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -110,14 +112,14 @@ class Scheduler:
             if self._on_cycle_end is None:  # nobody to deliver to
                 self._registry.clear_delivered(self._registry.pending_clear_ids())
             self._payload, self._solved_at = None, now
-            outdated = False
+            self.last_error = None
             try:
                 result, reason = await self._cycle(now, live), None
             except StaleInputs as exc:
                 result, reason = "stale_inputs", str(exc)
             except PlanRejected as exc:
                 result, reason = "rejected", str(exc)
-                outdated = isinstance(exc, Outdated)
+                self.last_error = exc
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
                 result, reason = "down", None
@@ -136,9 +138,11 @@ class Scheduler:
                 result, reason = "down", None
             if result not in ("ok", "skipped"):
                 log.warning("cycle %s: %s", result, reason or "see above")
-                if not outdated:  # else its machines are simply still being planned
+                # after an outdated one its machines are simply still being planned
+                if not isinstance(self.last_error, Outdated):
                     self.planner.failed(reason or "EMHASS cannot be reached")
             self.last_result, self.last_reason = result, reason
+            self.last_at = self._solved_at
             self._write_crumb(result, reason)
             await self._deliver(result, reason)
             return result

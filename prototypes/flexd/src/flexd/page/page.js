@@ -1,0 +1,475 @@
+// The page of flexd. It only calls the public API, so whatever it shows or does, every
+// other client can do too. Text reaches the document as text nodes, never as HTML.
+import { TEXT } from "./text.js";
+import { isEditing, machines } from "./machines.js";
+
+// -- words and times ---------------------------------------------------------------------
+const stored = (key) => localStorage.getItem(key) ?? sessionStorage.getItem(key);
+let language = stored("flexd-language") ?? (navigator.language.startsWith("de") ? "de" : "en");
+
+export const t = (key, ...values) =>
+  (TEXT[language][key] ?? key).replace(/\{(\d)\}/g, (_, i) => values[i]);
+const number = (value, digits = 1) =>
+  new Intl.NumberFormat(language, { maximumFractionDigits: digits }).format(value);
+export const kwh = (wh) => t("kwh", number(wh / 1000, 2));
+
+let ahead = 0; // flexd's clock minus this device's
+const now = () => Date.now() + ahead;
+
+export function span(minutes) {
+  minutes = Math.round(minutes);
+  if (minutes < 60) return t("minutes", minutes);
+  if (minutes < 48 * 60)
+    return t(minutes % 60 ? "hours" : "full_hours", Math.floor(minutes / 60), minutes % 60);
+  return t("days", Math.round(minutes / 1440));
+}
+
+// Times arrive with the offset of the house, so their digits are its clock, wherever this
+// device believes to be.
+const clock = (iso) => iso.slice(11, 16);
+const day = (iso, plus = 0) => {
+  const date = new Date(`${iso.slice(0, 10)}T12:00Z`);
+  date.setUTCDate(date.getUTCDate() + plus);
+  return date;
+};
+export function when(iso) {
+  const today = state.status.now;
+  if (+day(iso) === +day(today)) return t("at", clock(iso));
+  if (+day(iso) === +day(today, 1)) return t("tomorrow", clock(iso));
+  const name = new Intl.DateTimeFormat(language, { weekday: "short", day: "numeric", month: "numeric", timeZone: "UTC" });
+  return t("on_day", clock(iso), name.format(day(iso)));
+}
+const minutesTo = (iso) => (new Date(iso) - now()) / 60000;
+const distance = (iso) => {
+  const left = minutesTo(iso);
+  if (Math.abs(left) < 1) return t("now");
+  return left > 0 ? t("in", span(left)) : t("ago", span(-left));
+};
+
+// -- building the document ---------------------------------------------------------------
+// h("button.main", {onclick}, "text"): strings become text nodes
+export function h(what, attributes = {}, ...children) {
+  const [tag, ...classes] = what.split(".");
+  const node = document.createElement(tag);
+  if (classes.length) node.className = classes.join(" ");
+  for (const [name, value] of Object.entries(attributes ?? {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (name in node && typeof value !== "string") node[name] = value;
+    else node.setAttribute(name, value);
+  }
+  node.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return node;
+}
+export const field = (label, input) => h("label", {}, label, input);
+const table = (heads, rows) =>
+  h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ...heads.map((key) => h("th", {}, t(key))))), h("tbody", {}, ...rows.filter(Boolean))));
+
+// -- the API -----------------------------------------------------------------------------
+class LoggedOut extends Error {}
+
+export async function api(method, path, body, { token = stored("flexd-token"), headers = {} } = {}) {
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  // "omit" keeps the browser from asking for the token with a dialog of its own
+  const answer = await fetch(`api/v1/${path}`, {
+    method, headers, credentials: "omit", cache: "no-store",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (answer.status === 401) throw new LoggedOut();
+  const said = answer.status === 204 ? null : await answer.json();
+  if (!answer.ok) {
+    const why = Array.isArray(said.detail)
+      ? said.detail.map((d) => `${d.loc.slice(1).join(".")}: ${d.msg}`).join("; ")
+      : said.detail;
+    throw new Error(t("refused", why));
+  }
+  return said;
+}
+
+export function say(text, stays = false) {
+  document.getElementById("message").textContent = text;
+  clearTimeout(say.timer);
+  if (text && !stays) say.timer = setTimeout(() => (gone ? sayGone() : say("")), 8000);
+}
+let gone = false; // flexd did not answer the last time
+const sayGone = () => say(t("offline", state.status ? `${when(state.status.now)} (${distance(state.status.now)})` : "-"), true);
+
+// -- what is shown -----------------------------------------------------------------------
+export const state = { status: null, needs: [], devices: [], timeline: null, settings: null };
+let shown = ""; // the data the view was drawn from
+let asking = null; // the change that waits for the token
+
+const VIEWS = { today, machines, health };
+const view = () => (location.hash.slice(1) in VIEWS ? location.hash.slice(1) : "today");
+
+export async function load({ redraw = false } = {}) {
+  try {
+    await refresh(redraw);
+  } finally {
+    watch(60);
+  }
+}
+
+// The next look: soon while a time is being planned, and then only at the needs, as EMHASS
+// is busy. After `looks` of them the usual pace is good enough.
+function watch(looks) {
+  const planning = () => state.needs.some((n) => n.phase === "planning");
+  const soon = looks > 0 && planning();
+  clearTimeout(watch.next);
+  watch.next = setTimeout(async () => {
+    if (document.hidden) return;
+    if (!soon) return load();
+    try {
+      const asked = newest, needs = await api("GET", "needs");
+      if (asked !== newest) return; // a full look came in between and set its own timer
+      state.needs = needs;
+    } catch {
+      return load(); // says what is wrong
+    }
+    if (planning()) watch(looks - 1);
+    else load();
+  }, soon ? 2000 : 15000);
+}
+
+let newest = 0; // an answer that was overtaken by a later question is out of date
+async function refresh(redraw) {
+  if (asking) return; // the form for the token is open
+  const mine = ++newest;
+  try {
+    const names = ["status", "devices", "needs", "timeline"];
+    if (!state.settings) names.push("settings"); // they only change with a restart
+    const all = await Promise.all(names.map((name) => api("GET", name)));
+    if (mine !== newest) return;
+    names.forEach((name, i) => (state[name] = all[i]));
+    ahead = new Date(state.status.now) - Date.now();
+    if (gone) say("");
+    gone = false;
+  } catch (error) {
+    if (mine !== newest) return;
+    if (error instanceof LoggedOut) return ask(() => load({ redraw: true }));
+    gone = true;
+    state.settings = null; // it may come back with others
+    sayGone();
+    if (state.status) draw();
+    return;
+  }
+  if (redraw || !(asking || isBusy() || (isEditing() && view() === "machines"))) draw(redraw);
+}
+
+const main = document.getElementById("main");
+
+// What somebody has typed on Today and not sent yet: it outlives drawing, until its machine
+// has another need or state.
+const typed = {};
+let touched = 0;
+// an open list or clock would close when the page is drawn
+const isBusy = () => main.contains(document.activeElement) && document.activeElement.matches("input, select") && Date.now() - touched < 60000;
+main.addEventListener("focusin", () => (touched = Date.now()));
+main.addEventListener("input", ({ target }) => {
+  touched = Date.now();
+  if (target.dataset.of) typed[target.id] = { value: target.value, of: target.dataset.of };
+});
+function typeAgain() {
+  for (const [id, { value, of }] of Object.entries(typed)) {
+    const field = document.getElementById(id);
+    if (field?.dataset.of === of) field.value = value;
+    else if (view() === "today") delete typed[id];
+  }
+}
+
+export function draw(always = true) {
+  if (!state.status) return;
+  // the minute is part of it: "in 3 h 10 min" has to move on
+  const { now: at, ...rest } = state.status;
+  const data = JSON.stringify([language, gone, view(), at.slice(0, 16), rest, { ...state, status: null, timeline: 0 }]);
+  if (!always && data === shown) return;
+  shown = data;
+  const focus = document.activeElement?.id;
+  const open = [...main.querySelectorAll("details[open]")].map((d) => d.id);
+  document.documentElement.lang = language;
+  document.title = `${t(view())} · flexd`;
+  document.getElementById("nav").replaceChildren(
+    ...Object.keys(VIEWS).map((name) =>
+      h("a", { id: `to-${name}`, href: `#${name}`, "aria-current": name === view() ? "page" : null }, t(name))),
+  );
+  document.getElementById("corner").replaceChildren(
+    ...(stored("flexd-token") ? [h("button", { id: "log-out", onclick: logOut }, t("log_out"))] : []),
+    " ",
+    h("button", { id: "language", lang: language === "de" ? "en" : "de", onclick: switchLanguage }, t("other_language")),
+  );
+  main.replaceChildren(...VIEWS[view()]().filter(Boolean));
+  typeAgain();
+  for (const id of open) document.getElementById(id)?.setAttribute("open", "");
+  if (focus) document.getElementById(focus)?.focus();
+}
+
+function switchLanguage() {
+  language = language === "de" ? "en" : "de";
+  localStorage.setItem("flexd-language", language);
+  draw();
+}
+
+// Run a change; ask for the token when flexd wants it, then run it again.
+export async function change(work, done) {
+  try {
+    await work();
+    say(done ?? "");
+    await load({ redraw: true });
+  } catch (error) {
+    if (error instanceof LoggedOut) ask(() => change(work, done));
+    else if (error instanceof TypeError) sayGone();
+    else say(error.message);
+  }
+}
+
+// -- the token ---------------------------------------------------------------------------
+function ask(then) {
+  asking = then;
+  const token = h("input", { id: "token", type: "password", autocomplete: "current-password", required: true });
+  const keep = h("input", { id: "keep", type: "checkbox" });
+  const wrong = h("p.bad", { role: "alert" });
+  const enter = async (event) => {
+    event.preventDefault();
+    const given = token.value.trim();
+    try {
+      await api("POST", "check-token", undefined, { token: given });
+    } catch (error) {
+      wrong.textContent = error instanceof LoggedOut ? t("token_wrong") : error.message;
+      return token.focus();
+    }
+    if (asking !== then) return; // cancelled meanwhile
+    forget();
+    (keep.checked ? localStorage : sessionStorage).setItem("flexd-token", given);
+    asking = null;
+    say("");
+    draw();
+    then();
+  };
+  main.replaceChildren(
+    h("form.card", { onsubmit: enter }, h("h1", {}, t("log_in")), h("p", {}, t("token_why")),
+      field(t("token"), token), h("label.check", {}, keep, t("keep_token")), wrong,
+      h("div.row", {}, h("button.main", { type: "submit" }, t("log_in")),
+        state.status && h("button", { type: "button", onclick: () => { asking = null; draw(); } }, t("cancel")))),
+  );
+  token.focus();
+}
+
+function forget() {
+  for (const place of [localStorage, sessionStorage]) place.removeItem("flexd-token");
+}
+
+function logOut() {
+  forget();
+  state.status = state.settings = null;
+  main.replaceChildren();
+  load({ redraw: true });
+}
+
+// -- today -------------------------------------------------------------------------------
+function today() {
+  const energy = state.needs.filter((n) => n.requirement.kind === "energy");
+  return [
+    problem(),
+    state.devices.length
+      ? h("div.cards", {}, ...state.devices.map(card))
+      : h("p", {}, t("no_machines"), " ", h("a", { href: "#machines" }, t("add_first"))),
+    energy.length && h("h1", {}, t("energy")),
+    energy.length && h("div.cards", {}, ...energy.map((n) =>
+      h("section.card", {}, h("div.head", {}, h("h2", {}, n.id), h("span.tag", {}, t(n.on ? "on_now" : "off_now"))),
+        h("p", {}, t("still", kwh(n.requirement.remaining_wh), when(n.ready_by)))))),
+    h("h1", {}, t("next_day")),
+    timeline(),
+  ];
+}
+
+function card(device) {
+  const need = device.need;
+  const live = need && ["open", "set", "running"].includes(need.state);
+  const id = (part) => `${device.id}-${part}`;
+  // the run on this card, and not the one somebody else has announced since
+  const report = (what, body = {}) => () => change(() => api("POST", `needs/${live ? need.id : device.id}/${what}`, body));
+  const of = `${need?.id} ${need?.state}`;
+  const button = (part, kind, onclick) => h(`button${kind}`, { id: id(part), onclick }, t(part));
+  const itRuns = (kind = "") => button("it_runs", kind, report("running", { source: "page" }));
+  const notToday = button("not_today", "", report("cancel"));
+  const lines = [];
+
+  if (live) {
+    const chosen = h("input", { id: id("my_time"), type: "time", required: true, value: need.start_at ? clock(need.start_at) : "", "data-of": of });
+    // the suggestion carries its date, a time that was typed means its next occurrence
+    const take = () => {
+      if (!chosen.value) return chosen.focus();
+      const same = need.start_at && chosen.value === clock(need.start_at);
+      const suggested = same && minutesTo(need.start_at) > 0 ? need.start_at : "now";
+      report("set", { start: same ? suggested : chosen.value })();
+    };
+    const takeIt = h("div.row", {}, field(t("my_time"), chosen), button("take_time", need.state === "open" ? ".main" : "", take));
+    if (need.state === "open") {
+      const at = need.start_at;
+      const soon = need.phase === "now" || (at && minutesTo(at) < 1);
+      lines.push(
+        at ? h("p.big", {}, soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : h("p.big", {}, t("no_time")),
+        at && !soon && h("p", {}, t("delay", span(minutesTo(at)))),
+        !at && reason(need),
+        h("p.quiet", {}, `${t("latest_start", when(need.latest_start))} (${distance(need.latest_start)})`),
+        takeIt, h("div.row", {}, itRuns(), notToday),
+      );
+    } else if (need.state === "set") {
+      lines.push(
+        h("p.big", {}, t("starts", when(need.start_at))),
+        h("p", {}, need.execution_unknown ? t("probably") : distance(need.start_at)),
+        ready(need), h("div.row", {}, itRuns(".main"), notToday),
+        !need.execution_unknown && takeIt,
+      );
+    } else {
+      lines.push(h("p.big", {}, t("ready_at", when(need.ready_at))), h("p", {}, distance(need.ready_at)), ready(need),
+        h("div.row", {}, button("finished", ".main", report("done")), notToday));
+    }
+    lines.push(h("p.quiet", {}, `${t("program")}: ${need.requirement.program}`), need.start_at && why(device, need));
+  } else {
+    const program = h("select", { id: id("program"), "data-of": of }, ...device.programs.map((p) =>
+      h("option", { value: p, selected: p === device.default_program }, p)));
+    const by = h("input", { id: id("ready_by"), type: "time", "data-of": of });
+    const announce = () => change(() => api("POST", `devices/${device.id}/announce`, {
+      source: "page", program: program.value, ready_by: by.value || null }));
+    lines.push(
+      need?.state === "missed" && h("p", {}, t("missed_text", when(need.ready_by), when(need.latest_start))),
+      h("div.row", {}, field(t("program"), program), field(t("ready_by_rule"), by)),
+      h("div.row", {}, button("loaded", ".main", announce),
+        button("it_runs", "", () => report("running", { source: "page", program: program.value })())),
+    );
+  }
+  return h("section.card", { "aria-labelledby": id("name") },
+    h("div.head", {}, h("h2", { id: id("name") }, device.name), h("span.tag", {}, t(need?.state ?? "none"))), ...lines);
+}
+
+// What the run costs at its time and at others. Asked for when somebody opens it.
+const explained = {};
+function why(device, need) {
+  const key = `${need.id} ${need.start_at}`;
+  const fetchIt = async (event) => {
+    if (!event.target.open || explained[key]) return;
+    try {
+      explained[key] = await api("GET", `devices/${device.id}/explain`);
+    } catch (error) {
+      return say(error.message);
+    }
+    draw();
+  };
+  const { costs = {}, because = [] } = explained[key] ?? {};
+  const line = (name, start) => costs[name] && h("tr", {}, h("th", { scope: "row" }, t(`start_${name}`)), h("td", {}, start),
+    h("td", {}, number(costs[name].cost, 2)), h("td", {}, `${number(100 * (costs[name].sun_share ?? 0), 0)} %`));
+  return h("details", { id: `${device.id}-why`, ontoggle: fetchIt }, h("summary", {}, t("why")),
+    costs.planned
+      ? table(["what", "start", "cost", "sun"],
+          [line("planned", when(need.start_at)), line("now", t("now")), line("latest", when(need.latest_start))])
+      : because.map((said) => h("p", { lang: "en" }, said)));
+}
+
+const reason = (need) =>
+  need.phase === "planning" ? h("p", {}, t("planning")) : need.reason && h("p", { lang: "en" }, need.reason);
+const ready = (need) =>
+  need.misses_ready_by
+    ? h("p.bad", {}, t("late", when(need.ready_at), when(need.ready_by)))
+    : need.state === "set" && h("p.quiet", {}, t("ready_at", when(need.ready_at)));
+
+// -- the next 24 hours -------------------------------------------------------------------
+const SVG = "http://www.w3.org/2000/svg";
+
+function timeline() {
+  const { from, to, rows, price } = state.timeline;
+  const start = new Date(from), length = new Date(to) - start;
+  const place = (iso) => (100 * (new Date(iso) - start)) / length;
+  const name = (row) => (row.kind === "fixed" ? t("fixed_load", row.number) : row.name);
+  const period = (b) => `${when(b.start)} - ${when(b.end)}`;
+  const power = (b) => t("watts", number(b.mean_w, 0));
+
+  const hours = h("div.track.hours", { "aria-hidden": "true" });
+  // every third hour on the house's clock, which may change on the way
+  const local = new Intl.DateTimeFormat("en-GB", { timeZone: state.status.timezone, hour: "2-digit", minute: "2-digit" });
+  const quarter = 900000;
+  for (let at = Math.ceil(start / quarter) * quarter; at < +start + length; at += quarter) {
+    const [hour, minute] = local.format(at).split(":").map(Number);
+    if (hour % 3 || minute) continue;
+    const mark = h("span", {}, String(hour));
+    mark.style.left = `${(100 * (at - start)) / length}%`;
+    hours.append(mark);
+  }
+  const tracks = rows.flatMap((row) => {
+    const track = h("div.track", {});
+    for (const b of row.blocks) {
+      const block = h(`div.block${row.kind === "fixed" ? ".fixed" : ""}`, { title: `${name(row)}: ${period(b)}, ${power(b)}` });
+      block.style.left = `${place(b.start)}%`;
+      block.style.width = `calc(${place(b.end) - place(b.start)}% - 2px)`;
+      track.append(block);
+    }
+    return [h("div.name", {}, name(row)), track];
+  });
+  const asTable = h("details", { id: "as-table" }, h("summary", {}, t("as_table")),
+    table(["what", "when", "power"], rows.flatMap((row) => row.blocks.map((b) =>
+      h("tr", {}, h("td", {}, name(row)), h("td", {}, period(b)), h("td", {}, power(b)))))));
+  return h("section.card", {},
+    !rows.length && !price.length && h("p", {}, t("no_plan")),
+    h("div.timeline", {}, ...tracks, ...prices(price, place), h("div", {}), hours), asTable);
+}
+
+function prices(price, place) {
+  if (!price.length) return [];
+  const values = price.map((p) => p.value);
+  const low = Math.min(...values), high = Math.max(...values);
+  const y = (v) => (high === low ? 50 : 92 - (84 * (v - low)) / (high - low));
+  const line = document.createElementNS(SVG, "path");
+  line.setAttribute("d", price.map((p, i) =>
+    `${i ? "L" : "M"}${place(p.start)} ${y(p.value)}L${place(p.end)} ${y(p.value)}`).join(""));
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 100 100");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(line);
+  return [
+    h("div.name", {}, t("price"), h("div.quiet", {}, t("lowest", number(low, 3), number(high, 3)))),
+    h("div.track.price", {}, svg),
+  ];
+}
+
+// -- is it working -----------------------------------------------------------------------
+function problem() {
+  const found = state.status.problem;
+  if (!found) return null;
+  const word = (part) => (language === "de" ? TEXT.de[`${part}_${found.code}`] : null) ?? found[part];
+  return h("section.card", { role: "alert" },
+    h("h2.bad", {}, `⚠ ${t("problem")}`), h("p", {}, word("text")),
+    h("p", {}, h("strong", {}, `${t("what_to_do")}: `), word("fix")),
+    found.details && h("details", { id: "problem-details" }, h("summary", {}, t("details")), h("p", { lang: "en" }, found.details)));
+}
+
+function health() {
+  const { plan, cycle, emhass } = state.status;
+  const settings = state.settings ?? [];
+  const secured = settings.some((s) => s.name === "api_token" && s.value);
+  const line = (name, ...value) => h("tr", {}, h("th", { scope: "row" }, name), h("td", {}, ...value));
+  const solve = () => {
+    say(t("solving"));
+    change(() => api("POST", "cycle"));
+  };
+  const value = (s) => (s.value === null || s.value?.length === 0 ? t("empty")
+    : s.value === "set" ? t("secret_set") : typeof s.value === "object" ? JSON.stringify(s.value) : String(s.value));
+  return [
+    problem() ?? (!gone && h("section.card", {}, h("h2", {}, `✓ ${t("all_good")}`))),
+    settings.length > 0 && !secured && h("p.card", {}, t("open_to_all")),
+    h("table", {}, h("tbody", {},
+      line(t("emhass"), t(emhass === "down" ? "silent" : "answers")),
+      line(t("last_plan"), plan ? `${when(plan.made_at)} (${distance(plan.made_at)}), ${t("usable_until", when(plan.usable_until))}` : t("never")),
+      line(t("last_try"), cycle.at ? `${when(cycle.at)} (${distance(cycle.at)}): ${cycle.result}` : t("never")))),
+    h("div.row", {}, h("button", { id: "solve", onclick: solve }, t("solve_now"))),
+    h("details", { id: "settings" }, h("summary", {}, t("settings")),
+      table(["setting", "value", "origin", "what"], settings.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.name)),
+        h("td", {}, value(s), s.unit && s.value !== null ? ` ${s.unit}` : ""), h("td", {}, t(s.origin)), h("td", { lang: "en" }, s.what))))),
+  ];
+}
+
+// -- begin -------------------------------------------------------------------------------
+addEventListener("hashchange", () => { if (!asking) draw(); });
+document.addEventListener("visibilitychange", () => document.hidden || load());
+load();

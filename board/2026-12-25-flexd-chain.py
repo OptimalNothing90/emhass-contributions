@@ -54,6 +54,12 @@ NOTES = {
         "knew only the address added a dryer, announced two machines and explained the "
         "times without help. Devices can be managed over the API and MCP."
     ),
+    "M2": (
+        "flexd has a page at its own address, in English and German, for a phone or a "
+        "wall display: today's machines with their times and buttons, adding a machine, "
+        "and whether everything works, with what to do if not. No setup, nothing loaded "
+        "from other servers, and only the public API behind it."
+    ),
     "F5": (
         "flexd can be opened to the home network: one switch per port, an optional API "
         "token, foreign web pages and unknown host names refused, and a bundled broker "

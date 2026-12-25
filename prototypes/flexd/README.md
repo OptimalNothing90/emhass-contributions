@@ -19,6 +19,7 @@ token when one is set (`FLEXD_EMHASS_TOKEN`), which EMHASS `v0.18.10` and later 
 of the quickstart.
 
 - [Quickstart](docs/quickstart.md) — zero to a running system in about 10 minutes.
+- [The page](docs/page.md): run flexd by hand, at `http://<flexd-host>:8321/`.
 - [Machines with a program](docs/devices.md): dishwasher, washing machine and dryer in one registry,
   with a time to start each one, planned together, and the last moment to do it.
 - [Settings](docs/settings.md) and [forecasts from outside](docs/forecasts.md).
@@ -187,6 +188,9 @@ Behaviour that changes for existing installations:
 
 - `GET /api/v1/devices` also has `definition` and `origin`, a need also has `phase`. Errors about an unknown device or
   program name the ones there are.
+- flexd shows a page at `/` ([guide](docs/page.md)). Its files need no token; everything on it comes from the REST
+  API behind the token and host checks. An energy need in `GET /api/v1/needs` also has `on` and `pending`.
+- A start given as `HH:MM` that is the current minute means now. Before, it meant tomorrow.
 - flexd answers at `/mcp` for agents ([guide](docs/clients/agents.md)), behind the same token and host checks as
   the REST API.
 

@@ -149,7 +149,7 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         return {n["device"]: n["start_at"] for n in needs if n["state"] == "open"}
 
     @tool(READS)
-    def overview() -> dict:
+    async def overview() -> dict:
         """All devices with their needs and start times, other energy needs, and whether
         planning works. Start here."""
         at, found = actions.clock(), actions.list_devices()
@@ -172,7 +172,8 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             }
             for n in actions.list_energy()
         ]
-        state, problem = actions.status()
+        health = await actions.overview()
+        state, problem = health["state"], health["problem"]
         planning = {"skipped": "nothing to plan", "no-run": "no plan yet"}.get(
             state, state
         )
@@ -180,7 +181,8 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             planning = "a new plan is on its way"
         return {
             "now": actions.devices.iso(at),
-            "planning": planning + (f": {problem}" if problem else ""),
+            "planning": planning,
+            **({"problem": problem} if problem else {}),
             "devices": devices,
             **({"energy_needs": energy} if energy else {}),
             **(

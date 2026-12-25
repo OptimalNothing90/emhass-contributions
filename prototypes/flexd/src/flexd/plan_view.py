@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from flexd.models import is_number
 from flexd.plan_check import OFF_BELOW_W, verify_plan_structure
 from flexd.storage import read_json, write_json
 
@@ -138,6 +139,11 @@ class PlanView:
         return snap is not None and now < self._served_until(snap)
 
     @property
+    def adopted_at(self) -> datetime | None:
+        snap = self._adopted
+        return None if snap is None else snap.adopted_at
+
+    @property
     def usable_until(self) -> datetime | None:
         snap = self._adopted
         return None if snap is None else self._served_until(snap)
@@ -150,6 +156,26 @@ class PlanView:
         if snap is None:
             return []
         return (snap.lead["records"] if snap.lead else []) + snap.plan["plan"]
+
+    def column(
+        self, name: str, now: datetime
+    ) -> list[tuple[datetime, datetime, float]]:
+        """(start, end, value) of a column that belongs to no demand, of the plan in
+        force."""
+        snap = self._adopted
+        if snap is None or now >= self._served_until(snap):
+            return []
+        step = self._step(snap.plan["plan"])
+        out = []
+        lead = snap.lead["records"] if snap.lead else []
+        for i, rec in enumerate(lead + snap.plan["plan"]):
+            start = datetime.fromisoformat(rec["timestamp"])
+            end = start + step
+            if i < len(lead):
+                end = datetime.fromisoformat(snap.lead["until"])
+            if is_number(rec.get(name)):
+                out.append((start, end, rec[name]))
+        return out
 
     def intervals(
         self, demand_id: str

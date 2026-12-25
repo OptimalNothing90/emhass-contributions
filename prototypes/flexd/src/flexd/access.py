@@ -91,7 +91,7 @@ class AccessGuard:
             return
         # /healthz says nothing about the house and is what container checks call
         path = scope["path"].removeprefix(scope.get("root_path", ""))
-        refusal = None if path == "/healthz" else self._refuse(scope)
+        refusal = None if path == "/healthz" else self._refuse(scope, path)
         if refusal is None:
             await self._app(scope, receive, send)
             return
@@ -106,7 +106,7 @@ class AccessGuard:
         )
         await response(scope, receive, send)
 
-    def _refuse(self, scope) -> tuple[int, str] | None:
+    def _refuse(self, scope, path: str) -> tuple[int, str] | None:
         headers: dict[str, list[str]] = {}
         for name, value in scope["headers"]:
             headers.setdefault(name.decode("latin-1").lower(), []).append(
@@ -122,7 +122,9 @@ class AccessGuard:
                 )
             if changes and not self._own_origin(headers.get("origin", []), hosts):
                 return 403, "a web page of another origin must not change anything here"
-        if self._token is not None and (changes or self._reads):
+        # the page itself says nothing about the house, and it is where the token is typed
+        page = not changes and (path == "/" or path.startswith("/page/"))
+        if self._token is not None and (changes or self._reads) and not page:
             if not self._authorized(headers.get("authorization", [])):
                 return 401, "flexd asks for its API token (FLEXD_API_TOKEN)"
         return None

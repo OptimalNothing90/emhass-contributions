@@ -126,6 +126,22 @@ echo "$explained" | grep -q 'One run at this time costs about' || {
   exit 1
 }
 
+# what the page shows, and the page itself out of the installed package
+look() { # expected problem code or "none"
+  curl -fsS "$FLEXD"/api/v1/status | python -c 'import json, sys
+s = json.load(sys.stdin)
+code = (s["problem"] or {"code": "none"})["code"]
+print("status:", s["state"], "EMHASS", s["emhass"], "problem", code)
+sys.exit(code != sys.argv[1])' "$1"
+}
+look none
+curl -fsS "$FLEXD"/api/v1/timeline | python -c 'import json, sys
+t = json.load(sys.stdin)
+on = {r["id"]: len(r["blocks"]) for r in t["rows"]}
+print("timeline:", on, len(t["price"]), "prices")
+assert on["washer"] == 1 and on["e2e-dishwasher"] and on["e2e-heatpump"] and t["price"]'
+curl -fsS "$FLEXD"/ | grep -q page/page.js && curl -fsS "$FLEXD"/page/page.js >/dev/null
+
 # wrong token: same stack, flexd recreated; the adopted plan must stay the old one
 generated_at() {
   curl -fsS "$FLEXD"/api/v1/plan \
@@ -147,6 +163,7 @@ echo "$crumb" | grep -q 'EMHASS API token problem (HTTP 401)' || {
   exit 1
 }
 echo "wrong token: $(echo "$crumb" | grep '"reason"')"
+look token
 [ "$(generated_at)" = "$before" ] || {
   echo "FAIL: the adopted plan changed although the token was wrong" >&2
   exit 1

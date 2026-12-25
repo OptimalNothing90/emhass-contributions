@@ -29,7 +29,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install flexd
-        run: python -m pip install -e "prototypes/flexd[dev]"
+        run: python -m pip install -e "prototypes/flexd[dev,browser]"
       - name: Run flexd test suite
         working-directory: prototypes/flexd
         run: python -m pytest tests -q

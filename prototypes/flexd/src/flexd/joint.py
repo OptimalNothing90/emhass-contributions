@@ -124,6 +124,8 @@ class JointPlanner:
         self.schedule = schedule or Schedule()
         # why the last cycle brought no schedule; None after one that did
         self.problem: str | None = None
+        # what went wrong when the last round got no answer for the open needs
+        self.unanswered: Exception | None = None
 
     def check_fits(self, name: str, device: DeviceDefinition) -> None:
         """Invalid when a power limit would never let it run."""
@@ -253,6 +255,7 @@ class JointPlanner:
         round_ = _Round(
             self._driver, self._step, anchor, build, until, committed, groups
         )
+        self.unanswered = None
         chosen, why, confirmed = await self._choose(round_, todo, house)
         places = {p.need.id: p for p in todo}
         around = {n.id: n.start for n in fixed}
@@ -370,6 +373,7 @@ class JointPlanner:
         except NO_ANSWER as exc:
             why = f"no start planned: {str(exc) or 'EMHASS took too long'}"
             log.warning("%s", why)
+            self.unanswered = exc
             return kept, {p.need.id: why for p in todo if p.need.id not in kept}, False
 
     def _kept(

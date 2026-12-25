@@ -33,6 +33,7 @@ from flexd.storage import read_json, write_json
 from flexd.transports import mcp_server
 from flexd.transports.evcc_optimizer import create_evcc_router
 from flexd.transports.mqtt_bridge import MqttLink
+from flexd.transports.page import add_page
 from flexd.transports.rest_api import create_app
 
 log = logging.getLogger("flexd")
@@ -163,6 +164,7 @@ class Flexd:
                 on_change=self.scheduler.notify_change,
             ),
             settings=settings(cfg),
+            fixed_loads=cfg.fixed_loads,
             default_ttl_s=cfg.default_ttl_s,
         )
         self.mqtt = MqttLink(cfg.mqtt, self.actions)
@@ -170,6 +172,7 @@ class Flexd:
     def web_app(self) -> FastAPI:
         cfg = self.cfg
         app = create_app(self.actions, **mcp_server.http_parts(self.actions))
+        add_page(app)
         if cfg.evcc_optimizer.enabled:
             log.info("evcc optimizer endpoint on: POST /optimize/charge-schedule")
             horizon = timedelta(minutes=cfg.timestep_min * cfg.horizon_steps)

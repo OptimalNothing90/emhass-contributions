@@ -22,6 +22,7 @@ from flexd.errors import Conflict, Invalid, Unknown
 from flexd.explain import reasons, run_costs
 from flexd.models import CONFIG, Demand, is_number, utcnow
 from flexd.needs import PLANNING, ProgramNeed, State
+from flexd.overview import problem, timeline
 from flexd.plan_view import DemandView
 
 OFF = DemandView(setpoint_w=0.0, on=False, clamped=False)
@@ -40,12 +41,14 @@ class Actions:
         standing=None,
         devices: DeviceManager | None = None,
         settings: list[dict] = [],  # noqa: B006 - only read; see config.settings
+        fixed_loads: int = 0,
         default_ttl_s: int = 3600,
         clock: Callable[[], datetime] = utcnow,
     ):
         self.registry, self.view, self.scheduler = registry, view, scheduler
         self.devices = devices or DeviceManager([], tz="UTC", registry=registry)
         self._driver, self._standing = driver, standing
+        self._fixed_loads = fixed_loads
         self.settings, self._ttl_s, self.clock = settings, default_ttl_s, clock
 
     # -- energy ----------------------------------------------------------------------
@@ -147,11 +150,10 @@ class Actions:
 
     # -- machines --------------------------------------------------------------------
     def save_device(
-        self, device: str, definition: dict, *, keep: bool = False
+        self, device: str, definition: dict, **how: bool
     ) -> tuple[dict, bool]:
-        """(device, is it new). `keep`: what the definition leaves out stays as it is,
-        instead of going back to its default."""
-        return self.devices.save_device(device, definition, now=self.clock(), keep=keep)
+        """(device, is it new). `how`: see DeviceManager.save_device."""
+        return self.devices.save_device(device, definition, now=self.clock(), **how)
 
     def remove_device(self, device: str) -> None:
         self.devices.remove_device(device, now=self.clock())
@@ -258,19 +260,20 @@ class Actions:
 
     def list_energy(self) -> list[dict]:
         """The needs that are no run of a machine."""
-        return [self._describe(d) for d in self.list_demands()]
+        return [self._describe(d, self.clock()) for d in self.list_demands()]
 
     def list_needs(self, ended: bool = False) -> list[dict]:
         """Every need in the house, energy and programs, the earliest deadline first."""
         now = self.clock()
         house = self.registry.snapshot(now)  # both kinds from one moment
-        needs = [self._describe(d) for d in house.demands]
+        needs = [self._describe(d, now) for d in house.demands]
         needs += self.devices.describe_all(house.programs, now, ended=ended)
         return sorted(
             needs, key=lambda n: (datetime.fromisoformat(n["ready_by"]), n["id"])
         )
 
-    def _describe(self, d: Demand) -> dict:
+    def _describe(self, d: Demand, now: datetime) -> dict:
+        planned, _ = self.setpoint(d.id, now)
         return {
             "id": d.id,
             "device": None,
@@ -278,6 +281,8 @@ class Actions:
             "state": State.OPEN,
             "ready_by": self.devices.iso(d.deadline),
             "not_before": self.devices.iso(d.window_start),
+            "on": bool(planned and planned.on),
+            "pending": planned is None,  # not solved for yet
             "requirement": {
                 "kind": "energy",
                 "remaining_wh": d.energy_target_wh,
@@ -366,3 +371,37 @@ class Actions:
     async def health(self) -> dict:
         answers = self._driver is None or await self._driver.healthy()
         return {"status": "ok", "emhass": "ok" if answers else "down"}
+
+    async def overview(self) -> dict:
+        """Is it working, since when, and what to do if not."""
+        now, iso, cycle = self.clock(), self.devices.iso, self.scheduler
+        state, made_at = self.state(now), self.view.adopted_at
+        emhass = "ok" if self._driver is None else await self._driver.reach()
+        # it may have gone since the last cycle
+        wrong = "down" if emhass == "down" else state
+        return {
+            "now": iso(now),
+            "timezone": self.devices.timezone,
+            "state": state,
+            "emhass": emhass,
+            "problem": problem(wrong, cycle),
+            "cycle": {
+                "at": iso(cycle.last_at),
+                "result": cycle.last_result,
+                "reason": cycle.last_reason,
+            },
+            "plan": made_at
+            and {"made_at": iso(made_at), "usable_until": iso(self.view.usable_until)},
+        }
+
+    def timeline(self) -> dict:
+        """The next 24 hours: when each machine, demand and fixed load draws power, and
+        the price."""
+        return timeline(
+            self.list_needs(),
+            self.devices.names(),
+            self.view,
+            self._fixed_loads,
+            self.clock(),
+            self.devices.iso,
+        )

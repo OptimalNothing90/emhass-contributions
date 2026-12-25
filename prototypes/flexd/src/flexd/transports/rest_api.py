@@ -1,6 +1,8 @@
 """JSON over HTTP. Routes only: what they do is in flexd.actions."""
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from typing import Literal
+
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -142,10 +144,18 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         return actions.device_types()
 
     @app.put("/api/v1/devices/{device}")
-    def save_device(device: str, definition: dict, response: Response):
+    def save_device(
+        device: str,
+        definition: dict,
+        response: Response,
+        if_none_match: Literal["*"] | None = Header(default=None),
+    ):
         """The whole definition, as in flexd.yaml: 201 for a new device, 200 otherwise.
-        409 for one that flexd.yaml describes."""
-        saved, new = actions.save_device(device, definition)
+        409 for one that flexd.yaml describes, and with `If-None-Match: *` for any that
+        exists."""
+        saved, new = actions.save_device(
+            device, definition, only_new=if_none_match is not None
+        )
         response.status_code = 201 if new else 200
         return saved
 
@@ -212,6 +222,22 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         """What flexd uses and whether it comes from its default, the file, the
         environment or EMHASS. Secrets only say whether they are set."""
         return actions.settings
+
+    @app.get("/api/v1/status")
+    async def status():
+        """Is flexd working: EMHASS, the last cycle, the plan's age, and what to do when
+        something is wrong. `problem` is null when nothing is."""
+        return await actions.overview()
+
+    @app.get("/api/v1/timeline")
+    def timeline():
+        """The next 24 hours: when each machine, demand and fixed load runs, and the
+        price."""
+        return actions.timeline()
+
+    @app.post("/api/v1/check-token", status_code=204)
+    def check_token():
+        """Changes nothing. 401 when the token is wrong (flexd.access)."""
 
     @app.get("/healthz")
     async def healthz():

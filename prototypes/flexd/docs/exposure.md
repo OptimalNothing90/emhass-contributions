@@ -8,7 +8,7 @@ each setup.
 | `docker compose up -d` | this machine | this machine, token | not started |
 | plus `FLEXD_BIND_ADDR=0.0.0.0` | **everybody in the network** may read and change | this machine | not started |
 | plus `FLEXD_API_TOKEN` | everybody may read, changing needs the token | this machine | |
-| plus `FLEXD_API_TOKEN_FOR_READS=true` | nothing without the token, except `/healthz` | this machine | |
+| plus `FLEXD_API_TOKEN_FOR_READS=true` | nothing without the token, except `/healthz` and the empty [page](page.md) | this machine | |
 | `--profile mqtt` | as above | as above | this machine, user name and password |
 | plus `FLEXD_MQTT_BIND_ADDR=0.0.0.0` | as above | as above | the network, user name and password |
 | `FLEXD_EMHASS_BIND_ADDR=0.0.0.0` | as above | the network, token | as above |
