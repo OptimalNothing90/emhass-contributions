@@ -21,6 +21,7 @@ from mcp.types import ToolAnnotations
 from pydantic import ConfigDict, Field
 
 from flexd.actions import Actions
+from flexd.cars import BY_HAND
 from flexd.device_types import DEVICE_TYPES, DeviceType
 from flexd.devices import programs_in_short
 from flexd.errors import Refused
@@ -94,6 +95,75 @@ def _need(need: dict, now: datetime) -> dict:
     }
 
 
+CAR = {  # by state, see flexd.cars
+    "away": "not plugged in",
+    "silent": "evcc has stopped reporting; it is probably away",
+    "charging": "charging (measured)",
+    "due": "the plan charges it now",
+    "planned": "waits for its time",
+    "planning": "flexd is planning; call overview again in a minute",
+    "later": "its goal lies behind the end of the plan",
+    "no_plan": "the plan has nothing for it",
+    "no_goal": "no goal with a time; evcc decides",
+}
+
+
+def _car(car: dict, now: datetime) -> dict:
+    """A car as an agent can use it. What was measured and what is planned stay apart."""
+    reading, goal, plan = car["reading"], car["goal"], car["plan"]
+    said = {"id": car["id"], "name": car["name"], "state": CAR[car["state"]]}
+    if reading and not reading["old"]:
+        if reading["charge_pct"] is not None:
+            said["charge_pct"] = reading["charge_pct"]
+        if reading["charging"]:
+            said["power_w"] = reading["power_w"]
+        said["measured"] = in_words(reading["at"], now)
+    if goal:
+        said["goal"] = {
+            "missing_wh": goal["energy_wh"],
+            **({"charge_pct": pct} if (pct := goal.get("charge_pct")) else {}),
+            "ready_by": in_words(goal["ready_by"], now),
+        }
+    if plan and plan["blocks"]:
+        said["plan"] = {
+            "charges": [f"{b['start']} to {b['end']}" for b in plan["blocks"]],
+            "energy_wh": plan["energy_wh"],
+            **{k: v for k, v in plan["costs"].items() if k != "mean_price"},
+        }
+    if car["reaches_goal"] is not None:
+        said["reaches_goal"] = car["reaches_goal"]
+        if car["reached_at"]:
+            said["goal_reached_at"] = in_words(car["reached_at"], now)
+        if plan["missing_wh"]:
+            said["short_by_wh"] = plan["missing_wh"]
+    if car["source"] == "evcc":
+        said["read_only"] = "goal and mode are set in evcc"
+    elif not car["editable"]:
+        said["read_only"] = f"from {car['source']}"
+    return said
+
+
+def _house(house: dict, now: datetime) -> dict:
+    """The plan for this moment, with words instead of signs."""
+
+    def way(watts: float, gives: str, takes: str) -> str:
+        return f"{gives if watts >= 0 else takes} {abs(watts)} W"
+
+    said = {
+        k: house[k] for k in ("sun_w", "house_w", "price") if house.get(k) is not None
+    }
+    if "battery_w" in house:
+        said["battery"] = way(house["battery_w"], "gives", "charges with")
+        said["battery"] += "".join(
+            f", {c['pct']} % at {c['at']}" for c in house["charge"]
+        )
+    if "grid_w" in house:
+        said["grid"] = way(house["grid_w"], "buys", "sells")
+    if house["next"]:
+        said["next"] = f"{house['next']['name']}: {in_words(house['next']['at'], now)}"
+    return said
+
+
 @contextmanager
 def _refusals():
     try:
@@ -151,8 +221,8 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
 
     @tool(READS)
     async def overview() -> dict:
-        """All devices with their needs and start times, other energy needs, and whether
-        planning works. Start here."""
+        """All devices with their needs and start times, cars, other energy needs, the plan
+        for this moment, and whether planning works. Start here."""
         at, found = actions.clock(), actions.list_devices()
         devices = [
             {
@@ -180,6 +250,7 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             for n in actions.list_energy()
         ]
         health = await actions.overview()
+        evcc = health["evcc"]
         state, problem = health["state"], health["problem"]
         planning = {"skipped": "nothing to plan", "no-run": "no plan yet"}.get(
             state, state
@@ -191,7 +262,16 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             "planning": planning,
             **({"problem": problem} if problem else {}),
             "devices": devices,
+            **(
+                {"cars": [_car(c, at) for c in cars]}
+                if (cars := health["cars"])
+                else {}
+            ),
+            **({"evcc_problem": evcc["problem"]} if evcc and evcc["problem"] else {}),
             **({"energy_needs": energy} if energy else {}),
+            **(
+                {"planned_now": _house(house, at)} if (house := health["house"]) else {}
+            ),
             **(
                 {}
                 if devices
@@ -369,6 +449,39 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             | {"programs": programs_in_short(saved["definition"])},
             "next": f"When it is loaded, announce {id}.",
         }
+
+    @tool(CHANGES)
+    def plan_car(
+        car: Annotated[str, Field(description="id; a new one adds a car")],
+        energy_wh: Annotated[
+            float,
+            Field(
+                description="still missing, from the socket: a tenth more than the battery takes; 0 withdraws"
+            ),
+        ],
+        max_w: float = 11000,
+        ready_by: When = None,
+        min_w: float = 0,
+        not_before: When = None,
+        name: str | None = None,
+    ) -> dict:
+        """Plan the charging of a car that evcc does not manage, or change it. Give all
+        values again. flexd does not see what it has charged."""
+        if not energy_wh:
+            actions.withdraw(car, BY_HAND)
+            return {"withdrawn": car}
+        if ready_by is None:
+            raise ToolError("ready_by is missing: ask until when")
+        found = actions.plan_car(
+            car,
+            energy_wh=energy_wh,
+            max_w=max_w,
+            min_w=min_w,
+            ready_by=ready_by,
+            not_before=not_before,
+            name=name,
+        )
+        return _car(found, actions.clock())
 
     @tool(CHANGES)
     def name_program(

@@ -40,6 +40,7 @@ your time zone. Put them into `flexd.yaml` or into the environment, which wins.
 | `runtime_params_provider.max_age_s` | `900.0` s | How old the document may be when flexd plans | `FLEXD_RUNTIME_PARAMS_MAX_AGE_S` |
 | `extra_runtime_params` | - | Sent to EMHASS with every request, for values that never change | - |
 | `fixed_loads` | `0` | How many loads EMHASS plans without flexd; they keep the first numbers | `FLEXD_FIXED_LOADS` |
+| `fixed_load_names` | - | What the page and agents call them, in their order | - |
 | `solve_without_demands` | `false` | Plan also while nothing is needed, for fixed loads and a battery | `FLEXD_SOLVE_WITHOUT_DEMANDS` |
 | `evcc_optimizer.enabled` | `false` | Plan evcc's cars: be the server in its `OPTIMIZER_URI`. Read docs/evcc.md first | `FLEXD_EVCC_OPTIMIZER_ENABLED` |
 | `evcc_optimizer.evcc_url` | - | Where evcc answers, to see which batteries it controls; when not given, port 7070 of the caller | `FLEXD_EVCC_OPTIMIZER_EVCC_URL` |

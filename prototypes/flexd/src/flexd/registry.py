@@ -236,14 +236,20 @@ class Registry:
         run = {} if existing is None else {"revision": existing.revision}
         return demand.model_copy(update=run)
 
-    def upsert(self, demand: Demand, now: datetime | None = None) -> Demand:
-        """Register or re-declare. `now` is injectable like refresh/list_active/sweep:
+    def upsert(
+        self, demand: Demand, now: datetime | None = None, *, known: bool | None = None
+    ) -> Demand:
+        """Register or re-declare; `known`: refused when it is there already (False), or
+        not any more (True). `now` is injectable like refresh/list_active/sweep:
         expiry of the existing entry is judged against it, so pinned-time callers
         (materialize, templates) never see wall-clock expiry."""
         with self._lock:
             demand = demand.model_copy()
             now = now or utcnow()
             existing = self._admit(demand, now)
+            if known is not None and known != (existing is not None):
+                there = "not there any more" if known else "there already"
+                raise Conflict(f"{demand.id} is {there}")
             if existing is None:
                 demand.revision = self._next_revision
                 self._next_revision += 1
@@ -251,7 +257,7 @@ class Registry:
                 # declared again: the same run, so the adopted slot keeps serving it
                 demand.created_at = existing.created_at
                 demand.revision = existing.revision
-            demand.updated_at = utcnow()
+            demand.updated_at = now
             self._demands[demand.id] = demand
             if demand.prolongs(existing):
                 self._save_deferred()  # it only lives longer, like a refresh

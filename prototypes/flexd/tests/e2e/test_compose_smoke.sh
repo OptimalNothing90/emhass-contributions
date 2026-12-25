@@ -242,8 +242,8 @@ solve_and_check() {
 }
 AS_CLIENT="-u client -P $FLEXD_MQTT_CLIENT_PASSWORD"
 AS_FLEXD="-u flexd -P $FLEXD_MQTT_PASSWORD"
-mqtt_read() { # payloads of one topic
-  "${COMPOSE[@]}" exec -T mosquitto sh -c "mosquitto_sub $AS_CLIENT -t '$1' -W 2 || true" 2>/dev/null
+mqtt_read() { # the payload of one topic; the first, as a cycle may publish it again
+  "${COMPOSE[@]}" exec -T mosquitto sh -c "mosquitto_sub $AS_CLIENT -t '$1' -C 1 -W 2 || true" 2>/dev/null
 }
 withdraw() { curl -fsS -X DELETE "$FLEXD/api/v1/demands/$1?source=e2e"; }
 
@@ -396,5 +396,10 @@ for i in $(seq 1 45); do
 done
 echo "demo: start the dishwasher at $start"
 [ "$start" != "-" ] || { curl -fsS "$FLEXD"/api/v1/status >&2; echo "FAIL: the demo gives no time" >&2; exit 1; }
+# sun, battery and grid in the columns EMHASS really sends
+flows="$(curl -fsS "$FLEXD"/api/v1/timeline | python -c 'import json, sys
+print(*sorted(json.load(sys.stdin)["flows"]))')"
+echo "demo: the house has $flows"
+[ "$flows" = "battery charge grid house sun" ] || { echo "FAIL: the demo's house is not whole" >&2; exit 1; }
 
 echo "E2E OK"

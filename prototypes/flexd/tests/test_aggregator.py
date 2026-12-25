@@ -36,6 +36,7 @@ def test_single_demand_payload():
             "anchor": NOW.isoformat(),
             # the registry run this slot was solved for: a newer revision is pending
             "revision": d.revision,
+            "goal": d.goal,
         }
     }
 

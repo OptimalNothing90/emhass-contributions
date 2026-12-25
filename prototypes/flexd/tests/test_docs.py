@@ -127,6 +127,8 @@ def test_the_example_file_is_accepted_with_every_comment_removed(tmp_path):
         file, given = tmp_path / "flexd.yaml", {"timezone": "Europe/Berlin", key: value}
         if key == "fixed_loads":  # what describes them stands beside it
             given["extra_runtime_params"] = data["extra_runtime_params"]
+        if key == "fixed_load_names":
+            continue  # only beside fixed_loads, tests/test_cars.py
         file.write_text(yaml.safe_dump(given), "utf-8")
         load_config(file)
 

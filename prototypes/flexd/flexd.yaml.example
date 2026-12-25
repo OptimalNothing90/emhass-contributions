@@ -51,6 +51,7 @@ devices:
 # EMHASS also plans loads without flexd: how many, and what they are, one entry per load
 # (docs/emhass.md). Values that never change go here too.
 #fixed_loads: 1
+#fixed_load_names: [Heat pump]
 #solve_without_demands: true
 #extra_runtime_params:
 #  nominal_power_of_deferrable_loads: [3000]

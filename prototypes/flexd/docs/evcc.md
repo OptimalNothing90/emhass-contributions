@@ -46,6 +46,10 @@ Set a plan that leaves room, for example 10 % more by tomorrow morning, and comp
 Do this once with flexd stopped, too: evcc keeps the last plan for 30 minutes and then reaches the goal with
 its own planner.
 
+flexd's [page](page.md#cars) shows the same: every car with its charge, its goal, the planned times and whether that is
+enough. Goal and mode are changed in evcc. The page links to evcc's *external URL* when evcc has one set, else to the
+address at which flexd reaches it.
+
 ## Go back
 
 Set *Automatic control* to *off*: evcc decides by itself from its next cycle on, a few seconds later. To remove it

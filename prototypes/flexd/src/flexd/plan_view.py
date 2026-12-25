@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from flexd.models import is_number
+from flexd.localtime import is_quiet
+from flexd.models import Demand, is_number
 from flexd.plan_check import OFF_BELOW_W, verify_plan_structure
 from flexd.storage import read_json, write_json
 
@@ -53,6 +54,16 @@ def overlap_wh(steps, a: datetime, b: datetime) -> float:
         if seconds > 0:
             total += watts * seconds / 3600
     return total
+
+
+def missing_wh(
+    wanted: float, planned: float, power_w: float, slack_wh: float = 0.0
+) -> float:
+    """What a plan leaves out. A request rounds the hours to a hundredth, a car its charge
+    to a percent (`slack_wh`), and a hundredth of the energy is nobody's trouble."""
+    missing = wanted - planned
+    rounding = min(max(0.006 * power_w, slack_wh), 0.1 * wanted)
+    return missing if missing > max(rounding, 0.01 * wanted) else 0.0
 
 
 class PlanView:
@@ -286,6 +297,37 @@ class PlanView:
             valid_until=None if until is None else min(until, served_until),
             changes_at=changes,
         )
+
+    def shortfall_wh(self, demand: Demand) -> float | None:
+        """Energy the plan cannot give the demand by its deadline; None when nobody knows,
+        as after a change that has not been planned yet."""
+        snap = self._adopted
+        entry = snap and snap.mapping.get(demand.id)
+        if not entry or "goal" not in entry:
+            return None
+        # a steady one is measured by its controller, and needs so much from then on
+        since = demand.updated_at if demand.steady else snap.adopted_at
+        if not demand.steady and entry["goal"] != demand.goal:
+            return None
+        records, power = snap.plan["plan"], entry["nominal_power_w"]
+        step = self._step(records)
+        steps, room = [], 0.0
+        for rec in records:
+            start = datetime.fromisoformat(rec["timestamp"])
+            watts = float(rec.get(f"P_deferrable{entry['slot']}") or 0)
+            steps.append((start, start + step, watts))
+            whole = since <= start and start + step <= demand.deadline
+            opens = demand.window_start or start
+            if whole and opens <= start and not is_quiet(demand.quiet, *steps[-1][:2]):
+                room += (power - watts) * (step / timedelta(hours=1))
+        wanted = demand.energy_target_wh
+        open_wh = max(0.0, wanted - overlap_wh(steps, since, demand.deadline))
+        in_plan = overlap_wh(steps, steps[0][0], demand.deadline)
+        refused = min(open_wh, max(0.0, entry["goal"]["energy_wh"] - in_plan))
+        # The rest is behind the plan: the first step had begun before the plan was made, or
+        # the car draws less. The next plan makes up for it when there is time.
+        planned = wanted - refused - max(0.0, open_wh - refused - room)
+        return missing_wh(wanted, planned, power, 500.0 if demand.steady else 0.0)
 
     def on_hours_elapsed(
         self, demand_id: str, since: datetime, until: datetime

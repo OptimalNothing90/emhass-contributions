@@ -166,7 +166,8 @@ class Flexd:
                 learned=Learned(cfg.data_dir / "learned.json"),
             ),
             settings=settings(cfg),
-            fixed_loads=cfg.fixed_loads,
+            fixed_loads=cfg.fixed_load_names
+            + [""] * (cfg.fixed_loads - len(cfg.fixed_load_names)),
             default_ttl_s=cfg.default_ttl_s,
         )
         self.mqtt = MqttLink(cfg.mqtt, self.actions)

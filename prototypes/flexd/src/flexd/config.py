@@ -355,6 +355,9 @@ class FlexdConfig(BaseModel):
         "How many loads EMHASS plans without flexd; they keep the first numbers",
         ge=0,
     )
+    fixed_load_names: list[str] = setting(
+        [], "What the page and agents call them, in their order"
+    )
     solve_without_demands: bool = setting(
         False, "Plan also while nothing is needed, for fixed loads and a battery"
     )
@@ -642,6 +645,11 @@ def load_config(path: Path | str | None) -> FlexdConfig:
         json.dumps(cfg.extra_runtime_params, allow_nan=False)
     except (TypeError, ValueError) as exc:  # YAML reads 2026-12-25 as a date
         raise ValueError(f"extra_runtime_params cannot be sent as JSON: {exc}") from exc
+    if len(cfg.fixed_load_names) > cfg.fixed_loads:
+        raise ValueError(
+            f"fixed_load_names has {len(cfg.fixed_load_names)} names, fixed_loads is "
+            f"{cfg.fixed_loads}"
+        )
     if cfg.fixed_loads:
         if provider is None:
             check_complete(cfg.extra_runtime_params, cfg.fixed_loads)

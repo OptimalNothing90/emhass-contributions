@@ -26,7 +26,7 @@ to survive a restart. No database, no solver of its own.
 | What is sent to EMHASS? | `aggregator.py`, `fixed_loads.py`, `runtime_params.py` (forecasts from outside) |
 | Is this plan the answer? | `emhass_driver.py` (is it ours), `plan_check.py` (can the devices follow it) |
 | What may a device do now? | `plan_view.py` |
-| What does a day look like, is something wrong? | `overview.py`, `explain.py`, `what_if.py` |
+| What does a day look like, is something wrong? | `overview.py`, `cars.py`, `explain.py`, `what_if.py` |
 
 ## One cycle
 

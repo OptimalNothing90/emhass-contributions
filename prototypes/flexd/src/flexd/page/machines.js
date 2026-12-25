@@ -1,4 +1,5 @@
 // The machines of the house: the list, and one form to add or change one.
+import { freeId, openForm, slug } from "./cars.js";
 import { api, change, draw, field, h, kwh, span, state, t } from "./page.js";
 
 let types = {}; // kind -> the definition it brings
@@ -9,15 +10,12 @@ const minutes = (p) => (p.profile_w ? p.profile_w.length * p.step_min : p.durati
 const energy = (p) => (p.profile_w ? (p.profile_w.reduce((a, b) => a + b, 0) * p.step_min) / 60 : p.energy_wh);
 const isTypical = (programs) => programs.every((p) => p.origin === "typical");
 const size = (min, wh) => `${span(min)}, ${kwh(wh)}`;
-// ids are lower case letters, digits and hyphens
-const slug = (text) =>
-  text.toLowerCase().replaceAll("ß", "ss").replaceAll("ä", "ae").replaceAll("ö", "oe").replaceAll("ü", "ue")
-    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
 
 export function machines() {
   if (draft) return [form()];
   return [
-    h("div.row", {}, h("button.main", { id: "add", onclick: () => edit(null) }, t("add_machine"))),
+    h("div.row", {}, h("button.main", { id: "add", onclick: () => edit(null) }, t("add_machine")),
+      h("button", { id: "add-a-car", onclick: () => openForm() }, t("add_car"))),
     state.devices.length ? h("div.cards", {}, ...state.devices.map(card)) : h("p", {}, t("no_machines")),
   ];
 }
@@ -175,18 +173,15 @@ function save(event) {
     else {
       state.devices = await api("GET", "devices");
       // somebody else may add one at the same moment
-      await api("PUT", `devices/${freeId()}`, definition, { headers: { "If-None-Match": "*" } });
+      await api("PUT", `devices/${newId()}`, definition, { headers: { "If-None-Match": "*" } });
     }
     draft = null;
   }, t("saved"));
 }
 
-function freeId() {
-  const taken = new Set(state.devices.map((d) => d.id));
+function newId() {
+  const taken = state.devices.map((d) => d.id);
   const wish = slug(draft.name) || draft.type || "machine";
   // the plain type name reads best in addresses and automations
-  const first = draft.type && !taken.has(draft.type) ? draft.type : wish;
-  let id = first;
-  for (let n = 2; taken.has(id); n++) id = `${first}-${n}`;
-  return id;
+  return freeId(draft.type && !taken.includes(draft.type) ? draft.type : wish, taken);
 }

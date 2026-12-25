@@ -2,7 +2,19 @@
 
 How to update: [Quickstart, Update](docs/quickstart.md#update). Files of the version before are read.
 Going back to 0.1.0 keeps the demands of your clients. Machines, their runs and evcc's cars are unknown there and gone as
-soon as 0.1.0 writes its files.
+soon as 0.1.0 writes its files. Going back from 0.3.0 to 0.2.0 loses demands with a `name`, which are the cars entered on
+the page or by an agent; enter them again.
+
+## 0.3.0
+
+- **The whole house on the page**: every car with its charge, goal, planned times, cost and whether the goal is reached;
+  sun, battery and grid at this moment and over the next 24 hours; heating and other fixed loads under names of yours
+  (`fixed_load_names`). A house with machines only looks as before ([guide](docs/page.md#cars)).
+- **Cars without evcc** can be entered on the page, by an agent (`plan_car`) and with `PUT /api/v1/cars/<id>`.
+- `GET /api/v1/status` has `house`, `cars` and `evcc`, `GET /api/v1/timeline` has `flows`. A demand may have a `name`.
+  In the timeline one of evcc's cars is one row, also while it charges by force. MCP's `overview` lists cars under `cars` and
+  no longer under `energy_needs`.
+- The demo has sun, a battery and a car.
 
 ## 0.2.0 (2026-12-25)
 

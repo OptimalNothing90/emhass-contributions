@@ -264,6 +264,7 @@ def build_runtimeparams(
             # newer is a different run (deleted and registered again during the
             # solve) and must read as pending until the next adoption
             "revision": d.revision,
+            "goal": d.goal,
         }
         if course:
             add_course(course, 0, len(course))

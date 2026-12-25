@@ -25,8 +25,31 @@ time holds only when the washing machine is done and its load has been moved ove
 **Not today** takes the machine out of the plan. flexd switches nothing; whoever stands in front of the machine
 does.
 
-Below are other needs such as a car, and the next 24 hours: machines and needs in blue, the loads that
+Below are other needs such as a pump, and the next 24 hours: machines, cars and needs in blue, the loads that
 EMHASS plans by itself in grey, and the price. "As a table" has the same as text.
+
+A house with a car, sun or a battery has more on this view:
+
+- **Now, as planned**: sun, house, battery, grid and price as EMHASS's plan has them for this moment, and what begins next.
+  These are no measurements. The battery's charge is that at the end of the running step.
+- **Heating, hot water and other fixed loads**: what EMHASS plans without flexd, for information. Give them names with
+  [`fixed_load_names`](emhass.md#which-emhass-does-flexd-talk-to).
+- **The next 24 hours** has sun, house, battery, grid and the battery's charge under the same hours. Each has a scale of
+  its own; its highest value stands beside it. Up is what is bought and what goes into the battery.
+
+### Cars
+
+A card says how much a car needs by when, when the plan charges it, what that costs, and whether the goal is
+reached. If not, it says how much will be missing. **Why then?** compares the plan with charging at once.
+
+- **Cars in evcc** come by themselves when [flexd plans for evcc](evcc.md), with their name, charge and power as evcc
+  measured them at the time shown. evcc asks every five minutes. Goal and mode belong to evcc; the card links there. When
+  evcc does not say clearly which car is which, the card is called "evcc 1" and shows no charge.
+- **Other cars**: *Add a car*, here or under Machines. Give the energy, or the battery's size and two percentages, the
+  time, and what the charger can do. flexd does not see how much has been charged and goes on planning the whole amount,
+  so change the car when it needs less and take it out when it is done. Something of yours has to switch the charger
+  by the [setpoint](clients/agents.md#2-read-the-plan-for-that-demand); flexd switches nothing.
+- **Cars that a client has registered** (a demand of `type: ev`) are shown and changed there.
 
 ### On a wall display
 

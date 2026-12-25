@@ -5,7 +5,6 @@ import asyncio
 import json
 import math
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import httpx
 import pytest
@@ -21,10 +20,11 @@ from flexd.emhass_driver import PlanRejected
 from flexd.needs import ProgramNeed
 from flexd.plan_view import PlanView
 from flexd.transports.evcc_optimizer import EvccState, PlanSeries
+from tests.house import EVCC as FIXTURES
+from tests.house import recorded as load
 from tests.parts import ReadableEvcc, create_evcc_router
 from tests.test_scheduler import make_scheduler
 
-FIXTURES = Path(__file__).parent / "fixtures" / "evcc"
 SPEC = yaml.safe_load((FIXTURES / "openapi.yaml").read_text(encoding="utf-8"))
 RECORDED = sorted(p.stem for p in FIXTURES.glob("*.json"))
 WITH_GOAL = ["plan-0700", "soc-unknown-energy-plan"]
@@ -39,11 +39,6 @@ def validate(schema: str, doc) -> None:
         "components": SPEC["components"],
     }
     OAS30Validator(root).validate(doc)
-
-
-def load(name: str) -> tuple[dict, datetime]:
-    doc = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
-    return doc["request"], datetime.fromisoformat(doc["received_at"])
 
 
 class Emhass:

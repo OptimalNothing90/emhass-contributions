@@ -28,4 +28,7 @@ States of a need: `open` (waits for a decision), `set` (a time was taken), `runn
 - "What if we charge the car, too?" (`what_if`) and "what does another time cost?" (`choices`) have answers that change
   nothing. They plan the whole house anew, so their `extra_cost` counts everything that moves; the costs in
   `explain` are estimates for one run.
+- Cars are in `overview`: what was measured, the goal, when the plan charges, and `reaches_goal`. Goal and mode of evcc's
+  cars are changed in evcc. For any other car, `plan_car` registers what it still needs; nobody tells flexd what it
+  has charged, so give the new amount when it changes.
 - Costs are in the currency of the household's prices.

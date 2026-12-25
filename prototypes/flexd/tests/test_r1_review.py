@@ -343,6 +343,6 @@ def test_the_demo_knows_nothing_of_a_real_installation():
     assert demo["name"] == "flexd-demo"
     for name, service in demo["services"].items():
         assert not [v for v in service["environment"].values() if "${" in v], name
-        assert all(p.startswith("127.0.0.1:") for p in service["ports"]), name
+        assert all(p.startswith("127.0.0.1:") for p in service.get("ports", [])), name
     real = Path(__file__).parents[1].joinpath("docker-compose.yml").read_text("utf-8")
     assert demo["services"]["emhass"]["image"] in real

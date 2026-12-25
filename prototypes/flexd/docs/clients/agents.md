@@ -28,6 +28,9 @@ States of a need: `open` (waits for a decision), `set` (a time was taken), `runn
 - "What if we charge the car, too?" (`what_if`) and "what does another time cost?" (`choices`) have answers that change
   nothing. They plan the whole house anew, so their `extra_cost` counts everything that moves; the costs in
   `explain` are estimates for one run.
+- Cars are in `overview`: what was measured, the goal, when the plan charges, and `reaches_goal`. Goal and mode of evcc's
+  cars are changed in evcc. For any other car, `plan_car` registers what it still needs; nobody tells flexd what it
+  has charged, so give the new amount when it changes.
 - Costs are in the currency of the household's prices.
 
 ---
@@ -54,7 +57,7 @@ A client that only starts programs gets `flexd-mcp`, which passes everything on:
 
 | Tool | Use |
 |---|---|
-| `overview` | devices, needs with times, whether planning works |
+| `overview` | devices, needs with times, cars with goal and plan, the house at this moment, whether planning works |
 | `announce` | the machine is loaded; waits for the plan and answers with the time |
 | `take_time` | the person has decided on a start; answers with the other machines' times too |
 | `report` | it runs, or it has finished |
@@ -62,6 +65,7 @@ A client that only starts programs gets `flexd-mcp`, which passes everything on:
 | `explain` | what a run costs then, now, at the last moment and hour by hour, and why |
 | `choices` | up to three other starts and now, each with its extra cost |
 | `what_if` | the plan with one more amount of energy, for example a car: when, extra cost, what would move |
+| `plan_car` | the charging of a car that evcc does not manage: energy, power, ready by. Changes or withdraws it too |
 | `name_program` | gives a program that a power meter found its name |
 | `save_device`, `remove_device` | the machines themselves; those in `flexd.yaml` are read-only |
 

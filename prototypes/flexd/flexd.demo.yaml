@@ -1,8 +1,17 @@
-# To try flexd without a house (docker-compose.demo.yml): one machine, a house that draws
-# 400 W all day, and the example prices EMHASS brings along. Not for a real house.
+# To try flexd without a house (docker-compose.demo.yml): one machine, a car that needs
+# 10 kWh every day, 4 kW of sun at noon, a battery, a house that draws 400 W all day, and
+# the example prices EMHASS brings along. Not for a real house.
 devices:
   - type: dishwasher
+standing_demands:
+  - {id: car, type: ev, daily_energy_wh: 10000, nominal_power_w: 3700, modulating: true, window: ["07:30", "07:00"]}
+solve_without_demands: true
+runtime_params_provider:
+  url: http://forecast:8000/
 extra_runtime_params:
+  set_use_battery: true
+  soc_init: 0.4
+  soc_final: 0.4
   load_power_forecast: [400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400,
                         400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400,
                         400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400,

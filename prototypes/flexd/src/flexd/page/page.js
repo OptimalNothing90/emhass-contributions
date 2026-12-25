@@ -1,6 +1,8 @@
 // The page of flexd. It only calls the public API, so whatever it shows or does, every
 // other client can do too. Text reaches the document as text nodes, never as HTML.
 import { TEXT } from "./text.js";
+import { carsView } from "./cars.js";
+import { byHour, fixedLoads, flowTable, flowTracks, isMore, loadName, moment } from "./house.js";
 import { isEditing, machines } from "./machines.js";
 
 // -- words and times ---------------------------------------------------------------------
@@ -9,9 +11,12 @@ let language = stored("flexd-language") ?? (navigator.language.startsWith("de") 
 
 export const t = (key, ...values) =>
   (TEXT[language][key] ?? key).replace(/\{(\d)\}/g, (_, i) => values[i]);
-const number = (value, digits = 1) =>
+export const number = (value, digits = 1) =>
   new Intl.NumberFormat(language, { maximumFractionDigits: digits }).format(value);
+export const money = (value) =>
+  new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 export const kwh = (wh) => t("kwh", number(wh / 1000, 2));
+export const power = (w) => (Math.abs(w) < 1000 ? t("watts", number(w, 0)) : t("kw", number(w / 1000)));
 
 let ahead = 0; // flexd's clock minus this device's
 const now = () => Date.now() + ahead;
@@ -26,7 +31,7 @@ export function span(minutes) {
 
 // Times arrive with the offset of the house, so their digits are its clock, wherever this
 // device believes to be.
-const clock = (iso) => iso.slice(11, 16);
+export const clock = (iso) => iso.slice(11, 16);
 const day = (iso, plus = 0) => {
   const date = new Date(`${iso.slice(0, 10)}T12:00Z`);
   date.setUTCDate(date.getUTCDate() + plus);
@@ -39,6 +44,8 @@ export function when(iso) {
   const name = new Intl.DateTimeFormat(language, { weekday: "short", day: "numeric", month: "numeric", timeZone: "UTC" });
   return t("on_day", clock(iso), name.format(day(iso)));
 }
+export const period = ({ start, end }) =>
+  `${when(start)} - ${+day(start) === +day(end) ? t("at", clock(end)) : when(end)}`;
 const minutesTo = (iso) => (new Date(iso) - now()) / 60000;
 const distance = (iso) => {
   const left = minutesTo(iso);
@@ -64,7 +71,7 @@ export function h(what, attributes = {}, ...children) {
   return node;
 }
 export const field = (label, input) => h("label", {}, label, input);
-const table = (heads, rows) =>
+export const table = (heads, rows) =>
   h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ...heads.map((key) => h("th", {}, t(key))))), h("tbody", {}, ...rows.filter(Boolean))));
 
 // -- the API -----------------------------------------------------------------------------
@@ -116,7 +123,7 @@ export async function load({ redraw = false } = {}) {
 // The next look: soon while a time is being planned, and then only at the needs, as EMHASS
 // is busy. After `looks` of them the usual pace is good enough.
 function watch(looks) {
-  const planning = () => state.needs.some((n) => n.phase === "planning");
+  const planning = () => state.needs.some((n) => n.phase === "planning" || (n.type === "ev" && n.pending && !state.status.problem));
   const soon = looks > 0 && planning();
   clearTimeout(watch.next);
   watch.next = setTimeout(async () => {
@@ -274,15 +281,19 @@ function logOut() {
 
 // -- today -------------------------------------------------------------------------------
 function today() {
-  const energy = state.needs.filter((n) => n.requirement.kind === "energy");
+  const energy = state.needs.filter((n) => n.requirement.kind === "energy" && n.type !== "ev");
   return [
     problem(),
+    moment(),
+    ...carsView(),
+    isMore() && h("h1", {}, t("machines")),
     state.devices.length
       ? h("div.cards", {}, ...state.devices.map(card))
       : h("p", {}, t("no_machines"), " ", h("a", { href: "#machines" }, t("add_first"))),
+    ...fixedLoads(),
     energy.length && h("h1", {}, t("energy")),
     energy.length && h("div.cards", {}, ...energy.map((n) =>
-      h("section.card", {}, h("div.head", {}, h("h2", {}, n.id), h("span.tag", {}, t(n.on ? "on_now" : "off_now"))),
+      h("section.card", {}, h("div.head", {}, h("h2", {}, n.name ?? n.id), h("span.tag", {}, t(n.on ? "on_now" : "off_now"))),
         h("p", {}, t("still", kwh(n.requirement.remaining_wh), when(n.ready_by)))))),
     h("h1", {}, t("next_day")),
     timeline(),
@@ -401,16 +412,22 @@ function onDemand(device, need, name, path, show) {
         : show(answer));
 }
 
+// `rows`: [name in costs, its text, the cell under `head`]
+export function costTable(head, costs, rows) {
+  const there = rows.filter(([name]) => costs[name]);
+  // a house without sun of its own needs no column for it
+  const sun = there.some(([name]) => costs[name].sun_share);
+  return table(["what", head, "cost", ...(sun ? ["sun"] : [])], there.map(([name, text, cell]) =>
+    h("tr", {}, h("th", { scope: "row" }, t(text)), h("td", {}, cell), h("td", {}, money(costs[name].cost)),
+      sun && h("td", {}, `${number(100 * (costs[name].sun_share ?? 0), 0)} %`))));
+}
+
 // what the run costs at its time and at others
 const why = (device, need) => onDemand(device, need, "why", "explain", ({ costs, because }) => {
-  // a house without sun of its own needs no column for it
-  const sun = ["planned", "now", "latest"].some((name) => costs[name]?.sun_share);
-  const line = (name, start) => costs[name] && h("tr", {}, h("th", { scope: "row" }, t(`start_${name}`)), h("td", {}, start),
-    h("td", {}, number(costs[name].cost, 2)), sun && h("td", {}, `${number(100 * (costs[name].sun_share ?? 0), 0)} %`));
   const same = costs.same_cost;
   return costs.planned
-    ? h("div", {}, table(["what", "start", "cost", ...(sun ? ["sun"] : [])],
-        [line("planned", when(need.start_at)), line("now", t("now")), need.latest_start && line("latest", when(need.latest_start))]),
+    ? h("div", {}, costTable("start", costs, [["planned", "start_planned", when(need.start_at)], ["now", "start_now", t("now")],
+        need.latest_start && ["latest", "start_latest", when(need.latest_start)]].filter(Boolean)),
       same && h("p", {}, t("same_cost", when(same.from), when(same.until))))
     : h("div", {}, ...because.map((said) => h("p", { lang: "en" }, said)));
 });
@@ -420,7 +437,7 @@ const others = (device, need, take) => onDemand(device, need, "other_times", "ch
   answer.others.length
     ? table(["start", "costs_more", "moves", "choose"], answer.others.map((o, i) => [o, i, new Date(o.start) - answer.at < 60000]).map(([o, i, atOnce]) => h("tr", {},
         h("td", {}, atOnce ? t("now") : when(o.start)),
-        h("td", {}, o.fits ? (o.extra_cost === null ? "?" : number(o.extra_cost, 2)) : h("span", { lang: "en" }, o.reason)),
+        h("td", {}, o.fits ? (o.extra_cost === null ? "?" : money(o.extra_cost)) : h("span", { lang: "en" }, o.reason)),
         h("td", {}, (o.moved ?? []).map((m) => nameOf(m.device ?? m.id)).join(", ") || t("empty")),
         // a price for "now" is one for the next minutes, and a time that has passed is none
         h("td", {}, o.fits && (atOnce ? now() - answer.at < 15 * 60000 : !isDue(o.start))
@@ -437,14 +454,25 @@ const ready = (need) =>
 
 // -- the next 24 hours -------------------------------------------------------------------
 const SVG = "http://www.w3.org/2000/svg";
+export function svg(d) {
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", d);
+  const image = document.createElementNS(SVG, "svg");
+  image.setAttribute("viewBox", "0 0 100 100");
+  image.setAttribute("preserveAspectRatio", "none");
+  image.setAttribute("aria-hidden", "true");
+  image.append(path);
+  return image;
+}
+
+// the path of a value over time, beginning with "L"
+export const steps = (course, place, y) =>
+  course.map((p) => `L${place(p.start)} ${y(p.value)}L${place(p.end)} ${y(p.value)}`).join("");
 
 function timeline() {
   const { from, to, rows, price } = state.timeline;
   const start = new Date(from), length = new Date(to) - start;
   const place = (iso) => (100 * (new Date(iso) - start)) / length;
-  const name = (row) => (row.kind === "fixed" ? t("fixed_load", row.number) : row.name);
-  const period = (b) => `${when(b.start)} - ${when(b.end)}`;
-  const power = (b) => t("watts", number(b.mean_w, 0));
 
   const hours = h("div.track.hours", { "aria-hidden": "true" });
   // every third hour on the house's clock, which may change on the way
@@ -460,19 +488,23 @@ function timeline() {
   const tracks = rows.flatMap((row) => {
     const track = h("div.track", {});
     for (const b of row.blocks) {
-      const block = h(`div.block${row.kind === "fixed" ? ".fixed" : ""}`, { title: `${name(row)}: ${period(b)}, ${power(b)}` });
+      const block = h(`div.block${row.kind === "fixed" ? ".fixed" : ""}`, { title: `${loadName(row)}: ${period(b)}, ${power(b.mean_w)}` });
       block.style.left = `${place(b.start)}%`;
       block.style.width = `calc(${place(b.end) - place(b.start)}% - 2px)`;
       track.append(block);
     }
-    return [h("div.name", {}, name(row)), track];
+    return [h("div.name", {}, loadName(row)), track];
   });
+  const hour = (at) => local.format(at);
+  const hourly = byHour();
+  const flows = flowTable(hourly, hour);
   const asTable = h("details", { id: "as-table" }, h("summary", {}, t("as_table")),
     table(["what", "when", "power"], rows.flatMap((row) => row.blocks.map((b) =>
-      h("tr", {}, h("td", {}, name(row)), h("td", {}, period(b)), h("td", {}, power(b)))))));
+      h("tr", {}, h("td", {}, loadName(row)), h("td", {}, period(b)), h("td", {}, power(b.mean_w)))))),
+    flows && h("div.hourly", {}, table(...flows)));
   return h("section.card", {},
     !rows.length && !price.length && h("p", {}, t("no_plan")),
-    h("div.timeline", {}, ...tracks, ...prices(price, place), h("div", {}), hours), asTable);
+    h(isMore() ? "div.timeline.more" : "div.timeline", {}, ...tracks, ...flowTracks(hourly, place, hour), ...prices(price, place), h("div.name", {}), hours), asTable);
 }
 
 function prices(price, place) {
@@ -480,17 +512,10 @@ function prices(price, place) {
   const values = price.map((p) => p.value);
   const low = Math.min(...values), high = Math.max(...values);
   const y = (v) => (high === low ? 50 : 92 - (84 * (v - low)) / (high - low));
-  const line = document.createElementNS(SVG, "path");
-  line.setAttribute("d", price.map((p, i) =>
-    `${i ? "L" : "M"}${place(p.start)} ${y(p.value)}L${place(p.end)} ${y(p.value)}`).join(""));
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 100 100");
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.setAttribute("aria-hidden", "true");
-  svg.append(line);
+  const line = `M${steps(price, place, y).slice(1)}`;
   return [
     h("div.name", {}, t("price"), h("div.quiet", {}, t("lowest", number(low, 3), number(high, 3)))),
-    h("div.track.price", {}, svg),
+    h("div.track.price", {}, svg(line)),
   ];
 }
 

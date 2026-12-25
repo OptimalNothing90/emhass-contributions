@@ -75,12 +75,91 @@ def shown_blocks(steps, start: datetime, end: datetime, iso, **how) -> list[dict
     ]
 
 
+# EMHASS's columns for the house. Positive is what the grid or the battery gives.
+FLOWS = {"sun": "P_PV", "house": "P_Load", "battery": "P_batt", "grid": "P_grid"}
+
+
+def _course(steps, now: datetime, iso) -> list[dict]:
+    """A value over time, equal neighbours joined."""
+    out: list[dict] = []
+    for a, b, value in steps:
+        if b <= now or a >= now + AHEAD:
+            continue
+        until = iso(min(b, now + AHEAD))
+        if out and out[-1]["value"] == value:
+            out[-1]["end"] = until
+        else:
+            out.append({"start": iso(max(a, now)), "end": until, "value": value})
+    return out
+
+
+def _flows(view, now: datetime, iso) -> dict:
+    """What the plan says about the house itself. A house without sun or battery has no
+    entry for it. `charge`: one list for each battery, percent at the end of a step."""
+    flows = {}
+    for name, column in FLOWS.items():
+        steps = [(a, b, round(w)) for a, b, w in view.column(column, now)]
+        if steps and (name != "sun" or any(w for _, _, w in steps)):
+            flows[name] = _course(steps, now, iso)
+    batteries, k = [view.column("SOC_opt", now)], 0
+    while steps := view.column(f"SOC_opt_{k}", now):
+        batteries.append(steps)
+        k += 1
+    charge = [
+        [
+            {"at": iso(b), "pct": round(100 * v)}
+            for _, b, v in steps
+            if now < b <= now + AHEAD
+        ]
+        for steps in batteries
+        if steps
+    ]
+    return flows | ({"charge": charge} if charge else {})
+
+
+def at_the_moment(picture: dict, now: datetime) -> dict | None:
+    """The first values of a timeline and what begins next; None without a plan."""
+
+    def value(course: list[dict]):
+        """None in a gap: a plan can begin a few minutes from now."""
+        if course and datetime.fromisoformat(course[0]["start"]) <= now:
+            return course[0]["value"]
+        return None
+
+    flows = {k: value(v) for k, v in picture["flows"].items() if k in FLOWS}
+    flows = {k: watts for k, watts in flows.items() if watts is not None}
+    charge = picture["flows"].get("charge", []) if "battery" in flows else []
+    starts = [
+        (datetime.fromisoformat(b["start"]), b["start"], row)
+        for row in picture["rows"]
+        for b in row["blocks"]
+        if datetime.fromisoformat(b["start"]) > now
+    ]
+    soon = min(starts, key=lambda s: s[0], default=None)
+    if not flows and not soon:
+        return None
+    begins = soon and {k: soon[2][k] for k in ("id", "name", "number") if k in soon[2]}
+    return {
+        **{f"{name}_w": watts for name, watts in flows.items()},
+        "charge": [points[0] for points in charge if points],
+        "price": value(picture["price"]),
+        "next": soon and {"at": soon[1]} | begins,
+    }
+
+
 def timeline(
-    needs: list[dict], names: dict[str, str], view, fixed_loads: int, now: datetime, iso
+    needs: list[dict],
+    names: dict[str, str],
+    cars: list[dict],
+    view,
+    fixed_loads: list[str],
+    now: datetime,
+    iso,
 ) -> dict:
     """`needs` as clients see them; a machine's suggestion outlives its plan while it is
-    still possible (flexd.joint). Of demands, fixed loads and prices only what is in
-    force: a plan that is too old says nothing."""
+    still possible (flexd.joint). Of demands, fixed loads, flows and prices only what is
+    in force: a plan that is too old says nothing. `cars`: see flexd.cars;
+    `fixed_loads`: their names, where they have one."""
     end = now + AHEAD
     rows = []
 
@@ -88,8 +167,16 @@ def timeline(
         found = shown_blocks(steps, now, end, iso)
         rows.append({"kind": kind, "id": id, "name": name, **more, "blocks": found})
 
+    for car in cars:
+        if car["goal"] or car["plan"]:
+            blocks = car["plan"]["blocks"] if car["plan"] else []
+            when = [map(datetime.fromisoformat, (b["start"], b["end"])) for b in blocks]
+            steps = [(*run, b["mean_w"]) for run, b in zip(when, blocks)]
+            add("energy", car["id"], car["name"], steps)
     for need in needs:
         steps = []
+        if need["device"] is None and need["type"] == "ev":
+            continue
         if need["device"] is None:
             due = datetime.fromisoformat(need["ready_by"])
             if view.usable(now) and not need["pending"]:
@@ -97,22 +184,21 @@ def timeline(
                     (a, min(b, due), watts)
                     for a, b, watts, _ in view.intervals(need["id"])
                 ]
-            add("energy", need["id"], need["id"], steps)
+            add("energy", need["id"], need["name"] or need["id"], steps)
         elif need["start_at"]:
             run = map(datetime.fromisoformat, (need["start_at"], need["ready_at"]))
             steps = [(*run, need["requirement"]["mean_w"])]
             name = names.get(need["device"], need["device"])
             add("machine", need["device"], name, steps)
-    for n in range(fixed_loads if view.usable(now) else 0):
+    for n, name in enumerate(fixed_loads if view.usable(now) else []):
         steps = view.column(f"P_deferrable{n}", now)
-        add("fixed", f"fixed-{n}", f"fixed load {n + 1}", steps, number=n + 1)
-    price: list[dict] = []
-    for a, b, value in view.column("unit_load_cost", now):
-        if b <= now or a >= end:
-            continue
-        until = iso(min(b, end))
-        if price and price[-1]["value"] == value:
-            price[-1]["end"] = until
-        else:
-            price.append({"start": iso(max(a, now)), "end": until, "value": value})
-    return {"from": iso(now), "to": iso(end), "rows": rows, "price": price}
+        # the number is for whoever has to translate the name
+        number = {} if name else {"number": n + 1}
+        add("fixed", f"fixed-{n}", name or f"fixed load {n + 1}", steps, **number)
+    return {
+        "from": iso(now),
+        "to": iso(end),
+        "rows": rows,
+        "flows": _flows(view, now, iso),
+        "price": _course(view.column("unit_load_cost", now), now, iso),
+    }

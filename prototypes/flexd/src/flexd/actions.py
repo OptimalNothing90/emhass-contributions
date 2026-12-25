@@ -19,6 +19,7 @@ import httpx
 from pydantic import ValidationError
 
 from flexd import what_if
+from flexd.cars import BY_HAND, EVCC, cars
 from flexd.config import DeviceDefinition
 from flexd.device_types import DEVICE_TYPES
 from flexd.devices import DeviceManager, as_json, in_short, past_instant
@@ -36,7 +37,7 @@ from flexd.models import (
     utcnow,
 )
 from flexd.needs import PLANNING, ProgramNeed, State
-from flexd.overview import problem, timeline
+from flexd.overview import at_the_moment, problem, timeline
 from flexd.plan_view import DemandView
 from flexd.runtime_params import StaleInputs
 from flexd.scheduler import Imagined
@@ -57,7 +58,7 @@ class Actions:
         standing=None,
         devices: DeviceManager | None = None,
         settings: list[dict] = [],  # noqa: B006 - only read; see config.settings
-        fixed_loads: int = 0,
+        fixed_loads: list[str] = [],  # noqa: B006 - names, empty for one without
         default_ttl_s: int = 3600,
         clock: Callable[[], datetime] = utcnow,
     ):
@@ -65,6 +66,7 @@ class Actions:
         self.devices = devices or DeviceManager([], tz="UTC", registry=registry)
         self._driver, self._standing = driver, standing
         self._fixed_loads = fixed_loads
+        self.evcc = None  # EvccOptimizer, when flexd plans evcc's cars
         self._meters = Meters(self.devices)
         self.settings, self._ttl_s, self.clock = settings, default_ttl_s, clock
 
@@ -85,11 +87,13 @@ class Actions:
         if self.devices.knows(demand_id):
             raise Conflict(f"{demand_id} is a device; announce it instead")
 
-    def register(self, demand: Demand) -> Demand:
-        """A new demand, or new values for one this source owns."""
+    def register(self, demand: Demand, **how: bool | None) -> Demand:
+        """A new demand, or new values for one this source owns. `how`: see
+        Registry.upsert."""
         self._check_id(demand.id)
         before = self.registry.get(demand.id)
-        return self._saved(before, self.registry.upsert(demand, now=self.clock()))
+        saved = self.registry.upsert(demand, now=self.clock(), **how)
+        return self._saved(before, saved)
 
     def register_in(
         self,
@@ -112,6 +116,57 @@ class Actions:
         except ValidationError as exc:
             raise Invalid(str(exc)) from exc
         return self.register(wanted)
+
+    def plan_car(
+        self,
+        car: str,
+        *,
+        energy_wh: float,
+        max_w: float,
+        ready_by: str,
+        min_w: float = 0,
+        not_before: str | None = None,
+        name: str | None = None,
+        known: bool | None = None,
+    ) -> dict:
+        """A car that evcc does not know, entered by a person or an agent; again with other
+        values to change it (`known`: see Registry.upsert). flexd does not see what it has
+        charged."""
+        now = self.clock()
+        if car.startswith(f"{EVCC}-"):
+            raise Conflict(f"{car}: names that begin with evcc- are evcc's")
+        opens, due = self.devices.times(ready_by, not_before, now)
+        if due <= now:
+            raise Invalid("ready_by has passed")
+        wanted = {
+            "id": car,
+            "source": BY_HAND,
+            "type": "ev",
+            "name": name,
+            "energy_target_wh": energy_wh,
+            "nominal_power_w": max_w,
+            "p_min_w": min_w,
+            "modulating": True,
+            "window_start": opens,
+            "deadline": due,
+            "expires_at": due,
+        }
+        try:
+            demand = Demand(**wanted)
+        except ValidationError as exc:
+            raise Invalid(in_short(exc)) from exc
+        self.register(demand, known=known)
+        for saved in self.list_cars():
+            if saved["id"] == car:
+                return saved
+        raise Conflict(f"{car} was withdrawn at the same moment")
+
+    def list_cars(self) -> list[dict]:
+        """Every car: goal, charge, what the plan has for it (flexd.cars)."""
+        now = self.clock()
+        reported = self.evcc.cars(now) if self.evcc else []
+        demands, iso = self.registry.list_active(now=now), self.devices.iso
+        return cars(demands, reported, self.view, self.setpoint, now, iso)
 
     def list_demands(self) -> list[Demand]:
         return self.registry.list_active(now=self.clock())
@@ -460,8 +515,9 @@ class Actions:
         return self.devices.devices(self.clock())
 
     def list_energy(self) -> list[dict]:
-        """The needs that are no run of a machine."""
-        return [self._describe(d, self.clock()) for d in self.list_demands()]
+        """The needs that are neither a run of a machine nor a car."""
+        others = [d for d in self.list_demands() if d.type != "ev"]
+        return [self._describe(d, self.clock()) for d in others]
 
     def list_needs(self, ended: bool = False) -> list[dict]:
         """Every need in the house, energy and programs, the earliest deadline first."""
@@ -478,6 +534,8 @@ class Actions:
         return {
             "id": d.id,
             "device": None,
+            "type": d.type,
+            "name": d.name,
             "source": d.source,
             "state": State.OPEN,
             "ready_by": self.devices.iso(d.deadline),
@@ -576,10 +634,12 @@ class Actions:
         return {"status": "ok", "emhass": "ok" if answers else "down"}
 
     async def overview(self) -> dict:
-        """Is it working, since when, and what to do if not."""
+        """Is it working, since when, and what to do if not; the cars, and what the plan
+        says about this moment."""
         now, iso, cycle = self.clock(), self.devices.iso, self.scheduler
         state, made_at = self.state(now), self.view.adopted_at
         emhass = "ok" if self._driver is None else await self._driver.reach()
+        cars = self.list_cars()
         # it may have gone since the last cycle
         wrong = "down" if emhass == "down" else state
         return {
@@ -595,14 +655,21 @@ class Actions:
             },
             "plan": made_at
             and {"made_at": iso(made_at), "usable_until": iso(self.view.usable_until)},
+            "house": at_the_moment(self._timeline(cars), now),
+            "cars": cars,
+            "evcc": self.evcc and self.evcc.said(now),
         }
 
     def timeline(self) -> dict:
-        """The next 24 hours: when each machine, demand and fixed load draws power, and
-        the price."""
+        """The next 24 hours: when each machine, demand and fixed load draws power, sun,
+        house, battery and grid, and the price."""
+        return self._timeline(self.list_cars())
+
+    def _timeline(self, cars: list[dict]) -> dict:
         return timeline(
             self.list_needs(),
             self.devices.names(),
+            cars,
             self.view,
             self._fixed_loads,
             self.clock(),

@@ -7,6 +7,7 @@ from flexd.emhass_driver import NoSolution
 from flexd.models import Demand
 from flexd.needs import JUST_NOW, ProgramNeed, State
 from flexd.overview import shown_blocks
+from flexd.plan_view import missing_wh
 from flexd.scheduler import Imagined
 
 OTHER_STARTS = 3
@@ -56,7 +57,10 @@ def with_demand(demand: Demand, before, after, house: list[ProgramNeed], iso) ->
         watts * ((b - a) / timedelta(hours=1)) for a, b, watts in after.steps(demand.id)
     )
     wanted = demand.energy_target_wh
-    answer = {"fits": planned >= wanted * 0.99, "slots": slots(after, demand.id, iso)}
+    answer = {
+        "fits": not missing_wh(wanted, planned, demand.nominal_power_w),
+        "slots": slots(after, demand.id, iso),
+    }
     if not answer["fits"]:
         ends = min(demand.deadline, after.steps(demand.id)[-1][1])
         answer["reason"] = (

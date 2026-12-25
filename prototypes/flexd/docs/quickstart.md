@@ -9,15 +9,15 @@ cd emhass-contributions/prototypes/flexd
 
 ## 1. Try it
 
-One command, no settings, no Home Assistant. It starts flexd and an EMHASS of its own with a made-up house: no panels,
-400 W all day, and EMHASS's example prices, 0.14 per kWh from 20:24 to 02:54 and from 15:24 to 17:24, and 0.19 at all
+One command, no settings, no Home Assistant. It starts flexd and an EMHASS of its own with a made-up house: 4 kW
+of sun at noon, a battery, a car that needs 10 kWh every day, 400 W all day, and EMHASS's example prices, 0.14 per kWh from 20:24 to 02:54 and from 15:24 to 17:24, and 0.19 at all
 other times. It uses the ports 8321 and 5000 and touches no other installation.
 
 ```bash
 docker compose -f docker-compose.demo.yml up -d --build
 ```
 
-Open `http://localhost:8321/`. The page has one machine, a dishwasher. Say that it is loaded and when it has to be
+Open `http://localhost:8321/`. The page has the car, sun, battery and one machine, a dishwasher. Say that it is loaded and when it has to be
 ready, and about half a minute later you see when to start it. The same from a terminal:
 
 ```bash

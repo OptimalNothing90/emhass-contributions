@@ -102,6 +102,19 @@ class Power(BaseModel):
     at: str | None = None  # ISO 8601 with an offset; now when left out
 
 
+class Car(BaseModel):
+    """`energy_wh` from the socket, still missing in the car. Times as in Announce."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    energy_wh: float
+    max_w: float
+    min_w: float = 0
+    ready_by: str
+    not_before: str | None = None
+    name: str | None = None
+
+
 class LearnedName(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -279,6 +292,20 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     def plan():
         return actions.plan()
 
+    @app.put("/api/v1/cars/{car}")
+    def plan_car(
+        car: str,
+        body: Car,
+        if_none_match: Literal["*"] | None = Header(default=None),
+        if_match: Literal["*"] | None = Header(default=None),
+    ):
+        """A car that evcc does not manage: a demand of source `household`, withdrawn with
+        `DELETE /api/v1/demands/{car}?source=household`. All cars are in `status`. 409
+        with `If-None-Match: *` for one that is there already, and with `If-Match: *` for
+        one that is not there any more."""
+        known = True if if_match else False if if_none_match else None
+        return actions.plan_car(car, known=known, **body.model_dump())
+
     @app.get("/api/v1/plan/demands/{demand_id}")
     def plan_demand(demand_id: str):
         """`pending`: registered and not solved for yet. `valid_until`: the value holds
@@ -298,13 +325,16 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     @app.get("/api/v1/status")
     async def status():
         """Is flexd working: EMHASS, the last cycle, the plan's age, and what to do when
-        something is wrong. `problem` is null when nothing is."""
+        something is wrong. `problem` is null when nothing is. `house` is the plan for this
+        moment (W; `battery_w` and `grid_w` are positive when they give), `cars` has every
+        car with its goal, charge and plan."""
         return await actions.overview()
 
     @app.get("/api/v1/timeline")
     def timeline():
-        """The next 24 hours: when each machine, demand and fixed load runs, and the
-        price."""
+        """The next 24 hours as planned: when each machine, demand and fixed load runs,
+        `flows` of sun, house, battery and grid in W (battery and grid are positive when
+        they give), the battery's charge, and the price."""
         return actions.timeline()
 
     @app.post("/api/v1/check-token", status_code=204)

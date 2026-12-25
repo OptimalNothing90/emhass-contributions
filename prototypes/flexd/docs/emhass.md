@@ -13,6 +13,7 @@ ignores its own.
 
 ```yaml
 fixed_loads: 1                 # number_of_deferrable_loads in your EMHASS configuration
+fixed_load_names: [Heat pump]  # how the page and agents call them, in the same order
 solve_without_demands: true    # keep planning them when nobody needs anything from flexd
 extra_runtime_params:          # EMHASS's own names, one entry per fixed load
   nominal_power_of_deferrable_loads: [3000]

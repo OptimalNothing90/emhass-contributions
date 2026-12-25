@@ -89,6 +89,7 @@ class Demand(BaseModel):
     id: str = Field(pattern=ID_PATTERN)
     source: str = Field(pattern=ID_PATTERN)
     type: Literal["ev", "thermal", "generic"] = "generic"  # a label, plans nothing
+    name: str | None = Field(default=None, max_length=60)  # for people
     # no counterpart in EMHASS: only the default is accepted (see _finalize)
     flexibility: Literal["shiftable", "committed", "hybrid"] = "shiftable"
     energy_target_wh: float = Field(gt=0, le=MAX_ENERGY_WH, allow_inf_nan=False)
@@ -186,13 +187,26 @@ class Demand(BaseModel):
     @property
     def unused(self) -> set[str]:
         """Fields a file need not name, so that a version before them can still read it."""
-        return {k for k in ("course_w", "quiet", "steady") if not getattr(self, k)}
+        kept = ("course_w", "quiet", "steady", "name")
+        return {k for k in kept if not getattr(self, k)}
 
     @property
     def power(self) -> tuple:
         """What the device can draw; a plan made for another answer is no plan for it."""
         limits = self.nominal_power_w, self.p_min_w, self.modulating
         return *limits, self.interruptible, self.course_w
+
+    @property
+    def goal(self) -> dict:
+        """What has to be done when, as JSON: a plan made for another goal says nothing
+        about this one."""
+        opens = self.window_start
+        return {
+            "energy_wh": self.energy_target_wh,
+            "deadline": self.deadline.isoformat(),
+            "window_start": opens and opens.isoformat(),
+            "quiet": [[a.isoformat(), b.isoformat()] for a, b in self.quiet],
+        }
 
     @property
     def lowest_w(self) -> float:
@@ -220,5 +234,5 @@ class Demand(BaseModel):
     @property
     def wanted(self) -> dict:
         """What a plan depends on."""
-        kept = {"created_at", "updated_at", "expires_at", "ttl_s", "revision", "type"}
-        return self.model_dump(exclude=kept)
+        other = {"created_at", "updated_at", "expires_at", "ttl_s", "revision"}
+        return self.model_dump(exclude=other | {"type", "name"})

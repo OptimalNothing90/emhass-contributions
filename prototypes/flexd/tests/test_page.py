@@ -12,7 +12,18 @@ from fastapi.testclient import TestClient
 
 from flexd.overview import PROBLEMS
 from flexd.transports.page import FILES
-from tests.house import ECO, TZ, House, device, served
+from tests.house import (
+    ECO,
+    SEVEN,
+    TZ,
+    House,
+    charge_point,
+    device,
+    evcc_house,
+    evcc_says,
+    fixed_load,
+    served,
+)
 
 TOKEN = "a-token-for-the-tests"
 MARKUP = "<img src=x onerror=alert(1)> & <b>co</b>"
@@ -618,3 +629,159 @@ def test_contrast(browser, tmp_path):
             assert contrast(c["on-button"], c["button"]) >= 4.5, scheme
             for mark in ("button", "planned", "fixed"):
                 assert contrast(c[mark], c["surface"]) >= 3, (scheme, mark)
+
+
+# -- the whole house -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def whole(tmp_path, monkeypatch):
+    """(house, evcc's request): two cars of evcc, one away, one entered by hand that
+    misses its goal, a machine, a heat pump, sun and a battery."""
+    evcc_says(
+        monkeypatch,
+        charge_point(charging=True, chargePower=11040),
+        charge_point(title="Carport", vehicleTitle="", connected=False),
+        network={"externalUrl": "https://evcc.example"},
+    )
+    house, request = evcc_house(
+        tmp_path,
+        [device("washer", ECO)],
+        now=SEVEN + timedelta(minutes=2),
+        fixed_load_names=["Heat pump"],
+        **fixed_load(first=28),
+    )
+    house.solver.battery, house.solver.limit = True, 25000  # all of it at once
+    house.actions.plan_car(
+        "red-car", name="Red car", energy_wh=18000, max_w=4000, ready_by="11:00"
+    )
+    house.report("running", "washer", source="home")
+    return house, request
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+@pytest.mark.parametrize("width", [320, 1200])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_a_house_with_everything(browser, whole, language, width, scheme):
+    house, request = whole
+    german = language == "de"
+    with visit(browser, house, width=width, language=language) as page:
+        page.emulate_media(color_scheme=scheme)
+        root = page.url.split("#")[0]
+        assert httpx.post(f"{root}optimize/charge-schedule", json=request).is_success
+        page.reload()
+        blue = card(page, "Blue car")
+        blue.get_by_text("40 %").wait_for()
+        blue.get_by_text("Ziel: 80 % bis" if german else "Goal: 80 % by").wait_for()
+        blue.get_by_text("gemessen 07:02" if german else "measured 07:02").wait_for()
+        blue.get_by_text("Ziel erreicht" if german else "Goal reached").wait_for()
+        link = blue.get_by_role("link")
+        assert link.get_attribute("href") == "https://evcc.example"
+        assert blue.get_by_role("button").count() == 0
+        # the numbers are those of the plan
+        (planned,) = [c for c in house.actions.list_cars() if c["id"] == "evcc-0"]
+        cost = f"{planned['plan']['costs']['planned']['cost']:.2f}"
+        blue.get_by_text(cost.replace(".", ",") if german else cost).first.wait_for()
+        away = "nicht angesteckt" if german else "not plugged in"
+        card(page, "Carport").get_by_text(away).wait_for()
+        red = card(page, "Red car")
+        # two minutes of the first step were over when it was planned
+        missing = "2,13 kWh fehlen" if german else r"2\.13 kWh will be missing by 11:00"
+        red.get_by_text(re.compile(missing)).wait_for()
+        now = card(page, "Jetzt, laut Plan" if german else "Now, as planned")
+        now.get_by_text("lädt mit 2 kW" if german else "charges with 2 kW").wait_for()
+        now.get_by_text("55 %").wait_for()
+        runs = "washer läuft seit 07:02" if german else "washer runs since 07:02"
+        now.get_by_text(runs).wait_for()
+        page.get_by_role("heading", name="Heat pump").wait_for()
+        page.get_by_text("Als Tabelle" if german else "As a table").click()
+        table = page.locator(".hourly table")
+        table.get_by_role("row", name="13:00 - 14:00").wait_for()
+        last = house.view.raw_plan["plan"][-1]["SOC_opt"]
+        rows = table.get_by_role("row")
+        assert f"{100 * last:.0f} %" in rows.last.inner_text()
+        wide = page.evaluate("document.documentElement.scrollWidth")
+        assert wide <= width
+
+
+@pytest.mark.parametrize("language, width", [("en", 1200), ("de", 320)])
+def test_a_house_with_machines_only_has_none_of_it(browser, tmp_path, language, width):
+    house = House(tmp_path, [device("washer", ECO)])
+    house.extra = {"pv_power_forecast": [0] * 96}
+    german = language == "de"
+    with visit(browser, house, language=language, width=width) as page:
+        loaded = "Ist beladen" if german else "It is loaded"
+        page.get_by_role("button", name=loaded).click()
+        page.get_by_text("Bester Start" if german else "Best start").wait_for()
+        heads = page.get_by_role("heading").all_inner_texts()
+        day = "Die nächsten 24 Stunden" if german else "The next 24 hours"
+        assert heads == ["washer", day]
+        assert page.locator(".flow").count() == 0
+
+
+def test_a_car_by_hand(browser, tmp_path):
+    house = House(tmp_path, [])
+    with visit(browser, house, at="#machines") as page:
+        page.get_by_role("button", name="Add a car").click()
+        page.get_by_label("Name").fill("Blue <b>car</b>")
+        page.get_by_label("How much, in").select_option("percent")
+        page.get_by_label("Battery (kWh)").fill("60")
+        page.get_by_label("Charge now (%)").fill("50")
+        page.get_by_text("That is 20 kWh from the socket").wait_for()
+        page.get_by_label("Ready by").fill("16:00")
+        page.get_by_role("button", name="Save").click()
+        blue = card(page, "Blue <b>car</b>")
+        blue.get_by_text("20 kWh still needed by 16:00").wait_for()
+        blue.get_by_text("Goal reached").wait_for(timeout=20000)
+        (demand,) = house.actions.list_demands()
+        assert (demand.type, demand.source) == ("ev", "household")
+        assert demand.energy_target_wh == pytest.approx(20000)
+        blue.get_by_role("button", name="Change").click()
+        assert page.get_by_label("Ready by").input_value() == "16:00"
+        page.get_by_label("Still needs (kWh)").fill("5")
+        page.get_by_role("button", name="Save").click()
+        blue.get_by_text("5 kWh still needed").wait_for()
+        assert house.actions.list_demands()[0].deadline == demand.deadline
+        blue.get_by_role("button", name="Not needed any more").click()
+        blue.wait_for(state="detached")
+        assert house.actions.list_demands() == []
+
+
+def test_a_car_somebody_else_has_withdrawn_does_not_come_back(browser, tmp_path):
+    house = House(tmp_path, [])
+    house.actions.plan_car(
+        "blue", name="Blue", energy_wh=9000, max_w=4000, ready_by="16:00"
+    )
+    with visit(browser, house) as page:
+        card(page, "Blue").get_by_role("button", name="Change").click()
+        house.actions.withdraw("blue", "household")
+        page.evaluate("import('./page/page.js').then((m) => m.load())")
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("Somebody else has changed this car").wait_for()
+        assert house.actions.list_demands() == []
+
+
+@pytest.mark.parametrize("language, width", [("en", 1200), ("de", 320)])
+def test_cars_with_emhass_down(browser, whole, language, width):
+    house, request = whole
+    house.driver.answers = "down"
+    house.solver.errors = [httpx.ConnectError("no route")] * 99
+    german = language == "de"
+
+    def said(english, translated):
+        return translated if german else english
+
+    with visit(browser, house, language=language, width=width) as page:
+        root = page.url.split("#")[0]
+        answer = httpx.post(f"{root}optimize/charge-schedule", json=request)
+        assert answer.status_code == 500
+        page.reload()
+        page.get_by_text(said("evcc gets no answer", "evcc bekommt")).wait_for()
+        card(page, "Blue car").get_by_text("40 %").wait_for()
+        red = card(page, "Red car")
+        needs = said("18 kWh still needed by 11:00", "noch 18 kWh bis 11:00 Uhr")
+        red.get_by_text(needs).wait_for()
+        withdraw = said("Not needed any more", "Nicht mehr nötig")
+        red.get_by_role("button", name=withdraw).wait_for()
+        alarm = said("EMHASS cannot be reached", "EMHASS ist nicht erreichbar")
+        page.get_by_role("alert").get_by_text(alarm).wait_for()

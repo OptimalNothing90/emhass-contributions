@@ -13,6 +13,15 @@ services:
       FLEXD_EMHASS_URL: http://emhass:5000
       FLEXD_EMHASS_TOKEN: only-for-the-demo-on-this-machine
       FLEXD_TIMEZONE: Europe/Berlin
+  forecast:
+    build: .
+    command: ["python", "/demo/forecast.py"]
+    volumes:
+      - ./demo_forecast.py:/demo/forecast.py:ro
+    environment:
+      FLEXD_TIMEZONE: Europe/Berlin
+    healthcheck:
+      disable: true
   emhass:
     image: ghcr.io/davidusb-geek/emhass:v0.21.0  # as in docker-compose.yml
     ports: ["127.0.0.1:${FLEXD_EMHASS_HOST_PORT:-5000}:5000"]

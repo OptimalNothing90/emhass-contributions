@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from itertools import accumulate, groupby, zip_longest
 
@@ -33,16 +34,17 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from flexd.actions import FAILED, Actions
+from flexd.cars import EVCC as SOURCE
+from flexd.cars import FORCED
 from flexd.config import without_secrets
 from flexd.errors import Refused, Unknown
-from flexd.models import Demand
+from flexd.models import Demand, is_number
 from flexd.plan_check import OFF_BELOW_W
 from flexd.plan_view import overlap_wh
 from flexd.scheduler import Outdated
 
 log = logging.getLogger(__name__)
 
-SOURCE = "evcc"
 EVCC_SLOT_S = 900
 EVCC_SLOT = timedelta(seconds=EVCC_SLOT_S)
 # evcc calls every 5 minutes, every 15 while it only watches (automatic control off), and
@@ -147,15 +149,22 @@ def forced_task(car: Battery, edges: list[datetime]) -> dict | None:
     }
 
 
+def next_goal(car: Battery, eta_c: float) -> tuple[int, float, float] | None:
+    """(slots until then, Wh from the socket, Wh of them that are charged anyway) of the
+    next open goal only; EMHASS gets the later ones once this one is reached."""
+    for i, wh in enumerate(car.s_goal or []):
+        if wh > car.s_initial:
+            forced = sum((car.p_demand or [])[: i + 1])
+            return i + 1, (wh - car.s_initial) / eta_c, forced
+    return None
+
+
 def goal_task(car: Battery, edges: list[datetime], eta_c: float) -> dict | None:
     """The Demand fields of a goal that needs more than what is forced."""
-    goals = [i for i, wh in enumerate(car.s_goal or []) if wh > car.s_initial]
-    if not goals:
+    if (goal := next_goal(car, eta_c)) is None:
         return None
-    # the next open goal only; EMHASS gets the later ones once this one is reached
-    end = goals[0] + 1
-    energy = (car.s_goal[end - 1] - car.s_initial) / eta_c
-    energy -= sum((car.p_demand or [])[:end])
+    end, energy, forced_wh = goal
+    energy -= forced_wh
     forced = forced_watts(car, edges)[:end]
     hours = [(b - a) / timedelta(hours=1) for a, b in zip(edges, edges[1 : end + 1])]
     left = [max(0.0, car.c_max - w) for w in forced]
@@ -235,11 +244,24 @@ class PlanSeries:
 
 
 class EvccState:
-    """Can evcc command a house battery? Its request does not say; its state does. It is
-    read for every request, because evcc can be set up anew at any time."""
+    """What evcc's request does not say and its state does: can it command a house battery,
+    and which car is which. It is read for every request, because evcc can be set up anew
+    at any time."""
 
     def __init__(self, url: str | None):
         self._url = url
+        self.last: dict = {}  # as read for the last request, empty when that failed
+        self._read_at: str | None = None
+
+    @property
+    def page(self) -> str | None:
+        """Where a person finds evcc."""
+        network = self.last.get("network") if isinstance(self.last, dict) else None
+        named = network.get("externalUrl") if isinstance(network, dict) else None
+        for url in (named, self._read_at):
+            if isinstance(url, str) and re.match(r"https?://[^@?\s]+$", url):
+                return url
+        return None
 
     async def _read(self, url: str) -> dict:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -252,8 +274,10 @@ class EvccState:
         """Why evcc gets no answer, None when all is well."""
         host = f"[{caller}]" if ":" in caller else caller
         url = (self._url or f"http://{host}:7070").rstrip("/")
+        self.last, self._read_at = {}, url
         try:
-            battery = (await self._read(url)).get("battery") or {}
+            self.last = await self._read(url)
+            battery = self.last.get("battery") or {}
             devices = battery.get("devices") or []
             controlled = [str(d.get("name")) for d in devices if d.get("controllable")]
             why = None if devices else "it names none"
@@ -267,6 +291,57 @@ class EvccState:
                 f"controls the house battery ({why}); set evcc_optimizer.evcc_url"
             )
         return None
+
+
+def charge_points(state: dict) -> list[dict]:
+    """Where evcc charges cars, without heaters. `wh`: what the car holds, `modelled`:
+    evcc puts it into its request when it is plugged in (evcc's vehicleModelled)."""
+
+    def above_zero(value) -> float | None:
+        return value if is_number(value) and value > 0 else None
+
+    found = []
+    vehicles = state.get("vehicles") or {}
+    for number, point in enumerate(state.get("loadpoints") or [], start=1):
+        if point.get("chargerFeatureHeating"):
+            continue
+        car = vehicles.get(point.get("vehicleName")) or {}
+        kwh, pct = map(above_zero, (car.get("capacity"), point.get("vehicleSoc")))
+        limit, plan = map(
+            above_zero, (point.get("limitEnergy"), point.get("planEnergy"))
+        )
+        name = point.get("vehicleTitle") or point.get("title") or f"evcc {number}"
+        found.append(
+            {
+                "id": f"{SOURCE}-loadpoint-{number}",
+                "name": str(name),
+                "connected": point.get("connected") is True,
+                "charging": point.get("charging") is True,
+                "power_w": round(above_zero(point.get("chargePower")) or 0),
+                "charge_pct": pct and round(pct),
+                "goal_pct": above_zero(point.get("effectivePlanSoc")),
+                "wh": kwh and pct and kwh * 10 * pct,
+                "modelled": bool(kwh or limit or plan),
+            }
+        )
+    return found
+
+
+def whose(points: list[dict], cars: list[Battery]) -> list[dict | None]:
+    """The charge point behind each car of the request. evcc sends them in its own order
+    and without a name; where number or charge do not agree, or several cannot be told
+    apart by their charge, nobody is named."""
+    sent = [p for p in points if p["connected"] and p["modelled"]]
+    slack = 1500  # evcc rounds to a percent
+    if (
+        len(sent) != len(cars)
+        or any(
+            p["wh"] and abs(p["wh"] - c.s_initial) > slack for p, c in zip(sent, cars)
+        )
+        or (len(sent) > 1 and not all(p["wh"] for p in sent))
+    ):
+        return [None] * len(cars)
+    return sent
 
 
 def compare_tariffs(ts: TimeSeries, edges: list[datetime], prices) -> str:
@@ -363,6 +438,7 @@ class EvccOptimizer:
         # change the demand the first one waits for
         self._lock = asyncio.Lock()
         self.status: dict = {"last_request": None}
+        self._cars: list[dict] = []
 
     async def answer(self, req: OptimizationInput, caller: str) -> dict:
         async with self._lock:
@@ -377,15 +453,9 @@ class EvccOptimizer:
 
     async def _answer(self, req: OptimizationInput, caller: str, now: datetime) -> dict:
         houses = [b for b in req.batteries if b.is_house]
+        refusal = await self._evcc.refusal(caller, bool(houses))
         if any(b.charge_from_grid or b.discharge_to_grid for b in houses):
-            raise NoAnswer(COMMANDED.format("in this request"))
-        if refusal := await self._evcc.refusal(caller, bool(houses)):
-            raise NoAnswer(refusal)
-        if self._view.timestep > EVCC_SLOT:
-            raise NoAnswer(
-                "evcc decides every 15 minutes; EMHASS's optimization_time_step must not "
-                "be longer"
-            )
+            refusal = COMMANDED.format("in this request")
         edges = slot_edges(req.time_series.dt, now)
         cars = {
             f"{SOURCE}-{i}": b for i, b in enumerate(req.batteries) if not b.is_house
@@ -395,10 +465,22 @@ class EvccOptimizer:
             if task := goal_task(b, edges, b.eta_c or req.eta_c):
                 goals[car] = task
             if task := forced_task(b, edges):
-                forced[f"{car}-forced"] = task
+                forced[f"{car}{FORCED}"] = task
         self.status["cars"] = [self._car_status(car, goals, forced) for car in cars]
         missing = {k: t["energy_target_wh"] for k, t in goals.items()}
         self._leave_for_later(goals, now)
+        try:
+            self._cars = self._noted(cars, goals, missing, edges, req.eta_c, now)
+        except Exception:  # a picture must not cost a car its plan
+            log.exception("evcc optimizer: the cars cannot be shown")
+            self._cars = []
+        if refusal:
+            raise NoAnswer(refusal)
+        if self._view.timestep > EVCC_SLOT:
+            raise NoAnswer(
+                "evcc decides every 15 minutes; EMHASS's optimization_time_step must not "
+                "be longer"
+            )
         tasks = goals | forced
         self._withdraw_except(set(tasks))
         await self._plan(tasks, missing, now)
@@ -450,7 +532,7 @@ class EvccOptimizer:
 
     @staticmethod
     def _car_status(car: str, goals: dict, forced: dict) -> dict:
-        goal, runs = goals.get(car), forced.get(f"{car}-forced")
+        goal, runs = goals.get(car), forced.get(f"{car}{FORCED}")
         return {
             "id": car,
             "goal": goal
@@ -459,6 +541,84 @@ class EvccOptimizer:
                 "ready_by": goal["deadline"],
             },
             "forced_until": runs and runs["deadline"],
+        }
+
+    def _noted(self, cars: dict, goals, missing, edges, eta_c, now) -> list[dict]:
+        """For people: every car evcc knows, with what it measured. `goals`: what EMHASS is
+        asked for, `missing`: the same before a part was left for later."""
+        try:
+            points = charge_points(self._evcc.last)
+            mine = whose(points, list(cars.values()))
+        except (AttributeError, TypeError, ValueError):  # its shape may change
+            log.warning("evcc optimizer: cannot read the cars in evcc's state")
+            points, mine = [], [None] * len(cars)
+        noted = []
+        for (car, b), point in zip(cars.items(), mine):
+            goal = None
+            if wanted := next_goal(b, b.eta_c or eta_c):
+                slots, energy, forced = wanted
+                asked = goals[car]["energy_target_wh"] if car in goals else 0
+                later = missing.get(car, asked) - asked
+                goal = {
+                    "energy_wh": round(energy),
+                    "ready_by": edges[slots],
+                    "charge_pct": point and point["goal_pct"],
+                    "min_w": b.c_min,
+                    "max_w": b.c_max,
+                    **({"later_wh": round(later)} if later >= 1 else {}),
+                    # charged anyway or not to be had: EMHASS is not asked
+                    **(
+                        {}
+                        if car in missing
+                        else {"short_wh": round(max(0.0, energy - forced))}
+                    ),
+                }
+            nameless = {"name": f"evcc {len(noted) + 1}", "connected": True}
+            noted.append((point or nameless) | {"id": car, "goal": goal})
+        # the others are away, or evcc knows too little about them to ask
+        known = any(mine) or not cars
+        others = [p for p in points if not any(p is m for m in mine)]
+        noted += [p for p in others if known or not p["connected"]]
+        # what the plan has for this place may be for another car, until it is asked
+        return [c | {"at": now, "is_planned": False} for c in noted]
+
+    def cars(self, now: datetime) -> list[dict]:
+        """evcc's cars as flexd.cars shows them. Without a car and a battery evcc asks
+        nothing any more, so what it said last grows old."""
+        iso = self._actions.devices.iso
+        out = []
+        for car in self._cars:
+            old = now - car["at"] > DEMAND_TTL
+            seen = {} if old or not car["connected"] else car
+            reading = {
+                "at": iso(car["at"]),
+                "old": old,
+                "charge_pct": seen.get("charge_pct"),
+                "charging": seen.get("charging", False),
+                "power_w": seen.get("power_w"),
+            }
+            goal = seen.get("goal")
+            if goal:
+                goal = goal | {"ready_by": iso(goal["ready_by"])}
+            out.append(
+                {
+                    "id": car["id"],
+                    "name": car["name"],
+                    "connected": None if old else car["connected"],
+                    "reading": reading,
+                    "goal": goal,
+                    "is_planned": car["is_planned"],
+                }
+            )
+        return out
+
+    def said(self, now: datetime) -> dict:
+        """Where evcc is, when it asked last, and why it got no answer."""
+        at = self.status["last_request"]
+        return {
+            "last_request": at and self._actions.devices.iso(at),
+            "problem": self.status.get("problem"),
+            "page": self._evcc.page,
         }
 
     def _compare_tariffs(self, ts: TimeSeries, edges: list[datetime]) -> None:
@@ -542,13 +702,14 @@ class EvccOptimizer:
 
     async def _plan(self, tasks: dict[str, dict], missing: dict, now: datetime) -> None:
         """Register the tasks; return only when the adopted plan answers all of them."""
-        if not tasks:
-            return
         try:
             self._register(tasks, missing, now)
         except Refused as exc:
             self._withdraw_except(set())  # half a request is none
             raise NoAnswer(str(exc)) from exc
+        self._cars = [c | {"is_planned": True} for c in self._cars]
+        if not tasks:
+            return
         before = self._answered(tasks, now)
         if before and self._scheduler.last_result == "ok":
             return
@@ -579,7 +740,7 @@ def create_evcc_router(
     actions: Actions, *, horizon: timedelta, evcc: EvccState
 ) -> APIRouter:
     router = APIRouter()
-    optimizer = EvccOptimizer(actions, horizon=horizon, evcc=evcc)
+    optimizer = actions.evcc = EvccOptimizer(actions, horizon=horizon, evcc=evcc)
 
     @router.get("/api/v1/evcc")
     def status():

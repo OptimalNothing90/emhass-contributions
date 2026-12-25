@@ -2,10 +2,12 @@
 
 import asyncio
 import contextlib
+import json
 import math
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import uvicorn
@@ -23,6 +25,7 @@ ECO = [2100, 600, 100, 100, 100, 100, 2100, 50]
 PRICE = [22, 21, 20, 19, 20, 24, 31, 36, 34, 29, 25, 22]
 PRICE += [20, 19, 21, 25, 31, 38, 41, 39, 34, 30, 27, 24]
 SELL = 0.08
+EVCC = Path(__file__).parent / "fixtures" / "evcc"  # what evcc has sent
 
 
 def device(name, watts, step_min=15, **kw):
@@ -77,6 +80,7 @@ class Solver:
         self.meanwhile = None  # called while a solve is under way
         self.anchor = None
         self.spoil = lambda records: records
+        self.battery = False  # 10 kWh, half full: charges for an hour, gives for two
 
     async def dry_run(self, payload, *, timeout_s):
         self.payloads.append(payload)
@@ -112,7 +116,8 @@ class Solver:
             first = p["start_timesteps_of_each_deferrable_load"][i]
             end = p["end_timesteps_of_each_deferrable_load"][i]
             if not isinstance(watts, list):  # a demand: the first steps of its window
-                on = round(p["operating_hours_of_each_deferrable_load"][i] * 4)
+                hours = p["operating_hours_of_each_deferrable_load"][i]
+                on = math.ceil(hours * 4 - 1e-9)
                 options.append([(first, [watts] * on)])
                 continue
             mask = masks[i] or [1] * n
@@ -186,6 +191,13 @@ class Solver:
                 "unit_prod_price": SELL,
             }
             grid = base[t]
+            row["P_PV"] = p["pv_power_forecast"][t]
+            row["P_Load"] = p["load_power_forecast"][t]
+            if self.battery:
+                row["P_batt"] = -2000.0 if t < 4 else 1000.0 if t < 12 else 0.0
+                charged = 500 * min(t + 1, 4) - 250 * min(max(t - 3, 0), 8)
+                row["SOC_opt"] = 0.5 + charged / 10000
+                grid -= row["P_batt"]
             for i, place in best[1].items():
                 inside = place and 0 <= t - place[0] < len(place[1])
                 row[f"P_deferrable{i}"] = (
@@ -306,6 +318,48 @@ class House:
             strict=True,
         )
         return [row for row in rows if isinstance(row[2], list)]
+
+
+def charge_point(**more):
+    """One of evcc's `loadpoints` as in its /api/state, a car at 40 % that shall have 80 %."""
+    return {
+        "title": "Garage",
+        "connected": True,
+        "charging": False,
+        "chargePower": 0,
+        "vehicleName": "db:1",
+        "vehicleTitle": "Blue car",
+        "vehicleSoc": 40,
+        "effectivePlanSoc": 80,
+        **more,
+    }
+
+
+def evcc_says(monkeypatch, *points, **more):
+    """What evcc's /api/state answers from now on."""
+    battery = {"devices": [{"name": "battery", "controllable": False}]}
+    vehicles = {"db:1": {"title": "Blue car", "capacity": 60}}
+    state = {"battery": battery, "vehicles": vehicles, "loadpoints": [*points]} | more
+
+    async def read(self, url):
+        return state
+
+    monkeypatch.setattr("flexd.transports.evcc_optimizer.EvccState._read", read)
+
+
+def recorded(name: str) -> tuple[dict, datetime]:
+    """(a request evcc has sent, when)."""
+    doc = json.loads((EVCC / f"{name}.json").read_text("utf-8"))
+    return doc["request"], datetime.fromisoformat(doc["received_at"])
+
+
+def evcc_house(path, devices=(), now=None, **config):
+    """(house, evcc's request for 80 % by 07:00, as recorded). The request has no date:
+    at another `now` the goal lies eight and a quarter hours after it."""
+    request, received_at = recorded("plan-0700")
+    enabled = {"evcc_optimizer": {"enabled": True}}
+    house = House(path, [*devices], now=now or received_at, **enabled, **config)
+    return house, request
 
 
 @contextlib.contextmanager

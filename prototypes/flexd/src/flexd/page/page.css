@@ -39,7 +39,7 @@ h1 { font-size: 1.3rem; margin: 1.2rem 0 .6rem; }
 h2 { font-size: 1.1rem; margin: 0; }
 h3 { font-size: 1rem; margin: .8rem 0 0; }
 p { margin: .3rem 0; }
-.row + .cards { margin-top: 1rem; }
+.row + .cards, form + .cards { margin-top: 1rem; }
 .cards { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr)); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; }
 .head { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
@@ -74,3 +74,19 @@ th, td { text-align: left; vertical-align: top; padding: .4rem .8rem .4rem 0; bo
 .track.hours span { position: absolute; border-left: 1px solid var(--line); padding-left: .2rem; font-size: .8rem; }
 .block { position: absolute; top: .4rem; height: 1.2rem; min-width: 3px; border-radius: 3px; background: var(--planned); }
 .block.fixed { background: var(--fixed); }
+.times { margin: .3rem 0; padding-left: 1.4rem; }
+.track.flow { height: 3rem; }
+.track.flow svg path { fill: var(--fixed); stroke: none; }
+.track .hour { position: absolute; top: 0; bottom: 0; }
+.hourly { margin-top: 1rem; }
+.hourly td { white-space: nowrap; }
+@media (max-width: 40rem) {
+  .timeline.more { grid-template-columns: 1fr; }
+  .timeline.more .name { padding-bottom: 0; }
+  .timeline.more .name .quiet, .timeline.more .name .quiet br { display: inline; }
+  .timeline.more .name .quiet { margin-left: .5rem; }
+}
+.now { display: flex; flex-wrap: wrap; gap: .3rem 2rem; margin: .5rem 0; }
+.now dt { color: var(--quiet-ink); font-size: .9rem; }
+.now dd { margin: 0; font-weight: 600; }
+.now dd .quiet { font-weight: 400; }

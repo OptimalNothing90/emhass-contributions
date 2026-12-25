@@ -12,6 +12,34 @@ from flexd.needs import ProgramNeed
 SAME = 0.005  # in the currency of the prices
 
 
+def priced(records: list[dict]) -> bool:
+    """Does the plan say what a run would cost?"""
+    return bool(records) and all(
+        is_number(r.get(c)) for r in records for c in COST_COLUMNS
+    )
+
+
+def mean_price(records: list[dict]) -> float:
+    return round(sum(r["unit_load_cost"] for r in records) / len(records), 3)
+
+
+def run_cost(draws, records: list[dict], grid: list[float]) -> dict:
+    """What it costs to draw this: (record, watts, hours) each, in a house that takes
+    `grid` from the net without it. `sun_share`: the part that would otherwise go to the
+    grid; it costs what the grid would have paid."""
+    cost = buying = surplus = energy = 0.0
+    for k, watts, hours in draws:
+        buy, sell = records[k]["unit_load_cost"], records[k]["unit_prod_price"]
+        from_sun = min(watts, max(0.0, -grid[k]))
+        cost += (from_sun * sell + (watts - from_sun) * buy) * hours
+        buying += watts * buy * hours
+        surplus += from_sun * hours
+        energy += watts * hours
+    run = {"cost": round(cost / 1000, 3), "price": round(buying / energy, 3)}
+    share = round(surplus / energy, 2)
+    return run | ({"sun_share": share} if share else {})
+
+
 def run_costs(
     need: ProgramNeed,
     *,
@@ -26,9 +54,7 @@ def run_costs(
     part of its energy that would otherwise go to the grid, `price` what a kWh costs
     then and `mean_price` what it costs over the whole plan. `same_cost`: from when until
     when a start costs as much as the planned one. What the plan does not cover is missing. `start` is where the plan in `records` has the run, if it has it."""
-    if not records or not all(
-        is_number(r.get(c)) for r in records for c in COST_COLUMNS
-    ):
+    if not priced(records):
         return {}
     begins = datetime.fromisoformat(records[0]["timestamp"])
     grid = [r["P_grid"] for r in records]
@@ -41,18 +67,8 @@ def run_costs(
         draws = need.program.draws(at, begins, step) if at else {}
         if not draws or min(draws) < 0 or max(draws) >= len(grid):
             return None
-        cost = surplus = 0.0
-        for k, watts in draws.items():
-            buy, sell = records[k]["unit_load_cost"], records[k]["unit_prod_price"]
-            from_sun = min(watts, max(0.0, -grid[k]))
-            cost += from_sun * sell + (watts - from_sun) * buy
-            surplus += from_sun
-        cost = round(cost * (step / timedelta(hours=1)) / 1000, 3)
-        energy = sum(draws.values())
-        buying = sum(w * records[k]["unit_load_cost"] for k, w in draws.items())
-        share = round(surplus / energy, 2)
-        run = {"cost": cost, "price": round(buying / energy, 3)}
-        return run | ({"sun_share": share} if share else {})
+        hours = step / timedelta(hours=1)
+        return run_cost([(k, w, hours) for k, w in draws.items()], records, grid)
 
     hour = now.replace(minute=0, second=0, microsecond=0)
     hours = [hour + timedelta(hours=n) for n in range(1, 25)]
@@ -83,8 +99,7 @@ def run_costs(
             edges[name] = at
         if edges["from"] < edges["until"]:
             found["same_cost"] = edges
-    mean = sum(r["unit_load_cost"] for r in records) / len(records)
-    found["mean_price"] = round(mean, 3)
+    found["mean_price"] = mean_price(records)
     return found | ({"by_start": by_start} if by_start else {})
 
 

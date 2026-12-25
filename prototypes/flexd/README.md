@@ -37,7 +37,7 @@ More about: [machines with a program](docs/devices.md), [forecasts from outside]
 
 ## State of things
 
-Version 0.2.0, tested against EMHASS `v0.21.0`. It runs in simulations and in a compose bundle against the real EMHASS;
+Version 0.3.0, tested against EMHASS `v0.21.0`. It runs in simulations and in a compose bundle against the real EMHASS;
 machines, chargers and batteries of a real house have not been tried by its author yet. If you run it, tell what
 happened: [issues](https://github.com/OptimalNothing90/emhass-contributions/issues).
 
