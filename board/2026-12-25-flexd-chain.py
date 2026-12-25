@@ -104,6 +104,11 @@ NOTES = {
         "of a whole house was played through against EMHASS v0.21.0, with a restart, an "
         "outage and the clock change. A test keeps the documents and the code together."
     ),
+    "A6": (
+        "flexd 0.3.0 suggests the program as well as the time. A machine announced with "
+        "`program: any` gets the cheaper of the programs its device allows, and when it "
+        "is too late for one, the answer names those that still fit."
+    ),
 }
 
 

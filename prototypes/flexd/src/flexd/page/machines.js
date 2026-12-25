@@ -29,6 +29,7 @@ function card(device) {
     h("div.head", {}, h("h2", { id: `${id}-title` }, device.name), d.type && h("span.tag", {}, t(d.type))),
     h("ul", {}, ...d.programs.map((p) =>
       h("li", {}, `${p.id}: ${size(minutes(p), energy(p))}`, p.origin !== "manual" && h("span.quiet", {}, ` (${t(p.origin)})`)))),
+    d.any_programs && h("p.quiet", {}, `${t("any_program")}: ${device.any_programs.join(", ")}`),
     h("p", {}, `${t("ready_by")}: `, d.deadline_rules ? d.deadline_rules.map(ruleText).join("; ") || "-" : t("house_rules")),
     d.quiet.length > 0 && h("p", {}, `${t("quiet_times")}: ${d.quiet.join(", ")}`),
     device.learned.length > 0 && h("h3", {}, t("seen_programs"),
@@ -73,6 +74,9 @@ const edit = (device) => change(async () => {
   };
   // the entry itself, as its name may change; undefined: the first one
   draft.usual = listed().find((p) => p.id === d.default_program);
+  // the same for those "any program" may use; a learned one is not in the form and stays
+  draft.any = d.any_programs ? listed().filter((p) => d.any_programs.includes(p.id)) : null;
+  draft.learned = (d.any_programs ?? []).filter((name) => !listed().some((p) => p.id === name));
 }).then(() => document.getElementById("name")?.focus());
 
 const listed = () => (draft.typical ? types[draft.type].programs : draft.programs);
@@ -82,6 +86,8 @@ const times = (d) => ({
     from: r.if_started_between[0], to: r.if_started_between[1], by: r.finish_by, opens: r.not_before ?? "" })),
   quiet: d.quiet.map((q) => ({ from: q.slice(0, 5), to: q.slice(6) })),
 });
+// all but the quick one (SMALL_LOADS in device_types.py), as long as nobody has said otherwise
+const forAny = (p) => (draft.any ? draft.any.includes(p) : p.id !== "quick");
 const row = (p) => ({ kept: p, id: p.id, min: minutes(p), kwh: energy(p) / 1000, peak: p.peak_w ?? "" });
 
 function form() {
@@ -108,6 +114,7 @@ function form() {
     if (draft.programs.every((p) => p.kept?.origin === "typical")) draft.programs = []; // of the kind before
     draft.typical = Boolean(draft.type) && !draft.programs.length;
     draft.usual = undefined;
+    draft.any = null;
     if (!draft.type && !draft.programs.length) draft.programs.push(empty());
     draw();
   } }, ...[...Object.keys(types), ""].map((k) => h("option", { value: k, selected: k === draft.type }, t(k || "other"))));
@@ -134,7 +141,11 @@ function form() {
         ? h("p.quiet", {}, programs.map((p) => `${p.id} (${size(minutes(p), energy(p))})`).join("; "))
         : [...draft.programs.map(ownProgram), h("div.row", {}, more("add_program", draft.programs, empty()))],
       programs.length > 1 && h("div.row", {}, field(t("usual"), h("select", { id: "usual", onchange: (e) => (draft.usual = programs[e.target.value]) },
-        ...programs.map((p, i) => h("option", { value: String(i), selected: p === draft.usual }, p.id || "…")))))),
+        ...programs.map((p, i) => h("option", { value: String(i), selected: p === draft.usual }, p.id || "…"))))),
+      programs.length > 1 && h("p.quiet", {}, t("any_why")),
+      programs.length > 1 && h("div.row", {}, ...programs.map((p, i) => h("label.check", {},
+        h("input", { id: `any${i}`, type: "checkbox", checked: forAny(p), onchange: ({ target }) =>
+          (draft.any = programs.filter((q) => (q === p ? target.checked : forAny(q)))) }), p.id || "…")))),
     h("fieldset", {}, h("legend", {}, t("ready_by")),
       check("own_rules", "ownRules"),
       draft.ownRules && [...draft.rules.map((r, i) => h("div.row", {},
@@ -163,6 +174,7 @@ function save(event) {
     name: draft.name,
     programs,
     default_program: draft.usual && listed().includes(draft.usual) ? slug(draft.usual.id) : undefined,
+    any_programs: draft.any ? [...draft.any.filter((p) => listed().includes(p)).map((p) => slug(p.id)), ...draft.learned] : undefined,
     deadline_rules: draft.ownRules
       ? draft.rules.map((r) => ({ if_started_between: `${r.from}-${r.to}`, finish_by: r.by, ...(r.opens ? { not_before: r.opens } : {}) }))
       : undefined,

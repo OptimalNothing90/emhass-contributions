@@ -46,6 +46,11 @@ MACHINES = [
     device("dryer-top", DRY),
     device("sauna", [6000, 6000, 3000]),
 ]
+# flexd may choose a shorter one that needs more
+MACHINES[4]["programs"] = [
+    MACHINES[4]["programs"][0] | {"id": "eco"},
+    {"id": "auto", "profile_w": [2200, 2200, 900, 1500], "step_min": 15},
+]
 GROUPS = [
     {"id": "cellar", "max_power_w": 3700, "members": ["washer", "dryer", "dishwasher"]},
     {"id": "tap", "one_at_a_time": True, "members": ["washer-top", "dishwasher-top"]},
@@ -58,7 +63,10 @@ ANNOUNCED = {  # at this step: (machine, wishes)
     ],
     56: [("washer-top", {"ready_by": "15:00"}), ("dishwasher", {"ready_by": "18:00"})],
     57: [("dryer-top", {"ready_by": "18:00", "after": "washer-top"})],
-    60: [("dishwasher-top", {"ready_by": "18:30"}), ("sauna", {"ready_by": "19:00"})],
+    60: [
+        ("dishwasher-top", {"ready_by": "18:30", "program": "any"}),
+        ("sauna", {"ready_by": "19:00"}),
+    ],
 }
 
 
@@ -211,7 +219,10 @@ def main(emhass: str, token: str) -> None:
     for need in day.runs:
         start, end = (t.astimezone(TZ) for t in (need.start, need.end))
         by = need.ready_by.astimezone(TZ)
-        print(f"  {need.device:15} {start:%a %H:%M%z} to {end:%H:%M}, due {by:%H:%M}")
+        print(
+            f"  {need.device:15} {start:%a %H:%M%z} to {end:%H:%M}, due {by:%H:%M}, "
+            f"{need.program.id}"
+        )
     print(
         f"cycles: {dict(day.results)}, {took / STEPS:.1f} s each; suggestions that moved: "
         f"{dict(day.moved)}\ncar {CAR_WH - day.car_wh:.0f} Wh, heat pump {day.heat_wh:.0f} "

@@ -124,10 +124,20 @@ def reasons(need: dict, costs: dict, limits: list[dict]) -> list[str]:
         said.append(
             f"Every start from {same['from']} to {same['until']} costs the same"
         )
-    if need["latest_start"]:
+    name = need["program"]
+    this = next((p for p in need["programs"] if p["program"] == name), need)
+    others = [p for p in need["programs"] if p["program"] != name]
+    if this["latest_start"]:
         said.append(
-            f"To be ready by {need['ready_by']} it has to start by {need['latest_start']}"
+            f"To be ready by {need['ready_by']} it has to start by {this['latest_start']}"
         )
+    for other in others if need["state"] == "open" else ():
+        said.append(f"{other['program']} has to start by {other['latest_start']}")
+        if other["extra_cost"] is not None:
+            said[-1] += (
+                f"; at {other['start_at']} the house would pay "
+                f"{other['extra_cost']:.2f} more"
+            )
     if need["waits_for"]:
         said.insert(
             0,

@@ -7,7 +7,7 @@ the machines. flexd and you switch nothing.** Never cut the power of a dishwashe
    (`dishwasher`, `washing-machine`, `dryer`) is enough.
 2. When somebody has loaded it, **announce** it, with the time it has to be ready by. Without a time the house's rules
    count. This makes a **need**.
-3. flexd plans all needs together and answers with a **start**. Tell the person this time. `latest start` is the last
+3. flexd plans all needs together and answers with a **start**. Tell the person the program and this time. `latest start` is the last
    moment that still works.
 4. When the person decides on a time, for example with the machine's own delay, **take** it. Other machines are then
    planned around it.
@@ -21,6 +21,9 @@ States of a need: `open` (waits for a decision), `set` (a time was taken), `runn
   done. Its start then holds only if the washing is done by then and somebody has moved it over.
 - Announcing a device twice changes nothing. To change its program or the time it has to be ready by, cancel and
   announce again. Ask for the program when the person did not name one and the device has several.
+- Does it not matter which program? Announce with the program `any`: flexd picks one for a full load, together with the
+  time, and says what the others would cost more. The person has to choose that program at the machine. When they take or
+  start another one, say which.
 - A start can lie in the night. If nobody is up, the person can use the machine's own delay timer, or a time that
   suits them: take that one, and flexd plans the others around it.
 - Times are `HH:MM` for the next occurrence, or ISO 8601 with an offset. Answers always have the date.

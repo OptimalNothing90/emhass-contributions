@@ -74,7 +74,7 @@ async def test_few_tools_and_each_says_whether_it_changes_something(tmp_path):
             t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tools
         ]
         # characters keep the test free of a tokenizer; 7,000 were 1,890 of o200k_base
-        assert len(json.dumps(listed)) < 8500
+        assert len(json.dumps(listed)) < 8900
         assert "switch nothing" in ask.client.instructions
 
 

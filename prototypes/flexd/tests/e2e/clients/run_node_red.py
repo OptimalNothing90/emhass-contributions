@@ -69,7 +69,14 @@ class NodeRed(Client):
             return nodes
 
         machine = "flexd-home-connect.json"
-        first = load(machine, MACHINE="dishwasher", HAID="DISHWASHER")
+        keys = json.dumps({"eco": "Dishcare.Dishwasher.Program.Eco50"})
+        first = load(
+            machine,
+            MACHINE="dishwasher",
+            HAID="DISHWASHER",
+            PROGRAM="any",
+            PROGRAM_KEYS=keys,
+        )
         second = load(machine, MACHINE="washer", HAID="WASHER")
         # Node-RED gives a second import its own ids
         second = json.loads(json.dumps(second).replace("flexd-hc", "flexd-hc2"))

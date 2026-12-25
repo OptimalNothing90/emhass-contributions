@@ -24,7 +24,7 @@ from flexd.actions import Actions
 from flexd.cars import BY_HAND
 from flexd.device_types import DEVICE_TYPES, DeviceType
 from flexd.devices import programs_in_short
-from flexd.errors import Refused
+from flexd.errors import Conflict, Refused
 
 GUIDE = files("flexd").joinpath("guide.md").read_text(encoding="utf-8")
 SOURCE = "agent"
@@ -48,15 +48,15 @@ NEXT = {  # by phase, see flexd.devices
     "planning": "flexd is planning; call overview again in a minute.",
     "no-time": "It has no time, see reason. Another program or ready_by may help (cancel, "
     "then announce).",
-    "suggested": "Tell the person the start time; if nobody is there then, the machine's "
+    "suggested": "Tell the person the program and the start time; if nobody is there then, the machine's "
     "own delay timer can start it. When they decide on a time, take_time.",
     "now": "Now is the time: somebody should start it. Then report running.",
     "set": "When somebody has started it, report running.",
     "unconfirmed": "Nobody has said whether it runs or ran. Ask, then report running or "
     "done.",
     "running": "Nothing. It ends by itself; report done if it is ready earlier.",
-    "missed": "Too late for ready_by. Announce again with a later ready_by, or start it "
-    "now and report running.",
+    "missed": "Too late for ready_by with this program. Announce again with one under "
+    "other_programs or a later ready_by, or start it now and report running.",
     "done": "Announce the next load when there is one.",
     "cancelled": "Announce it again when it is needed.",
 }
@@ -76,20 +76,33 @@ def in_words(at: str, now: datetime) -> str:
 def _need(need: dict, now: datetime) -> dict:
     """A need as an agent can use it; what does not apply is left out."""
     waits, first = need["state"] in ("open", "missed"), need["waits_for"]
+    # until when with this program; the others have their own
+    latest = {p["program"]: p["latest_start"] for p in need["programs"]}
+    latest = latest.get(need["program"], need["latest_start"])
     times = {
         "start": need["start_at"],
         "ready": need["ready_at"],
-        "latest_start": need["latest_start"] if waits else None,
+        "latest_start": latest if waits else None,
         "ready_by": need["ready_by"],
     }
     said = {name: in_words(at, now) for name, at in times.items() if at}
+    others = [
+        {
+            k: p[k]
+            for k in ("program", "start_at", "latest_start", "extra_cost")
+            if p[k] is not None
+        }
+        for p in need["programs"]
+        if p["program"] != need["program"]
+    ]
     return {
         "device": need["device"],
-        "program": need["requirement"]["program"],
+        "program": need["program"],
         "state": need["state"],
         **said,
         **({"reason": need["reason"]} if need["reason"] else {}),
         **({"estimate": True} if need["estimate"] else {}),
+        **({"other_programs": others} if others else {}),
         **({"only_after": f"{first} is done and it is loaded"} if first else {}),
         "next": NEXT[need["phase"]],
     }
@@ -230,6 +243,7 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
                 "name": d["name"],
                 "programs": d["programs"],
                 "default_program": d["default_program"],
+                "any_programs": d["any_programs"],
                 **({"read_only": "from flexd.yaml"} if d["origin"] == "file" else {}),
                 # runs a power meter has seen; ask the person which program they were
                 **(
@@ -305,12 +319,12 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
 
     @tool(READS)
     async def choices(device: Device) -> dict:
-        """A few other starts for a machine that waits, and now, with what the house pays more
-        than at the suggested one. Use it when that time does not suit; the costs in
-        explain are estimates for one run."""
+        """A few other starts for a machine that waits, now, and one with each other
+        program, with what the house pays more than at the suggested one. Use it when that
+        time does not suit; the costs in explain are estimates for one run."""
         at, found = actions.clock(), await actions.choices(device)
         for other in found["others"]:
-            other["start"] = in_words(other["start"], at)
+            other["start"] = other["start"] and in_words(other["start"], at)
         return found
 
     @tool(CHANGES)
@@ -318,7 +332,10 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         device: Device,
         ready_by: When = None,
         program: Annotated[
-            str | None, Field(description="default when left out")
+            str | None,
+            Field(
+                description="default when left out; any: flexd picks program and time"
+            ),
         ] = None,
         not_before: When = None,
         after: Annotated[
@@ -359,11 +376,16 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
     async def take_time(
         device: Device,
         start: Annotated[str, Field(description="HH:MM, ISO 8601, or now")],
+        program: Annotated[
+            str | None, Field(description="if another one than suggested")
+        ] = None,
     ) -> dict:
         """The person has decided on this start, suggested or not. Starts nothing. Waits
         until the other machines are planned around it, and tells their times."""
         before = waiting()
-        need = await asyncio.to_thread(actions.set_start, device, start)
+        need = await asyncio.to_thread(
+            actions.set_start, device, start, program=program
+        )
         others = before.keys() - {need["device"]}
         moved = before.get(need["device"]) != need["start_at"]
         answer = await settled(need["id"], fresh=moved and bool(others))
@@ -382,12 +404,20 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         started_at: Annotated[
             str | None, Field(description="ISO 8601 with offset; now when left out")
         ] = None,
+        program: Annotated[
+            str | None,
+            Field(description="when it runs, if another one than flexd knows"),
+        ] = None,
     ) -> dict:
         """The machine runs (also right without an announcement), or has finished."""
         if state == "done":
+            if program is not None:
+                raise Conflict("say the program with running, then done")
             run = actions.done(device)
         else:
-            run = actions.running(device, source=SOURCE, started_at=started_at)
+            run = actions.running(
+                device, source=SOURCE, started_at=started_at, program=program
+            )
         return _need(run, actions.clock())
 
     @tool(REMOVES)
@@ -422,6 +452,10 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             ),
         ] = None,
         default_program: str | None = None,
+        any_programs: Annotated[
+            list[str] | None,
+            Field(description="those `any` may use; all but quick when left out"),
+        ] = None,
         deadline_rules: Annotated[
             list[dict] | None,
             Field(
@@ -439,6 +473,7 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             "name": name,
             "programs": programs,
             "default_program": default_program,
+            "any_programs": any_programs,
             "deadline_rules": deadline_rules,
             "quiet": quiet,
         }

@@ -388,13 +388,19 @@ assert_not_logged "$API_TOKEN"
 FLEXD="http://$("${DEMO[@]}" port flexd 8321)"
 wait_for_flexd
 curl -fsS -X POST "$FLEXD"/api/v1/devices/dishwasher/announce -H "Content-Type: application/json" \
-  -d "{\"source\": \"e2e\", \"ready_by\": \"$(in_h 14)\"}" >/dev/null
+  -d "{\"source\": \"e2e\", \"program\": \"any\", \"ready_by\": \"$(in_h 14)\"}" >/dev/null
 for i in $(seq 1 45); do
   start="$(curl -fsS "$FLEXD"/simple/devices/dishwasher/start_at)"
   [ "$start" != "-" ] && break
   sleep 2
 done
-echo "demo: start the dishwasher at $start"
+program="$(curl -fsS "$FLEXD"/simple/devices/dishwasher/program)"
+echo "demo: start the dishwasher at $start with $program"
+curl -fsS "$FLEXD"/api/v1/devices/dishwasher/explain | python -c 'import json, sys
+need = json.load(sys.stdin)
+names = [p["program"] for p in need["programs"]]
+print("demo:", *(s for s in need["because"] if "has to start by" in s))
+assert sorted(names) == ["auto", "eco"] and names[0] == need["program"], names'
 [ "$start" != "-" ] || { curl -fsS "$FLEXD"/api/v1/status >&2; echo "FAIL: the demo gives no time" >&2; exit 1; }
 # sun, battery and grid in the columns EMHASS really sends
 flows="$(curl -fsS "$FLEXD"/api/v1/timeline | python -c 'import json, sys

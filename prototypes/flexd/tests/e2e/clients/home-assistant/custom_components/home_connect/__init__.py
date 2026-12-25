@@ -107,9 +107,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         "washer": Machine(hass, "washer", FINISH),
     }
 
-    async def start(call: ServiceCall) -> None:
+    def named(call: ServiceCall) -> str:
         device = dr.async_get(hass).async_get(call.data["device_id"])
         ((_, name),) = device.identifiers
+        return name
+
+    async def start(call: ServiceCall) -> None:
+        name = named(call)
+        if name == "dishwasher":
+            raise HomeAssistantError("flexd chooses its program")
         options = {k: v for k, v in call.data.items() if k != "device_id"}
         log.warning("%s: start_selected_program %s", name, options)
         hass.data[DOMAIN][name].start(options)
@@ -119,7 +125,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     schema = {vol.Required("device_id"): str, vol.Optional(START): seconds}
     schema[vol.Optional(FINISH)] = seconds
     hass.services.async_register(
-        DOMAIN, "start_selected_program", start, vol.Schema(schema)
+        DOMAIN, "start_selected_program", start, vol.Schema(dict(schema))
+    )
+
+    async def start_this(call: ServiceCall) -> None:
+        name = named(call)
+        options = {k: v for k, v in call.data.items() if k in (START, FINISH)}
+        log.warning("%s: %s %s", name, call.data["program"], options)
+        hass.data[DOMAIN][name].start(options)
+
+    schema[vol.Required("affects_to")] = "active_program"
+    schema[vol.Required("program")] = "dishcare_dishwasher_program_eco_50"
+    hass.services.async_register(
+        DOMAIN, "set_program_and_options", start_this, vol.Schema(schema)
     )
 
     async def hand(call: ServiceCall) -> None:

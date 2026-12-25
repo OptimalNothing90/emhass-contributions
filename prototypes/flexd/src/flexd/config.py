@@ -181,6 +181,9 @@ class DeviceDefinition(BaseModel):
     name: str | None = Field(default=None, max_length=60)
     programs: list[Program] = Field(min_length=1)  # those of the type when not given
     default_program: str | None = None  # the first one when not given
+    # those flexd may choose from when somebody asks for `any`, a learned one by its name;
+    # all but `quick` when not given
+    any_programs: list[str] | None = Field(default=None, min_length=1)
     # when it has to be ready; the type's or the house's rules when not given, [] for none
     deadline_rules: Rules | None = None
     quiet: list[str] = []  # daily windows in which it must not run, "22:00-06:00"

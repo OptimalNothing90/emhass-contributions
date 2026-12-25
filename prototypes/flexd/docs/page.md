@@ -12,9 +12,11 @@ The page only uses flexd's [REST API](clients/agents.md), so everything on it is
 
 1. Load the machine and press **It is loaded**. The program and the time by which it has to be ready can be changed
    first.
+   With **Any program** flexd picks that as well, among those that suit a full load, and says it first: "Best: classic
+   11:00". Choose it at the machine. Which programs may be used is a setting of the machine.
 2. After some seconds there is a best start, and the delay to set on the machine. **Why then?** compares what a run
    costs then, at once and at the last moment. **Other times** has a few more to choose from, with what each costs more
-   and which other machine it moves.
+   and which other machine it moves. When it is too late for a program, the card offers those that still fit.
 3. Set the machine and press **I set this time**. With another time in the field, that one counts, and flexd plans the
    other machines around it.
 4. **It runs** and **It is finished** are optional. They make the plan for the other machines better.

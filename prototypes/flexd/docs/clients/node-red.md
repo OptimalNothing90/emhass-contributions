@@ -15,6 +15,7 @@ Import the file that fits (menu, Import, select a file), double-click the new ta
 | `NTFY`, `TOPIC` | your [ntfy](https://docs.ntfy.sh/) server and topic, for messages with buttons on the phone |
 | `NODE_RED` | the address at which your phone reaches Node-RED, for the buttons |
 | `TIMEZONE` | for the times in messages |
+| `PROGRAM` | empty for the usual one, or `any`: flexd picks it ([which ones](../devices.md#any-program)) |
 
 Use a [server of your own](https://docs.ntfy.sh/install/) for ntfy: on the public one everybody who knows or guesses
 the topic reads along and could press the buttons. Any other messenger works too; replace the last node.
@@ -39,6 +40,8 @@ reaches Node-RED, unless you protect its HTTP nodes (`httpNodeAuth`). After a re
 [`flexd-home-connect.json`](node-red/flexd-home-connect.json), one tab per machine. Needs
 [`node-red-contrib-homeconnect`](https://github.com/alexkn/node-red-contrib-homeconnect) and an application of your own at Home Connect's developer
 page; its README says how. Also fill in `MACHINE` (the id in flexd) and `HAID` (the appliance's id at Home Connect).
+With `any` as `PROGRAM`, `PROGRAM_KEYS` says which program that is for the machine, for example `{"eco":
+"Dishcare.Dishwasher.Program.Eco50"}`; for one that is missing your phone says what to choose.
 
 What you do: load the machine, choose the program, close the door, press **remote start** on the machine. The flow
 announces it, gives the machine the start as its own delay and tells flexd. **From then on the machine keeps the

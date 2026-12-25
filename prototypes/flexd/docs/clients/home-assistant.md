@@ -37,6 +37,8 @@ the file on GitHub) and make one automation of it per machine.
 
 - **I set it**: flexd plans the other machines around it. The delay counts from the moment you answer, as it does in the machine.
 - **Start now** asks you to start the machine, and flexd hears that it runs when you confirm it.
+- With `any` as the program flexd picks that too, and the message begins with "Choose the program eco."
+  ([which ones](../devices.md#any-program)).
 - The delay is rounded to the steps of your machine's button, but never to an hour at which the machine must not run. When no
   step fits, the message has the best start alone.
 - The buttons belong to one message. After a restart of Home Assistant press "loaded" again.
@@ -51,6 +53,11 @@ do: load the machine, choose the program, close the door, press **remote start**
    start, washing machines and dryers to the end; choose that in the automation.
 3. **From here on the machine keeps the timer.** Home Assistant and flexd may be switched off.
 4. flexd hears when it runs and when it has finished.
+
+**With `any` as the program** flexd picks one of its own and the machine gets it with
+`home_connect.set_program_and_options`. For that the automation needs the name of each program there, for example
+`eco: dishcare_dishwasher_program_eco_50`; you find them in the action's list. For a program without a name your
+phone says what to choose, and you start it. Options you have chosen at the machine, such as extra dry, are not taken over then.
 
 When somebody opens the door, or remote start ends (usually after 24 hours), flexd forgets the run and your
 phone says so. Close the door and press remote start again.

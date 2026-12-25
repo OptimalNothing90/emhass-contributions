@@ -40,9 +40,16 @@ blueprint:
       selector: {text: {}}
     program:
       name: Program in flexd
-      description: Its id there; leave it empty for the usual one
+      description: Its id there; `any` lets flexd choose, empty is the usual one
       default: ""
       selector: {text: {}}
+    program_keys:
+      name: Programs of the machine, for `any`
+      description: >-
+        From the id in flexd to the program of the action home_connect.set_program_and_options, such as
+        "eco: dishcare_dishwasher_program_eco_50". For one that is missing you get a message instead.
+      default: {}
+      selector: {object: {}}
     ready_by:
       name: Ready by
       description: HH:MM; leave it empty for the machine's usual times
@@ -71,6 +78,7 @@ variables:
   notify_action: !input notify_action
   delay_by: !input delay_by
   program: !input program
+  program_keys: !input program_keys
   ready_by: !input ready_by
 
 actions:
@@ -135,7 +143,7 @@ actions:
           title: "{{ name }}"
           message: >-
             flexd has no time for it: {{ need.detail or need.reason }}. Nothing starts by itself.
-            {% if need.latest_start %}Start it yourself by {{ as_timestamp(need.latest_start) | timestamp_custom('%H:%M') }}.{% endif %}
+            {% if need.latest_start %}Start it yourself by {{ as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M') }}.{% endif %}
       - stop: no time
   - condition: "{{ need.state != 'running' }}"
   - variables:
@@ -144,18 +152,36 @@ actions:
       seconds: "{{ until_start if delay_by.endswith('start_in_relative') else until_end }}"
       # a delay somebody has set at the machine must not stay
       order: "{{ {delay_by: seconds} if until_start or delay_by.endswith('start_in_relative') else {} }}"
+      # what flexd has chosen, and nothing when the program was clear from the beginning
+      chosen: "{{ dict(program=need.program) if need.programs else {} }}"
+      program_key: "{{ program_keys.get(need.program, '') if chosen else '' }}"
+  - if: "{{ chosen != {} and program_key == '' }}"
+    then:
+      - action: "{{ notify_action }}"
+        data:
+          title: "{{ name }}"
+          message: >-
+            Choose the program {{ need.program }} at the machine and start it, best at
+            {{ as_timestamp(need.start_at) | timestamp_custom('%H:%M') }}. flexd cannot choose it there itself.
+      - stop: no key for this program
   # planning took a while; the trigger above tells the person
   - condition: "{{ is_state(remote_start, 'on') and not is_state(door, 'open') }}"
-  - action: home_connect.start_selected_program
-    continue_on_error: true
-    data: "{{ dict(device_id=appliance, **order) }}"
+  - if: "{{ program_key != '' }}"
+    then:
+      - action: home_connect.set_program_and_options
+        continue_on_error: true
+        data: "{{ dict(device_id=appliance, affects_to='active_program', program=program_key, **order) }}"
+    else:
+      - action: home_connect.start_selected_program
+        continue_on_error: true
+        data: "{{ dict(device_id=appliance, **order) }}"
   - wait_template: "{{ states(operation_state) in ['delayedstart', 'run'] }}"
     timeout: {minutes: 1}
   - if: "{{ wait.completed }}"
     then:
       - condition: "{{ until_start > 0 }}" # else it runs, and the trigger for that reports it
       - action: rest_command.flexd_post
-        data: {path: "needs/{{ need.id }}/set", body: "{{ dict(in_min=until_start / 60) }}"}
+        data: {path: "needs/{{ need.id }}/set", body: "{{ dict(in_min=until_start / 60, **chosen) }}"}
     else:
       - action: "{{ notify_action }}"
         data:
@@ -163,4 +189,4 @@ actions:
           message: >-
             The machine did not take the start time. Start it yourself, best at
             {{ as_timestamp(need.start_at) | timestamp_custom('%H:%M') }}, at the latest at
-            {{ as_timestamp(need.latest_start) | timestamp_custom('%H:%M') }}.
+            {{ as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M') }}.

@@ -70,7 +70,7 @@ class HomeAssistant(Client):
         self.http.headers["Authorization"] = f"Bearer {token}"
 
     def automations(self) -> list[dict]:
-        def home_connect(machine: str, delay_by: str) -> dict:
+        def home_connect(machine: str, delay_by: str, **more) -> dict:
             remote = f"binary_sensor.{machine}_remote_start"
             given = {
                 "machine": machine,
@@ -79,10 +79,12 @@ class HomeAssistant(Client):
                 "operation_state": f"sensor.{machine}_operation_state",
                 "door": f"sensor.{machine}_door",
                 "delay_by": f"b_s_h_common_option_{delay_by}_in_relative",
+                **more,
             }
             path = "flexd/flexd_home_connect.yaml"
             return {"id": machine, "use_blueprint": {"path": path, "input": given}}
 
+        keys = {"eco": "dishcare_dishwasher_program_eco_50"}
         given = {
             "machine": DRYER,
             "loaded": "input_button.dryer_loaded",
@@ -90,7 +92,7 @@ class HomeAssistant(Client):
         }
         path = "flexd/flexd_tell_me.yaml"
         return [
-            home_connect("dishwasher", "start"),
+            home_connect("dishwasher", "start", program="any", program_keys=keys),
             home_connect("washer", "finish"),
             {"id": "dryer", "use_blueprint": {"path": path, "input": given}},
         ]

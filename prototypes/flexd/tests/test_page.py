@@ -4,12 +4,14 @@ browser tests need `pip install -e ".[browser]"` and an installed Chrome or Edge
 import os
 import re
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from flexd.device_types import SMALL_LOADS
 from flexd.overview import PROBLEMS
 from flexd.transports.page import FILES
 from tests.house import (
@@ -785,3 +787,94 @@ def test_cars_with_emhass_down(browser, whole, language, width):
         red.get_by_role("button", name=withdraw).wait_for()
         alarm = said("EMHASS cannot be reached", "EMHASS ist nicht erreichbar")
         page.get_by_role("alert").get_by_text(alarm).wait_for()
+
+
+# -- any program ---------------------------------------------------------------------------
+
+
+def two_programs(path, now, **kw):
+    from tests.test_any_program import CHEAP_AT_ELEVEN, house_at
+
+    return house_at(path, now, prices=CHEAP_AT_ELEVEN, **kw)
+
+
+@pytest.mark.parametrize(
+    "language, any_program, best, other",
+    [
+        ("en", "Any program", "Best: classic 11:00", "eco: Latest start 08:00"),
+        ("de", "Beliebiges Programm", "Am besten: classic 11:00 Uhr", "eco: Spätester Start 08:00 Uhr"),
+    ],
+)  # fmt: skip
+def test_any_program(browser, tmp_path, language, any_program, best, other):
+    house = two_programs(tmp_path, datetime(2026, 7, 6, 8, 0, tzinfo=TZ))
+    with visit(browser, house, width=320, language=language) as page:
+        page.locator("#dishwasher-program").select_option(any_program)
+        page.locator("#dishwasher-ready_by").fill("13:00")
+        page.locator("#dishwasher-loaded").click()
+        page.get_by_text(best).wait_for()
+        page.get_by_text(other).wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth") <= 320
+        # the other program is one of the other times
+        page.locator("#dishwasher-other_times-open").click()
+        row = page.locator("#dishwasher-other_times tbody tr").filter(has_text="eco")
+        row.get_by_role("button").click()
+        page.locator("#dishwasher-it_runs.main").wait_for()  # the time is taken
+        need = house.view_of("dishwasher")
+        assert (need["state"], need["program"]) == ("set", "eco")
+
+
+def test_it_runs_with_the_program_that_was_shown(browser, tmp_path):
+    house = two_programs(tmp_path, datetime(2026, 7, 6, 8, 0, tzinfo=TZ))
+    with visit(browser, house) as page:
+        house.announce("dishwasher", ready_by="13:30", program="any")
+        page.reload()
+        page.get_by_text("Best: classic 11:00").wait_for()
+        page.get_by_text("Latest start 12:00 (").wait_for()
+        schedule = house.planner.schedule  # flexd has planned again meanwhile
+        (name,) = schedule.programs
+        house.planner.schedule = replace(schedule, programs={name: "eco"})
+        page.get_by_role("button", name="It runs").click()
+        page.get_by_text("running").wait_for()
+        assert house.view_of("dishwasher")["program"] == "classic"
+
+
+def test_a_way_out_when_it_is_too_late(browser, tmp_path):
+    house = two_programs(tmp_path, datetime(2026, 7, 6, 8, 2, tzinfo=TZ))
+    house.announce("dishwasher", ready_by="13:00")
+    with visit(browser, house) as page:
+        page.get_by_text("Still in time:").wait_for()
+        page.get_by_role("button", name="classic (Latest start 11:30)").click()
+        page.get_by_text("Best start 11:00").wait_for()
+        need = house.view_of("dishwasher")
+        assert (need["program"], need["programs"]) == ("classic", [])
+
+
+def test_the_page_leaves_out_what_flexd_leaves_out():
+    text = (FILES / "machines.js").read_text("utf-8")
+    (name,) = SMALL_LOADS
+    assert f'p.id !== "{name}"' in text
+
+
+def test_which_programs_any_may_use(browser, tmp_path):
+    house = House(tmp_path, [])
+    house.actions.save_device("dishwasher", {"type": "dishwasher"})
+
+    def allowed():
+        (found,) = house.actions.list_devices()
+        return found["any_programs"], found["definition"].get("any_programs")
+
+    with visit(browser, house, at="#machines") as page:
+
+        def save(change):
+            page.get_by_role("button", name="Change", exact=True).click()
+            change()
+            page.get_by_role("button", name="Save").click()
+            page.locator("#dishwasher-edit").wait_for()
+
+        save(lambda: page.get_by_label("Name").fill("Kitchen"))
+        assert allowed() == (["eco", "auto"], None)  # nobody has said anything
+        save(lambda: page.locator("#any2").check())
+        assert allowed() == (["eco", "auto", "quick"],) * 2
+        save(lambda: page.locator("#any1").uncheck())
+        assert allowed() == (["eco", "quick"],) * 2
+        page.get_by_text("Any program: eco, quick").wait_for()

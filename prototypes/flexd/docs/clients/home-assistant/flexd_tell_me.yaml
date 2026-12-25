@@ -29,6 +29,11 @@ blueprint:
       description: Most machines count whole hours
       default: 60
       selector: {number: {min: 1, max: 180, unit_of_measurement: min, mode: box}}
+    program:
+      name: Program
+      description: Its id in flexd; `any` lets flexd choose, empty is the usual one
+      default: ""
+      selector: {text: {}}
     ready_by:
       name: Ready by
       description: HH:MM; leave it empty for the machine's usual times
@@ -48,6 +53,7 @@ variables:
   machine: !input machine
   notify_action: !input notify_action
   delay_step: !input delay_step
+  program: !input program
   ready_by: !input ready_by
   tag: "flexd-{{ machine }}"
 
@@ -61,7 +67,7 @@ actions:
     data:
       path: "devices/{{ machine }}/announce"
       # flexd plans before it answers; that takes seconds, sometimes minutes
-      body: "{{ dict(source='home-assistant', ready_by=ready_by or none, wait_s=110) }}"
+      body: "{{ dict(source='home-assistant', ready_by=ready_by or none, program=program or none, wait_s=110) }}"
     response_variable: answer
     continue_on_error: true
   - variables:
@@ -74,7 +80,7 @@ actions:
           title: "{{ name }}"
           message: >-
             flexd has no time for it: {{ need.detail or need.reason }}.
-            {% if need.latest_start %}Latest start {{ as_timestamp(need.latest_start) | timestamp_custom('%H:%M') }}.{% endif %}
+            {% if need.latest_start %}Latest start {{ as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M') }}.{% endif %}
           data: {tag: "{{ tag }}"}
       - stop: no time
   - action: rest_command.flexd_get
@@ -82,6 +88,12 @@ actions:
     response_variable: rounded
     continue_on_error: true
   - variables:
+      # program, time and delay from one answer: flexd may have planned again since the first
+      need: "{{ rounded.content if rounded is defined and rounded.status < 400 and rounded.content.start_at else need }}"
+  - variables:
+      # what flexd has chosen, and nothing when the program was clear from the beginning
+      chosen: "{{ dict(program=need.program) if need.programs else {} }}"
+      latest: "{{ need.programs[0].latest_start if need.programs else need.latest_start }}"
       # none: no step of the button hits an hour at which it may run
       delay: "{{ rounded.content.delay_min if rounded is defined and rounded.status < 400 else none }}"
       delay_text: >-
@@ -91,10 +103,11 @@ actions:
     data:
       title: "{{ name }}"
       message: >-
-        {% if delay == 0 %}Best start: now.
+        {% if chosen %}Choose the program {{ need.program }}. {% endif %}
+        {%- if delay == 0 %}Best start: now.
         {%- else %}Best start {{ as_timestamp(need.start_at) | timestamp_custom('%H:%M') }}.
         {%- if delay_text %} Set the delay to {{ delay_text }}.{% endif %}
-        {%- endif %} Latest start {{ as_timestamp(need.latest_start) | timestamp_custom('%H:%M') }}.
+        {%- endif %} Latest start {{ as_timestamp(latest) | timestamp_custom('%H:%M') }}.
       data:
         tag: "{{ tag }}"
         actions:
@@ -135,13 +148,13 @@ actions:
           - action: rest_command.flexd_post
             data:
               path: "needs/{{ need.id }}/set"
-              body: "{{ dict(start='suggested') if delay is none else dict(in_min=delay) }}"
+              body: "{{ dict(start=need.start_at if chosen else 'suggested', **chosen) if delay is none else dict(in_min=delay, **chosen) }}"
             response_variable: heard
             continue_on_error: true
       - conditions: "{{ said == it_runs }}"
         sequence:
           - action: rest_command.flexd_post
-            data: {path: "needs/{{ need.id }}/running", body: "{{ dict(source='home-assistant') }}"}
+            data: {path: "needs/{{ need.id }}/running", body: "{{ dict(source='home-assistant', **chosen) }}"}
             response_variable: heard
             continue_on_error: true
     default:

@@ -16,6 +16,10 @@ def _program(name: str, step_min: float, *watts: float) -> Program:
     return Program(id=name, step_min=step_min, profile_w=watts, origin="typical")
 
 
+# For a few things only: no replacement for a full load, so `any` leaves it out as long as
+# the device does not list it (DeviceDefinition.any_programs).
+SMALL_LOADS = {"quick"}
+
 # the first program of each is the default
 DEVICE_TYPES: dict[DeviceType, list[Program]] = {
     "dishwasher": [

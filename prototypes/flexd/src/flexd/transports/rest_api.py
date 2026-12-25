@@ -62,7 +62,8 @@ class Announce(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source: str = SOURCE
-    program: str | None = None  # the device's default when left out
+    # the device's default when left out; "any": flexd chooses
+    program: str | None = None
     ready_by: str | None = None  # the device's rule when left out
     not_before: str | None = None
     # the device or need whose load it takes over, for example the washing machine
@@ -79,6 +80,7 @@ class SetStart(BaseModel):
 
     start: str | None = None  # a time, "suggested" or "now"
     in_min: float | None = Field(default=None, ge=0, le=7 * 24 * 60)  # a delay instead
+    program: str | None = None  # when it is another one than suggested
 
     @model_validator(mode="after")
     def _one(self):
@@ -92,7 +94,7 @@ class Running(BaseModel):
 
     source: str = SOURCE
     started_at: str | None = None  # ISO 8601 with an offset; now when left out
-    program: str | None = None  # only for a run nobody announced
+    program: str | None = None  # when it is another one than suggested or announced
 
 
 class Power(BaseModel):
@@ -216,8 +218,9 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
 
     @app.get("/api/v1/devices/{device}/choices")
     async def choices(device: str):
-        """Up to three other starts for a machine that waits, and now, each with what it
-        costs more than the suggested one. Takes some seconds: EMHASS plans each."""
+        """Up to three other starts for a machine that waits, now, and the best one of each
+        other program that will do, each with what it costs more than the suggested one.
+        Takes some seconds: EMHASS plans each."""
         return await actions.choices(device)
 
     @app.post("/api/v1/what-if")
@@ -273,7 +276,7 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
 
     @app.post("/api/v1/needs/{need}/set")
     def set_start(need: str, body: SetStart):
-        return actions.set_start(need, body.start, in_min=body.in_min)
+        return actions.set_start(need, **body.model_dump())
 
     @app.post("/api/v1/needs/{need}/running")
     def running(need: str, body: Running):

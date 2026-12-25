@@ -30,6 +30,7 @@ def test_loxone_from_loading_to_finished_and_with_the_door_opened(tmp_path):
         "start_at_in_min": "-1",
         "latest_start_in_min": "-1",
         "start_at": "-",
+        "program": "-",
     }
     assert web.post(announce).text == "1"
     assert web.post(take).status_code == 409  # no time yet

@@ -7,14 +7,14 @@ Demand asks for energy, a ProgramNeed for one run of a machine (flexd.needs).
 import logging
 import threading
 import time
-from collections.abc import Container
+from collections.abc import Callable, Container
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from flexd.errors import Conflict, Unknown
 from flexd.models import Demand, utcnow
-from flexd.needs import ProgramNeed, State, linked, settle
+from flexd.needs import ProgramNeed, State, linked, settle, suggested
 from flexd.storage import read_json, write_json
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,12 @@ class Snapshot:
     def live(self) -> list[ProgramNeed]:
         return [n for n in self.programs if n.is_live]
 
+    @property
+    def as_shown(self) -> list[ProgramNeed]:
+        """The live ones, each with the program it is shown with and no other choice: in a
+        question only what it is about changes."""
+        return [n.on(n.program) for n in self.live]
+
 
 class Registry:
     """Returned objects are defensive copies; mutating them never changes registry state."""
@@ -83,6 +89,8 @@ class Registry:
         # REST threads and the scheduler both read, change and write
         self._lock = threading.Lock()
         self._max_demands = max_demands
+        # need id -> program, as suggested at that time; the scheduler knows it
+        self.suggested_programs: Callable[[datetime], dict[str, str]] = lambda at: {}
         # Refresh bursts (a client re-arming every few seconds) must not rewrite the
         # whole file each time on an SD-card host: a refresh inside the
         # debounce window only marks the state dirty and arms one timer that flushes it.
@@ -355,7 +363,7 @@ class Registry:
         with self._lock:
             now = now or utcnow()
             demands = self._active(now)
-            programs = linked(self._settled(now))
+            programs = self._as_seen(now)
             planned = (
                 [d.wanted for d in demands],
                 [n.planned for n in programs if n.is_live],
@@ -407,7 +415,14 @@ class Registry:
             return self._program_at(need_id, now)
 
     def _program_at(self, need_id: str, now: datetime) -> ProgramNeed:
-        return next(n for n in linked(self._settled(now)) if n.id == need_id)
+        return next(n for n in self._as_seen(now) if n.id == need_id)
+
+    def _as_seen(self, now: datetime) -> list[ProgramNeed]:
+        """With what follows from the others and from the schedule. Nothing of it is
+        stored."""
+        chosen = self.suggested_programs(now)
+        # a choice has to know how long the need before it takes
+        return [suggested(n, chosen, now) for n in linked(self._settled(now))]
 
     # -- pending retained-topic clears ---------------------------------------
     def _queue_clear(self, ids) -> None:

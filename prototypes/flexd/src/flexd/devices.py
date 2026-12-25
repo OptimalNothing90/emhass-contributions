@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
 from flexd.config import DeadlineRule, DeviceDefinition, TemplateDefinition
+from flexd.device_types import SMALL_LOADS
 from flexd.errors import Conflict, Invalid, Unknown
 from flexd.learned import Group, Learned
 from flexd.localtime import (
@@ -30,12 +31,14 @@ from flexd.localtime import (
 from flexd.metering import BIN, MAX_BINS, QUIET, Run
 from flexd.models import Demand, parse_generated_at
 from flexd.needs import (
+    ANY,
     JUST_NOW,
     PLANNING,
     Program,
     ProgramNeed,
     State,
     dated_quiet,
+    suggested,
 )
 from flexd.storage import read_json, write_json
 
@@ -198,6 +201,7 @@ class DeviceManager:
                 )
                 if other_type:  # brings its own programs
                     before.pop("programs")
+                    before.pop("any_programs", None)
                 if other_type or "programs" in definition:
                     before.pop("default_program")
                 definition = before | definition
@@ -247,6 +251,7 @@ class DeviceManager:
             "name": d.name or d.id,
             "programs": list(programs),
             "default_program": d.default_program,
+            "any_programs": [p.id for p in self._any_programs(d, groups)],
             # from its power meter (flexd.learned); `used`: flexd plans with it
             "learned": [
                 {
@@ -294,7 +299,8 @@ class DeviceManager:
         device has a need that has not ended, pressing again changes nothing."""
         with self._changing(now):
             defn = self._device(device_id)
-            chosen = self._program(defn, program)
+            options = self._options(defn, program)
+            chosen = options[0] if options else self._program(defn, program)
             first = after and self._before(device_id, after, now)
             last = self._newest(device_id, now)
             if last is not None and last.is_live:
@@ -311,16 +317,23 @@ class DeviceManager:
                     now,
                     ready_by=finish,
                     not_before=opens,
-                    chosen=program is not None,
+                    chosen=program is not None and not options,
+                    options=options,
                     **chain,
                 )
             except ValidationError as exc:
                 raise Invalid(in_short(exc)) from exc
             if need.latest_start is None:
+                what = (
+                    f"none of {', '.join(p.id for p in options)} fits"
+                    if options
+                    else f"{chosen.id} takes {chosen.duration} and does not fit"
+                )
                 raise Invalid(
-                    f"{chosen.id} takes {chosen.duration} and does not fit between "
-                    f"not_before {self.iso(opens)} and ready_by {self.iso(finish)}"
+                    f"{what} between not_before {self.iso(opens)} and ready_by "
+                    f"{self.iso(finish)}"
                     + (" outside the quiet windows" if need.quiet else "")
+                    + self._way_out(need, now)
                 )
             too_late = need.latest_start < now
             if too_late and last is not None and last.state is State.MISSED:
@@ -363,6 +376,57 @@ class DeviceManager:
             return programs[name]
         known = ", ".join(programs)
         raise Unknown(f"device {defn.id} has no program {name!r}; it has: {known}")
+
+    def _any_programs(
+        self, defn: DeviceDefinition, groups: list[Group]
+    ) -> list[Program]:
+        """What `any` may use, the default first: a tie goes to it."""
+        nameless = {g.id for g in groups if not g.named}
+        there = self._programs(defn, groups)
+        wanted = defn.any_programs
+        if wanted is None:
+            wanted = [k for k in there if k not in nameless | SMALL_LOADS]
+        found = [there[k] for k in dict.fromkeys(wanted) if k in there]
+        return sorted(found, key=lambda p: p.id != defn.default_program)
+
+    def _options(self, defn: DeviceDefinition, name: str | None) -> list[Program]:
+        """[] when `name` is that of a program, or nobody has said one."""
+        if name != ANY or ANY in (p.id for p in defn.programs):
+            return []
+        if found := self._any_programs(defn, self.learned.of(defn.id)):
+            return found
+        raise Invalid(f"device {defn.id} has none of the programs in its any_programs")
+
+    def _others_fitting(self, need: ProgramNeed, now: datetime) -> list[ProgramNeed]:
+        """The need with each other program that is allowed and still in time."""
+        try:
+            defn = self._device(need.device)
+        except Unknown:  # removed since
+            return []
+        return [
+            variant
+            for program in self._any_programs(defn, self.learned.of(defn.id))
+            if program.id != need.program.id
+            for variant in need.on(program).still_fitting(now)
+        ]
+
+    def _way_out(self, need: ProgramNeed, now: datetime) -> str:
+        """For a sentence that says why its own program does not fit."""
+        fits = [
+            f"{v.program.id} still fits, started by {self.iso(v.latest_start)}"
+            for v in self._others_fitting(need, now)
+        ]
+        return "; " + "; ".join(fits) if fits else ""
+
+    def _named(self, need: ProgramNeed, name: str | None) -> dict:
+        """The program for a decision of the household: the one it names, as it was offered
+        when it was, else the one it was shown."""
+        offered = {p.id: p for p in (*need.options, need.program)}
+        program = offered.get(name or need.program.id)
+        if program is None:
+            program = self._program(self._device(need.device), name)
+        chosen = need.chosen or bool(name)
+        return {"program": program, "options": [], "chosen": chosen}
 
     def _times(
         self,
@@ -476,8 +540,11 @@ class DeviceManager:
             raise Unknown(f"device {target!r} has announced nothing; announce it first")
         return need
 
-    def set(self, target: str, *, start: str, now: datetime) -> ProgramNeed:
-        """The household has taken this time, for instance as the machine's own delay."""
+    def set(
+        self, target: str, *, start: str, now: datetime, program: str | None = None
+    ) -> ProgramNeed:
+        """The household has taken this time, for instance as the machine's own delay, and
+        the program that was suggested with it, unless it names another one."""
         with self._changing(now):
             need = self._require(target, now)
             self._device(need.device)  # may have been removed since
@@ -487,7 +554,7 @@ class DeviceManager:
             if newest.id != need.id and newest.is_live:
                 raise Conflict(f"{need.id} has ended; {newest.id} is the one to set")
             if start == "suggested":
-                at, why = self._start_and_reason(need, now)
+                at, why, _ = self._start_and_reason(need, now)
                 if at is None:
                     raise Conflict(f"{need.id} has no suggested start: {why}")
             elif start == "now":
@@ -507,6 +574,8 @@ class DeviceManager:
                 chosen_start=at,
                 execution_unknown=False,
                 ended_at=None,
+                # it was told the program with the time
+                **self._named(need, program or (need.options and need.program.id)),
             )
 
     def running(
@@ -520,7 +589,7 @@ class DeviceManager:
     ) -> ProgramNeed:
         """It runs, since `started_at` or now. Always accepted, also after `missed` and
         without an announcement: a registry that says otherwise is wrong. Repeating the
-        report changes nothing."""
+        report changes nothing but the program, when it names another one."""
         with self._changing(now):
             at = started_at or now
             need = self._find(target, now)
@@ -530,11 +599,27 @@ class DeviceManager:
                 newest = self._newest(need.device, now)
                 need = newest if newest.is_live else need
                 if self._is_repeated(need, now, None if started_at is None else at):
-                    return need
+                    if program is None or need.chosen and program == need.program.id:
+                        return need
+                    # another one may last longer, unless somebody has said that it is over
+                    again = {"state": State.RUNNING, "ended_at": None}
+                    if need.reported_done:
+                        again = {}
+                    return self._registry.update_program_need(
+                        need.id, now, **again, **self._named(need, program)
+                    )
+                # what was suggested when it started, and not what has been since
+                then = need.model_copy(update={"state": State.OPEN})
+                # whoever started it has acted on what was shown a moment before
+                before, programs = at - JUST_NOW, self._registry.suggested_programs
+                then = suggested(then, programs(at) | programs(before), before)
+                need = need.model_copy(update={"program": then.program})
                 over = need.state is State.DONE and not need.execution_unknown
                 if over or need.state is State.CANCELLED:
                     target, need = need.device, None  # it has been started again
-                elif at + need.program.duration < need.announced_at:
+                elif at + self._named(need, program)["program"].duration < (
+                    need.announced_at
+                ):
                     raise Invalid(
                         f"started_at {self.iso(at)} belongs to an earlier run than "
                         f"{need.id}"
@@ -557,6 +642,7 @@ class DeviceManager:
                 actual_start=at,
                 execution_unknown=False,
                 ended_at=None,
+                **self._named(need, program),
             )
 
     @staticmethod
@@ -683,6 +769,7 @@ class DeviceManager:
                 ended_at=now,
                 reported_done=True,
                 execution_unknown=False,
+                **self._named(need, None),
             )
 
     def cancel(self, target: str, *, now: datetime) -> ProgramNeed:
@@ -692,8 +779,9 @@ class DeviceManager:
                 return need
             if not need.is_live:
                 raise Conflict(f"{need.id} is {need.state}")
+            over = {"state": State.CANCELLED, "ended_at": now}
             return self._registry.update_program_need(
-                need.id, now, state=State.CANCELLED, ended_at=now
+                need.id, now, **over, **self._named(need, None)
             )
 
     # -- what clients see --------------------------------------------------------------
@@ -733,12 +821,17 @@ class DeviceManager:
 
     def _start_and_reason(
         self, need: ProgramNeed, now: datetime, times: dict | None = None
-    ) -> tuple[datetime | None, str | None]:
+    ) -> tuple[datetime | None, str | None, dict]:
+        """(start, reason, what is known of each program)."""
         if times is None:
-            times = self._start_times(self._registry.program_needs(now), now)
+            # as it was read: with another program since, it has no time until it is read again
+            house = self._registry.program_needs(now)
+            house = [need if n.id == need.id else n for n in house]
+            times = self._start_times(house, now)
         return times.get(need.id) or (
             need.start if need.is_live else None,
             self._reason(need, now),
+            {},
         )
 
     def describe(
@@ -746,14 +839,14 @@ class DeviceManager:
     ) -> dict:
         """`times` from _start_times; an answer about several needs has to read them once,
         so that all are from one plan."""
-        program, latest = need.program, need.latest_start
-        if need.due and need.latest_useful >= max(now, need.earliest or now):
-            latest = need.latest_useful
-        start, reason = self._start_and_reason(need, now, times)
+        program, latest = need.program, self._last_moment(need, now)
+        start, reason, others = self._start_and_reason(need, now, times)
         return {
             "id": need.id,
             "device": need.device,
             "name": self.names().get(need.device, need.device),
+            # chosen at the machine before its delay is set
+            "program": program.id,
             "source": need.source,
             "state": need.state,
             "phase": _phase(need, start, reason, now),
@@ -772,6 +865,7 @@ class DeviceManager:
             "execution_unknown": need.execution_unknown,
             "estimate": program.is_estimate,
             "reason": reason,
+            "programs": self._describe_programs(need, others, now),
             "requirement": {
                 "kind": "program",
                 "program": program.id,
@@ -785,6 +879,42 @@ class DeviceManager:
             },
         }
 
+    @staticmethod
+    def _last_moment(need: ProgramNeed, now: datetime) -> datetime | None:
+        """latest_start; the one that also leaves the next in the chain its time, for as
+        long as there is one."""
+        useful = need.due and need.latest_useful
+        in_time = useful and useful >= max(now, need.earliest or now)
+        return useful if in_time else need.latest_start
+
+    def _describe_programs(
+        self, need: ProgramNeed, known: dict, now: datetime
+    ) -> list[dict]:
+        """What flexd chooses from, the suggested one first: until when each is possible,
+        its best time, and what the house would pay more. For a need that was missed the
+        programs that still fit. Else empty."""
+        if need.state is State.MISSED:
+            found = self._others_fitting(need, now)
+        elif need.state is State.OPEN and need.options:
+            found = need.still_fitting(now)
+            found.sort(key=lambda v: v.program.id != need.program.id)
+        else:
+            return []
+        out = []
+        for v in found:
+            at, extra = known.get(v.program.id, (None, None))
+            out.append(
+                {
+                    "program": v.program.id,
+                    "duration_min": v.program.duration / timedelta(minutes=1),
+                    "latest_start": self.iso(self._last_moment(v, now)),
+                    "start_at": self.iso(at),
+                    "ready_at": self.iso(at and at + v.program.duration),
+                    "extra_cost": extra,
+                }
+            )
+        return out
+
     def _start_times(self, house: list[ProgramNeed], now: datetime) -> dict:
         return {} if self._planner is None else self._planner.times(house, now)
 
@@ -795,7 +925,7 @@ class DeviceManager:
             return (
                 f"the last start to be ready by {self.iso(need.ready_by)} was "
                 f"{self.iso(need.latest_start)}; started now it would be ready at "
-                f"{self.iso(now + need.program.duration)}"
+                f"{self.iso(now + need.program.duration)}{self._way_out(need, now)}"
             )
         if need.is_live and need.misses_ready_by:
             return f"ready at {self.iso(need.end)}, after {self.iso(need.ready_by)}"

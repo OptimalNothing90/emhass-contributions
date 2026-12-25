@@ -115,6 +115,7 @@ class Scheduler:
         self._ts_round = ts_round  # grid anchor rule, must equal EMHASS method_ts_round
         self._fixed_loads = fixed_loads  # see flexd.fixed_loads
         self._solve_without_demands = solve_without_demands
+        registry.suggested_programs = lambda at: self.planner.programs_at(at)
         self.planner = joint or JointPlanner(
             driver=driver,
             step=self._step,
@@ -221,7 +222,7 @@ class Scheduler:
                 now=switch_at, elapsed_lookup=self._view.on_hours_elapsed
             )
             self._view.adopt(plan, mapping, now=switch_at, schedule=schedule.to_json())
-        self.planner.adopted(schedule)
+        self.planner.adopted(schedule, switch_at)
         # without a plan nothing lies within the horizon yet
         return "skipped" if plan is None else "ok"
 

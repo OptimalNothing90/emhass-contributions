@@ -7,7 +7,7 @@ the machines. flexd and you switch nothing.** Never cut the power of a dishwashe
    (`dishwasher`, `washing-machine`, `dryer`) is enough.
 2. When somebody has loaded it, **announce** it, with the time it has to be ready by. Without a time the house's rules
    count. This makes a **need**.
-3. flexd plans all needs together and answers with a **start**. Tell the person this time. `latest start` is the last
+3. flexd plans all needs together and answers with a **start**. Tell the person the program and this time. `latest start` is the last
    moment that still works.
 4. When the person decides on a time, for example with the machine's own delay, **take** it. Other machines are then
    planned around it.
@@ -21,6 +21,9 @@ States of a need: `open` (waits for a decision), `set` (a time was taken), `runn
   done. Its start then holds only if the washing is done by then and somebody has moved it over.
 - Announcing a device twice changes nothing. To change its program or the time it has to be ready by, cancel and
   announce again. Ask for the program when the person did not name one and the device has several.
+- Does it not matter which program? Announce with the program `any`: flexd picks one for a full load, together with the
+  time, and says what the others would cost more. The person has to choose that program at the machine. When they take or
+  start another one, say which.
 - A start can lie in the night. If nobody is up, the person can use the machine's own delay timer, or a time that
   suits them: take that one, and flexd plans the others around it.
 - Times are `HH:MM` for the next occurrence, or ISO 8601 with an offset. Answers always have the date.
@@ -58,12 +61,12 @@ A client that only starts programs gets `flexd-mcp`, which passes everything on:
 | Tool | Use |
 |---|---|
 | `overview` | devices, needs with times, cars with goal and plan, the house at this moment, whether planning works |
-| `announce` | the machine is loaded; waits for the plan and answers with the time |
+| `announce` | the machine is loaded; waits for the plan and answers with program and time. `"program": "any"` lets flexd pick both |
 | `take_time` | the person has decided on a start; answers with the other machines' times too |
 | `report` | it runs, or it has finished |
 | `cancel` | not today |
 | `explain` | what a run costs then, now, at the last moment and hour by hour, and why |
-| `choices` | up to three other starts and now, each with its extra cost |
+| `choices` | up to three other starts, now, and the best one with up to three other programs, each with its extra cost |
 | `what_if` | the plan with one more amount of energy, for example a car: when, extra cost, what would move |
 | `plan_car` | the charging of a car that evcc does not manage: energy, power, ready by. Changes or withdraws it too |
 | `name_program` | gives a program that a power meter found its name |
@@ -113,7 +116,7 @@ than the default is refused with `422`.
 Oversized bodies (above 64 KiB) are refused with `413`.
 
 A dishwasher or washing machine is not a demand but a [device](../devices.md): announce it with
-`POST /api/v1/devices/dishwasher/announce`, read `start_at` and `latest_start`, and report `set`, `running`
+`POST /api/v1/devices/dishwasher/announce`, read `program`, `start_at` and `latest_start`, and report `set`, `running`
 and `done`.
 
 ## 2. Read the plan for that demand

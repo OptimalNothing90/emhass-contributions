@@ -11,6 +11,7 @@ send a demand, a standing demand one that flexd.yaml repeats every day.
 import asyncio
 import contextlib
 import itertools
+import math
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -351,9 +352,9 @@ class Actions:
                 raise Invalid("its deadline or expires_at has passed")
             new = self.registry.as_if_registered(demand, now)
             house = self.registry.snapshot(now)
-            live.extend(house.live)
+            live.extend(house.as_shown)
             others = [d for d in house.demands if d.id != demand.id]
-            return [(house.demands, house.live), ([*others, new], house.live)]
+            return [(house.demands, live), ([*others, new], live)]
 
         before, after = await self._imagine(ask)
         return what_if.with_demand(demand, before, after, live, self.devices.iso)
@@ -392,14 +393,16 @@ class Actions:
         return await self.what_if(demand)
 
     async def choices(self, need: str) -> dict:
-        """A few other starts for a machine that waits, `now` among them, and what each
-        would cost more than the suggested one, with everything else planned around it
-        and every rule kept."""
-        iso, shown, starts = self.devices.iso, None, []
+        """A few other starts for a machine that waits, `now` among them, and the best one
+        with each other program that will do. What each would cost more than the
+        suggested one, with everything else planned around it and every rule kept."""
+        iso, shown = self.devices.iso, None
         others_live: list[ProgramNeed] = []
+        # (as this, start, the house with it if it may start then)
+        tries: list[tuple[ProgramNeed, datetime | None, list | None]] = []
 
         def ask(now: datetime) -> list:
-            nonlocal shown, starts, found
+            nonlocal shown, found
             found = self.devices.find(need, now)
             if found.state is not State.OPEN:
                 raise Conflict(
@@ -407,10 +410,20 @@ class Actions:
                 )
             shown = self.devices.describe(found, now)["start_at"]
             taken = shown and datetime.fromisoformat(shown)
+            variants = [
+                v for v in found.still_fitting(now) if v.program.id != found.program.id
+            ]
+            # the ones the plan has found to be cheap, when there are many
+            known = self.scheduler.planner.schedule.tried.get(found.id, {})
+            variants.sort(key=lambda v: known.get(v.program.id, (now, math.inf))[1])
+            found = found.on(found.program)
             costs = self._costs(found, shown, now).get("by_start", {})
             starts = what_if.other_starts(costs, taken, now)
             house = self.registry.snapshot(now)
-            others_live.extend(n for n in house.live if n.id != found.id)
+            others_live.extend(n for n in house.as_shown if n.id != found.id)
+
+            def with_this(this: ProgramNeed) -> list[ProgramNeed]:
+                return [this if n.id == found.id else n for n in house.as_shown]
 
             def only_at(at: datetime) -> list[ProgramNeed]:
                 # What a run draws before the plan begins is in no plan. Now is then the
@@ -419,19 +432,33 @@ class Actions:
                 if at < begins and found.may_start(begins):
                     at = begins
                 due = at + found.program.duration
-                this = found.model_copy(update={"not_before": at, "ready_by": due})
-                return [this if n.id == found.id else n for n in house.live]
+                limits = {"not_before": at, "ready_by": due}
+                return with_this(found.model_copy(update=limits))
 
-            base = only_at(taken) if taken and found.may_start(taken) else house.live
-            allowed = [only_at(at) for at in starts if found.may_start(at)]
-            return [(house.demands, h) for h in (base, *allowed)]
+            tries.extend(
+                (v, None, with_this(v)) for v in variants[: what_if.OTHER_STARTS]
+            )
+            tries.extend(
+                (found, at, only_at(at) if found.may_start(at) else None)
+                for at in starts
+            )
+            can = taken and found.may_start(taken)
+            houses = [only_at(taken) if can else with_this(found)]
+            houses += [asked for _, _, asked in tries if asked]
+            return [(house.demands, h) for h in houses]
 
         found = self.devices.find(need, self.clock())
         before, *plans = await self._imagine(ask)
         others, answers = [], iter(plans)
-        for at in starts:
-            entry = {"start": iso(at), "ready": iso(at + found.program.duration)}
-            plan = next(answers) if found.may_start(at) else None
+        for this, at, asked in tries:
+            plan = next(answers) if asked else None
+            if at is None and not isinstance(plan, NoSolution):
+                at = plan.schedule.starts.get(this.id)
+            entry = {
+                "program": this.program.id,
+                "start": iso(at),
+                "ready": iso(at and at + this.program.duration),
+            }
             if plan is None:
                 why = "it may not run then, or would be ready too late"
             elif isinstance(plan, NoSolution):
@@ -446,7 +473,12 @@ class Actions:
                 if cost is not None:
                     entry["moved"] = what_if.moved(before, plan, others_live, iso)
             others.append(entry)
-        return {"device": found.device, "suggested": shown, "others": others}
+        return {
+            "device": found.device,
+            "program": found.program.id,
+            "suggested": shown,
+            "others": others,
+        }
 
     def announce(self, device: str, *, source: str, **wishes) -> tuple[dict, bool]:
         """(need, is it new)."""
@@ -476,13 +508,18 @@ class Actions:
     # `need` is the id of a need, or of a device for its newest one
 
     def set_start(
-        self, need: str, start: str | None, *, in_min: float | None = None
+        self,
+        need: str,
+        start: str | None,
+        *,
+        in_min: float | None = None,
+        program: str | None = None,
     ) -> dict:
         """The household has taken this time: ISO 8601, HH:MM, "suggested" or "now", or a
-        delay from now in minutes."""
+        delay from now in minutes. `program`: another one than the suggested."""
         if in_min is not None:
             start = (self.clock() + timedelta(minutes=in_min)).isoformat()
-        return self._report(self.devices.set, need, start=start)
+        return self._report(self.devices.set, need, start=start, program=program)
 
     def running(
         self,

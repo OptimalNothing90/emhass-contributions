@@ -259,7 +259,8 @@ class House:
         self.restart()
 
     def anchor(self):
-        stamp = round(self.now.timestamp() / STEP.total_seconds())
+        # whole seconds, like EMHASS (aggregator.grid_anchor)
+        stamp = round(int(self.now.timestamp()) / STEP.total_seconds())
         return datetime.fromtimestamp(stamp * STEP.total_seconds(), UTC)
 
     def restart(self):

@@ -19,12 +19,12 @@ from flexd.config import MqttConfig, secret
 from flexd.errors import Invalid, Refused, Unknown
 from flexd.models import CONFIG, Demand, utcnow
 from flexd.needs import JUST_NOW
-from flexd.transports.rest_api import MAX_BODY_BYTES, Announce, Running
+from flexd.transports.rest_api import MAX_BODY_BYTES, Announce, Running, SetStart
 
 log = logging.getLogger(__name__)
 
 RETRY_S = 10.0
-DEVICE_LEAVES = ("start_at", "latest_start", "waits_for")
+DEVICE_LEAVES = ("program", "start_at", "latest_start", "waits_for")
 
 
 def _json_object(payload: str) -> dict:
@@ -126,8 +126,11 @@ class MqttBridge:
         self._actions.announce(device, **body.model_dump())
 
     async def _set_start(self, source: str, device: str, payload: str) -> None:
-        """The bare time: HH:MM, ISO 8601, `suggested` or `now`."""
-        self._actions.set_start(device, payload.strip())
+        """The bare time: HH:MM, ISO 8601, `suggested` or `now`. Or the object that REST
+        takes, to name another program."""
+        given = payload.strip()
+        data = _json_object(given) if given.startswith("{") else {"start": given}
+        self._actions.set_start(device, **SetStart(**data).model_dump())
 
     async def _running(self, source: str, device: str, payload: str) -> None:
         body = Running(**(_json_object(payload or "{}") | {"source": source}))

@@ -97,18 +97,19 @@ interval. A meter that only sends changes works too, if it speaks at least once 
 
 | What happens | Call |
 |---|---|
-| The machine is loaded | `POST /api/v1/devices/dishwasher/announce` with `{"source": "agent"}`. Optional: `program`, `ready_by`, `not_before`, [`after`](#one-after-the-other) |
-| Somebody has taken a time, for example as the machine's own delay | `POST /api/v1/needs/dishwasher/set` with `{"start": "02:15"}`, `"suggested"` or `"now"` |
-| It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at` |
+| The machine is loaded | `POST /api/v1/devices/dishwasher/announce` with `{"source": "agent"}`. Optional: `program` ([`any`](#any-program) for flexd's choice), `ready_by`, `not_before`, [`after`](#one-after-the-other) |
+| Somebody has taken a time, for example as the machine's own delay | `POST /api/v1/needs/dishwasher/set` with `{"start": "02:15"}`, `"suggested"` or `"now"`. `program` when it is another one than suggested |
+| It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at`, and `program` when it is another one |
 | It has finished | `POST /api/v1/needs/dishwasher/done` |
 | Not today | `POST /api/v1/needs/dishwasher/cancel` |
 | Why this time | `GET /api/v1/devices/dishwasher/explain`: what one run costs then, now, at the last moment and at each full hour, how much of it is your own sun, between which starts it makes no difference (`same_cost`), and the limits it is under |
-| Another time | `GET /api/v1/devices/dishwasher/choices`: up to three other starts and now, each with what it costs more and which other machines would move. EMHASS plans the house anew for each, which takes some seconds |
+| Another time | `GET /api/v1/devices/dishwasher/choices`: up to three other starts, now, and the best one with up to three other programs flexd may choose, each with what it costs more and which other machines would move. EMHASS plans the house anew for each, which takes some seconds |
 | Overview | `GET /api/v1/devices`, `GET /api/v1/needs` (`?ended=true` adds the last seven days) |
 
 Under `needs/` you can use the id of the need or of the device; the device means its newest need. Times
 are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer always has dates and offsets.
 
+- `program` is the one the times belong to. Choose it at the machine before you set its delay.
 - `start_at` is the suggestion while the need is `open`, then the time that was taken or reported. `null` with
   a `reason` when there is none.
 - While a device has a need that has not ended, **announcing again changes nothing** and returns that need.
@@ -125,7 +126,7 @@ are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer alwa
 | `set` | a time was taken. When it has come and nobody reported, `execution_unknown` is true: the machine probably runs, flexd does not know |
 | `running` | reported. It ends by itself after the program's duration |
 | `done`, `cancelled` | ended |
-| `missed` | the last possible start passed while the need was open |
+| `missed` | the last possible start passed while the need was open. `reason` and `programs` name the programs that still fit |
 
 `phase` says the same in more detail for a machine that waits: `planning`, `suggested`, `now` (its step has begun),
 `no-time` (see `reason`), and `unconfirmed` when a time that was taken has come without a report.
@@ -140,6 +141,33 @@ is the same run, also up to half an hour after its time was up; after `done` it 
 /api/v1/needs/dishwasher?delay_step_min=60` adds `delay_min`, the delay to set on a machine whose button counts in
 hours: the nearest step that is not too late and leaves everything else where it is planned, `null` when there is none.
 `set` takes it as `{"in_min": 180}`.
+
+## Any program
+
+Loaded at 08:00, ready by 13:00: *eco* would have to start at once, *classic* can wait for the sun and may be cheaper,
+although it needs more. Announce the machine with `"program": "any"`, and flexd answers with a program and a time:
+
+```json
+{"program": "classic", "start_at": "2026-07-06T11:00:00+02:00", "latest_start": "2026-07-06T11:30:00+02:00",
+ "programs": [
+   {"program": "classic", "start_at": "2026-07-06T11:00:00+02:00", "latest_start": "2026-07-06T11:30:00+02:00", "extra_cost": 0},
+   {"program": "eco", "start_at": "2026-07-06T08:00:00+02:00", "latest_start": "2026-07-06T08:00:00+02:00", "extra_cost": 0.27}]}
+```
+
+(shortened). `extra_cost` is what the whole house pays more than with the suggestion. `latest_start` of the need is
+that of the program that can wait longest.
+
+- **What it may use** is up to you. Without a word from you: every program of the machine except one called `quick`, which is no
+  replacement for a full load. Those of the ready types are `eco` and `auto` for a dishwasher, `eco` and `cotton` for a
+  washing machine, and only `cupboard` for a dryer. `any_programs: [eco, classic]` at the device says otherwise. A learned
+  program counts as soon as it has a name.
+- **The household decides.** Taking the time or reporting the start fixes the program: the suggested one, or the one
+  you name.
+- Program and time are one suggestion, and it stays as calm as every other one (`min_saving`).
+- flexd tries one machine at a time with another program and keeps what is better, a dry run for each. On 150 made-up days with three machines
+  that was the same as trying every combination on 148, at most 0.04 dearer on the others, with up to 7 dry runs. After a
+  minute no further one is begun, and the best so far counts.
+- Without EMHASS there is no choice to make: `programs` still says until when each one is possible.
 
 ## One after the other
 
@@ -214,11 +242,11 @@ Of these machines only one runs at a time, from its start to its end, to the min
 | Topic | Payload |
 |---|---|
 | `flexd/devices/<source>/dishwasher/announce` | empty, or JSON with `program`, `ready_by`, `not_before`, `after`, `transfer_min` |
-| `flexd/devices/<source>/dishwasher/set` | the time: `02:15`, ISO 8601 or `now` |
+| `flexd/devices/<source>/dishwasher/set` | the time: `02:15`, ISO 8601 or `now`; or `{"start": "02:15", "program": "eco"}` |
 | `flexd/devices/<source>/dishwasher/running` | empty, or JSON with `started_at`, `program` |
 | `flexd/devices/<source>/dishwasher/done`, `.../cancel` | empty |
 | `flexd/devices/<source>/dishwasher/error` | from flexd: why it refused |
-| `flexd/plan/devices/dishwasher/phase`, `.../start_at`, `.../latest_start`, `.../waits_for` | from flexd, retained. `phase` is `none` without a need |
+| `flexd/plan/devices/dishwasher/phase`, `.../program`, `.../start_at`, `.../latest_start`, `.../waits_for` | from flexd, retained. `phase` is `none` without a need |
 | `flexd/plan/devices/dishwasher/need` | from flexd, retained: the newest need as JSON, as in REST |
 
 Send the commands without `retain`. The broker repeats retained ones at every connect, and flexd ignores what is

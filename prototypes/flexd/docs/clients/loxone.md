@@ -40,12 +40,15 @@ GET /simple/devices/dishwasher/state
 GET /simple/devices/dishwasher/start_at_in_min
 GET /simple/devices/dishwasher/latest_start_in_min
 GET /simple/devices/dishwasher/start_at
+GET /simple/devices/dishwasher/program
 ```
 
 - `state` is a word: `none`, `open` (waits), `set`, `running`, `done`, `cancelled`, `missed`.
 - The two `_in_min` values are whole minutes from now, so they are what you set as the machine's delay. `-1`
   means none. After `announce` it takes some seconds, sometimes minutes, until there is a start.
 - `start_at` is the same time as text with the date, `-` for none.
+- `program` is the one to choose at the machine. With `&program=any` behind the address of `announce` flexd picks it
+  ([which ones](../devices.md#any-program)).
 
 **A reminder** needs only two of them: when `start_at_in_min` reaches 0 while `state` is `open`, let Loxone send
 a message to start the machine. All machines at once, with buttons, are on

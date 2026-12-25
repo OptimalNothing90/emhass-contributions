@@ -48,6 +48,11 @@ class House(stand_in.House):
 
 def make_house(*machines: str) -> House:
     devices = [stand_in.device(name, [1000], step_min=1) for name in machines]
+    # flexd chooses between two programs of the first one
+    programs = {"auto": 3000, "eco": 1000}
+    devices[0]["programs"] = [
+        {"id": k, "profile_w": [w], "step_min": 1} for k, w in programs.items()
+    ]
     path = Path(tempfile.mkdtemp(prefix="flexd-stand-"))
     return House(path, devices, timestep_min=1, horizon_steps=60, stale_after_cycles=10)
 
@@ -187,7 +192,9 @@ def scenarios(house: House, client: Client, flexd) -> None:
     for machine in machines:
         doing(machine, client.waits)
         known(machine, "set")
-        say(f"  flexd: {machine} set to {house.view_of(machine)['start_at']}")
+        need = house.view_of(machine)
+        say(f"  flexd: {machine} set to {need['start_at']}, {need['program']}")
+    assert house.view_of("dishwasher")["program"] == "eco"  # and not the default
     for machine in machines:
         started_on_time(machine, at)
         known(machine, "running")

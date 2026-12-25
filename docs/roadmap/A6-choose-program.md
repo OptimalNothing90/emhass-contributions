@@ -47,3 +47,44 @@ the default. One minute after eight it says "missed" and does not mention that *
 - "Keep it small" holds: `simplify`, lines added and removed, review with `gpt-6.3-astra`.
 - The demo shows it: the dishwasher announced with "any program".
 - Changelog, version 0.3.0, tag, CI green.
+
+## Outcome
+
+2026-12-25, branch `feat/choose-program`, on top of M3, for flexd 0.3.0. The tag comes with A7 and B1.
+
+Loaded at 08:00, ready by 13:00, announced with `program: any`: "Best: classic at 11:00", and *eco* at 08:00 would cost 0.16
+more. At 08:02 a plain *eco* is still missed, but the answer names *classic* until 11:30, and the page has a button for it.
+
+- The need keeps the programs that will do, the schedule says which one is meant, and whoever reads the need gets both
+  together. Taking a time or reporting a start fixes the program, or the one that was named.
+- **The search.** The best plan so far is asked again with one machine on another program, until nothing saves any more or a
+  minute is over. On 150 made-up days with three machines that found the same as trying every combination on 148; the other
+  two were 0.022 and 0.035 dearer. It took up to 7 dry runs, mostly 4.
+- **What "any" may use**: every program that has a name, except one called `quick`; `any_programs` at the device says
+  otherwise. Dishwasher: eco, auto. Washing machine: eco, cotton. Dryer: cupboard.
+- `extra_cost` is the difference of the whole house between two dry runs, the same number as in `choices`. No second rule for
+  costs.
+- `set` and `running` take a `program` on every way in. Home Assistant and Node-RED send the program that was suggested; a Home
+  Connect machine gets it when the automation knows its key, else the phone says what to choose.
+
+Checks:
+
+- `python -m pytest -q`: `1465 passed, 1 skipped`; `tests/test_any_program.py` has a test for every line of "Done when" and one for each
+  finding of the review that could be reproduced.
+- Without `any`, 25 made-up households with chains, limits, set times and noise gave byte for byte the same requests and
+  starts as `main` before.
+- `bash tests/e2e/test_compose_smoke.sh` against EMHASS `v0.21.0`: `demo: start the dishwasher at ... with eco`, `E2E OK`.
+- `tests/e2e/check_day.py`, with one machine on `any`: `DAY OK`.
+- `run_home_assistant.py` and `run_node_red.py`: `flexd-stand-ha OK`, `flexd-stand-node-red OK`; the dishwasher got the program
+  flexd had chosen and not the default.
+- `simplify` with four readers: a second copy of three rules removed, no combination of programs asked twice. Review with
+  `gpt-6.3-astra`: 20 findings, all confirmed. The main one: program, start and price could come from different plans, or belong
+  to another program. Fixed, two of them by saying it in the guide (`choices` has up to three other programs; a dry run that has
+  begun is not cut off after the minute). Two more looks at the fixes found 10 and 3, all fixed; one of them concerned needs
+  without `any` (a run reported done came back to life when its program was corrected).
+- Source: +730/-159 lines. One new setting, `any_programs` per device, with a default: flexd cannot know which program
+  suits a full load.
+
+Not checked: a real machine; the real `home_connect` integration and the real Node-RED package (both stand-ins; the action
+`home_connect.set_program_and_options` is from Home Assistant's documentation); more than three machines with `any` at once; solve
+times on a Raspberry Pi.

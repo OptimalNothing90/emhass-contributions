@@ -17,17 +17,18 @@ other times. It uses the ports 8321 and 5000 and touches no other installation.
 docker compose -f docker-compose.demo.yml up -d --build
 ```
 
-Open `http://localhost:8321/`. The page has the car, sun, battery and one machine, a dishwasher. Say that it is loaded and when it has to be
-ready, and about half a minute later you see when to start it. The same from a terminal:
+Open `http://localhost:8321/`. The page has the car, sun, battery and one machine, a dishwasher. Choose "Any program", say
+that it is loaded and when it has to be ready, and about half a minute later you see which program to choose and when to
+start it. The same from a terminal:
 
 ```bash
 curl -X POST http://localhost:8321/api/v1/devices/dishwasher/announce \
-  -H "Content-Type: application/json" -d '{"source": "me", "ready_by": "07:00"}'
+  -H "Content-Type: application/json" -d '{"source": "me", "program": "any", "ready_by": "07:00"}'
 curl http://localhost:8321/api/v1/devices/dishwasher/explain
 ```
 
-`start_at` is `null` with `reason: planning` until the plan is there. The program is a typical `eco` of four hours, so
-`07:00` has to be further away than that; after three in the morning, take a later time. Take the demo away again:
+`start_at` is `null` with `reason: planning` until the plan is there. flexd chooses between a typical `eco` of four hours and
+an `auto` of two and a half, so `07:00` has to be further away than that; after four in the morning, take a later time. Take the demo away again:
 
 ```bash
 docker compose -f docker-compose.demo.yml down -v

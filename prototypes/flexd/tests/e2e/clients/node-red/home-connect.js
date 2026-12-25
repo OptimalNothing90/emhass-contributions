@@ -3,6 +3,8 @@
 const RUN_S = 60; // how long every program takes
 const LATE_S = 8;
 const KEY = { DISHWASHER: "Dishcare.Dishwasher.Program.Eco50", WASHER: "LaundryCare.Washer.Program.Cotton" };
+// what is chosen at the machine; flexd wants the other one of the dishwasher
+const SELECTED = { ...KEY, DISHWASHER: "Dishcare.Dishwasher.Program.Auto2" };
 const DELAY = { DISHWASHER: "BSH.Common.Option.StartInRelative", WASHER: "BSH.Common.Option.FinishInRelative" };
 const EXTRA = { key: "Dishcare.Dishwasher.Option.ExtraDry", value: true };
 
@@ -62,7 +64,7 @@ module.exports = function (RED) {
             const what = config.operationId || msg.operationId;
             try {
                 if (what === "get_selected_program")
-                    msg.payload = { data: { key: KEY[m.haid], options: [EXTRA, { key: DELAY[m.haid], value: 7200 }, { key: "Dishcare.Dishwasher.Option.ReadOnly", value: 1 }] } };
+                    msg.payload = { data: { key: SELECTED[m.haid], options: [EXTRA, { key: DELAY[m.haid], value: 7200 }, { key: "Dishcare.Dishwasher.Option.ReadOnly", value: 1 }] } };
                 else if (what === "get_available_program" && msg.programkey === KEY[m.haid])
                     msg.payload = { data: { key: msg.programkey, options: [{ key: DELAY[m.haid] }, { key: EXTRA.key }] } };
                 else if (what === "start_program") { start(m, msg.body.data); msg.payload = undefined; }

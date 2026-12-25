@@ -115,6 +115,7 @@ class State(StrEnum):
 
 
 LIVE = (State.OPEN, State.SET, State.RUNNING)
+ANY = "any"  # instead of the name of a program: flexd chooses
 
 
 class ProgramNeed(BaseModel):
@@ -128,6 +129,9 @@ class ProgramNeed(BaseModel):
     source: str = Field(pattern=ID_PATTERN)
     program: Program
     chosen: bool = False  # somebody named the program, it is not just the usual one
+    # the programs that will do, until the household has decided. While the need is open,
+    # `program` is the one of the schedule in force, see suggested()
+    options: list[Program] = []
     ready_by: AwareDatetime
     not_before: AwareDatetime | None = None
     # the need this one has to wait for, and the minutes to move the load over
@@ -187,6 +191,20 @@ class ProgramNeed(BaseModel):
         """The household has decided: no plan moves it."""
         return self.is_live and self.state is not State.OPEN
 
+    def on(self, program: Program) -> "ProgramNeed":
+        """With this program and no other choice."""
+        return self.model_copy(update={"program": program, "options": []})
+
+    @property
+    def variants(self) -> list["ProgramNeed"]:
+        """One for each program it may run with."""
+        return [self.on(p) for p in self.options] or [self]
+
+    def still_fitting(self, now: datetime) -> list["ProgramNeed"]:
+        """The variants whose last moment, which lasts a minute, is not over."""
+        found = [(v, v.latest_start) for v in self.variants]
+        return [v for v, latest in found if latest and latest + JUST_NOW >= now]
+
     @property
     def planned(self) -> tuple:
         """What a plan depends on; equal tuples can be planned alike."""
@@ -200,7 +218,7 @@ class ProgramNeed(BaseModel):
             self.transfer,
             self.blocked,
             tuple(self.quiet),
-            self.program.model_dump_json(),
+            *(v.program.model_dump_json() for v in self.variants),
         )
 
     @property
@@ -213,8 +231,15 @@ class ProgramNeed(BaseModel):
 
     @property
     def latest_start(self) -> datetime | None:
-        """The last moment to be ready in time, an upper bound and no reservation. None
-        when quiet windows, `not_before` and the need before it leave no moment at all."""
+        """The last moment to be ready in time, an upper bound and no reservation: with
+        the program that can wait longest, when there is a choice. None when quiet
+        windows, `not_before` and the need before it leave no moment at all."""
+        found = (v.latest_with_program for v in self.variants)
+        return max(filter(None, found), default=None)
+
+    @property
+    def latest_with_program(self) -> datetime | None:
+        """latest_start with `program` and no other."""
         latest = latest_start(self.ready_by, self.program.duration, self.quiet)
         if self.earliest is not None and latest < self.earliest:
             return None
@@ -223,12 +248,15 @@ class ProgramNeed(BaseModel):
     @property
     def latest_useful(self) -> datetime:
         """The last start that also leaves the next one in the chain its time."""
+        if self.options:
+            return max(v.latest_useful for v in self.variants)
         ready = min(self.ready_by, self.due or self.ready_by)
         return latest_start(ready, self.program.duration, self.quiet)
 
     def may_start(self, at: datetime) -> bool:
-        """Would a run from `at` on be in time and outside every quiet window?"""
-        earliest, latest = self.earliest or at, self.latest_start
+        """Would a run of `program` from `at` on be in time and outside every quiet
+        window?"""
+        earliest, latest = self.earliest or at, self.latest_with_program
         return (
             self.blocked is None
             and latest is not None
@@ -261,7 +289,10 @@ def settle(need: ProgramNeed, now: datetime) -> ProgramNeed:
         # the last moment lasts a minute: nobody hears of it before it has begun
         if latest is None or latest + JUST_NOW < now:
             ended = max(latest or need.announced_at, need.announced_at)
-            return need.model_copy(update={"state": State.MISSED, "ended_at": ended})
+            # the one that could wait longest was the last one to be suggested
+            last = [v.program for v in need.variants if v.latest_with_program == latest]
+            over = {"state": State.MISSED, "ended_at": ended, "program": last[0]}
+            return need.model_copy(update=over)
     elif need.state is State.SET and need.chosen_start + JUST_NOW < now:
         unknown = need.model_copy(update={"execution_unknown": True})
         if now < need.end:
@@ -272,6 +303,18 @@ def settle(need: ProgramNeed, now: datetime) -> ProgramNeed:
         # the duration is the longest the program takes
         return need.model_copy(update={"state": State.DONE, "ended_at": need.end})
     return need
+
+
+def suggested(
+    need: ProgramNeed, programs: dict[str, str], now: datetime
+) -> ProgramNeed:
+    """Where flexd may choose, `program` is that of the schedule (`programs`: need id ->
+    program), else the first one that still fits at `now`."""
+    if need.state is not State.OPEN or not need.options:
+        return need
+    fitting = [v.program for v in need.still_fitting(now)] or need.options
+    named = [p for p in fitting if p.id == programs.get(need.id)]
+    return need.model_copy(update={"program": (named or fitting)[0]})
 
 
 def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:

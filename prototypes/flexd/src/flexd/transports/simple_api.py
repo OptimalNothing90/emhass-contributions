@@ -113,14 +113,18 @@ def create_simple_router(actions: Actions) -> APIRouter:
         return PlainTextResponse("1", 201 if new else 200)
 
     @router.post("/devices/{device}/set")
-    def set_start(device: str, start: str):
-        actions.set_start(device, start)
+    def set_start(device: str, start: str, program: str | None = None):
+        actions.set_start(device, start, program=program)
         return "1"
 
     @router.post("/devices/{device}/running")
-    def running(device: str, source: str = Query(pattern=ID_PATTERN)):
+    def running(
+        device: str,
+        source: str = Query(pattern=ID_PATTERN),
+        program: str | None = None,
+    ):
         """`late` when it will not be ready in time."""
-        run = actions.running(device, source=source)
+        run = actions.running(device, source=source, program=program)
         return "late" if run["misses_ready_by"] else "1"
 
     @router.post("/devices/{device}/power")
@@ -159,7 +163,7 @@ def create_simple_router(actions: Actions) -> APIRouter:
             )
         if value == "state":
             return need.get("state") or "none"
-        if value in ("reason", "waits_for"):
+        if value in ("program", "reason", "waits_for"):
             return need.get(value) or "-"
         raise HTTPException(404, detail="unknown value")
 

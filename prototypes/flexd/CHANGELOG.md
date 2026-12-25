@@ -3,7 +3,9 @@
 How to update: [Quickstart, Update](docs/quickstart.md#update). Files of the version before are read.
 Going back to 0.1.0 keeps the demands of your clients. Machines, their runs and evcc's cars are unknown there and gone as
 soon as 0.1.0 writes its files. Going back from 0.3.0 to 0.2.0 loses demands with a `name`, which are the cars entered on
-the page or by an agent; enter them again.
+the page or by an agent; enter them again. The same goes for a machine that waits with
+`program: any`. Remove `any_programs` from saved devices first: 0.2.0 skips such a device, and forgets it as soon as it saves
+another one.
 
 ## 0.3.0
 
@@ -14,6 +16,12 @@ the page or by an agent; enter them again.
 - `GET /api/v1/status` has `house`, `cars` and `evcc`, `GET /api/v1/timeline` has `flows`. A demand may have a `name`.
   In the timeline one of evcc's cars is one row, also while it charges by force. MCP's `overview` lists cars under `cars` and
   no longer under `energy_needs`.
+- **Any program**: announce a machine with `program: any`, and flexd finds the program as well as the time, among those
+  the device allows ([guide](docs/devices.md#any-program)). On the page, over REST, MQTT, the simple API, for agents, and in
+  the files for Home Assistant and Node-RED. Without `any` everything is planned as before.
+- When it is too late for a program, the answer names the ones that still fit.
+- `set` and `running` take a `program` when it is another one than flexd knows. Every need has `program` at the top and
+  `programs`; MQTT has a topic `program` per device, the simple API a value.
 - The demo has sun, a battery and a car.
 
 ## 0.2.0 (2026-12-25)
