@@ -489,7 +489,7 @@ def test_a_day_of_new_solves_with_a_noisy_forecast(tmp_path):
     assert set(started) == set(names)
     for name in names:
         view = house.view_of(name)
-        assert view["state"] == "done" and not view["misses_ready_by"]
+        assert view["state"] == "probably-done" and not view["misses_ready_by"]
         assert abs(started[name] - shown[name]) < STEP
     assert moves <= 2
 

@@ -130,7 +130,7 @@ def test_a_run_reported_late_is_confirmed_with_a_full_history(tmp_path, monkeypa
         house.report("running", "c", source="home")
         house.report("done", "c")
     house.report("running", "a", source="home", started_at=local(5).isoformat())
-    assert house.view_of("a")["state"] == "done"
+    assert house.view_of("a")["state"] == "probably-done"
 
 
 def test_a_plan_at_part_power_is_refused_for_a_small_load_too(tmp_path):

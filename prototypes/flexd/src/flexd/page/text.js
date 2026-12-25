@@ -7,7 +7,7 @@ export const TEXT = {
     minutes: "{0} min", hours: "{0} h {1} min", full_hours: "{0} h", days: "{0} days", kwh: "{0} kWh", watts: "{0} W", kw: "{0} kW",
     // states
     none: "not loaded", open: "waiting", set: "time taken", running: "running", done: "done",
-    cancelled: "not today", missed: "too late",
+    cancelled: "not today", missed: "too late", "probably-done": "probably done", unconfirmed: "not confirmed",
     // today
     no_machines: "No machine yet.", add_first: "Add the first machine", ready_by: "Ready by",
     ready_by_rule: "Ready by (empty: as usual)", program: "Program", loaded: "It is loaded",
@@ -62,7 +62,7 @@ export const TEXT = {
     with_course: "with its course of power", add_program: "Another program", usual: "Usual program", any_why: "Which of them may flexd choose from when you say \"Any program\"? A quick one is no replacement for a full load.",
     own_rules: "Times of its own, by the hour it is loaded", loaded_from: "Loaded from", loaded_to: "to", add_rule: "Another time",
     watch_only: "Only watch, it is started by hand", watch_why: "flexd suggests no time. It needs a power meter at the machine, and says when it runs and until when.",
-    quiet_times: "Quiet times", quiet_why: "It does not run then. For a dryer the night is a good idea.", from: "From", to: "To",
+    quiet_times: "Quiet times", quiet_why: "It does not run then. For a dryer the night is a good idea.", night_why: "Without its quiet night this dryer can be planned while everybody sleeps. Dryers can catch fire, and at night nobody notices. Save it all the same?", from: "From", to: "To",
     add_quiet: "Add a quiet time", save: "Save",
     seen_programs: "Seen by the power meter", seen_runs: "{0} times", this_was: "This was the program", own_course_counts: "your own course of power counts",
     // health
@@ -82,7 +82,7 @@ export const TEXT = {
     at: "{0} Uhr", tomorrow: "morgen {0} Uhr", on_day: "{1}, {0} Uhr", now: "jetzt", in: "in {0}", ago: "vor {0}",
     minutes: "{0} min", hours: "{0} h {1} min", full_hours: "{0} h", days: "{0} Tagen", kwh: "{0} kWh", watts: "{0} W", kw: "{0} kW",
     none: "nicht beladen", open: "wartet", set: "Zeit eingestellt", running: "läuft", done: "fertig",
-    cancelled: "heute nicht", missed: "zu spät",
+    cancelled: "heute nicht", missed: "zu spät", "probably-done": "vermutlich fertig", unconfirmed: "nicht bestätigt",
     no_machines: "Noch kein Gerät.", add_first: "Erstes Gerät anlegen", ready_by: "Fertig bis",
     ready_by_rule: "Fertig bis (leer: wie üblich)", program: "Programm", loaded: "Ist beladen",
     planning: "flexd sucht eine gute Zeit. Das dauert etwa zehn Sekunden, manchmal einige Minuten.",
@@ -133,7 +133,7 @@ export const TEXT = {
     with_course: "mit Leistungsverlauf", add_program: "Weiteres Programm", usual: "Übliches Programm", any_why: "Welche darf flexd nehmen, wenn du „Beliebiges Programm“ wählst? Ein Kurzprogramm ersetzt keine volle Beladung.",
     own_rules: "Eigene Zeiten, je nach Stunde des Beladens", loaded_from: "Beladen von", loaded_to: "bis", add_rule: "Weitere Zeit",
     watch_only: "Nur zusehen, es wird von Hand gestartet", watch_why: "flexd schlägt keine Zeit vor. Es braucht einen Stromzähler am Gerät und sagt, wann es läuft und bis wann.",
-    quiet_times: "Ruhezeiten", quiet_why: "Dann läuft es nicht. Beim Trockner ist die Nacht eine gute Wahl.", from: "Von", to: "Bis",
+    quiet_times: "Ruhezeiten", quiet_why: "Dann läuft es nicht. Beim Trockner ist die Nacht eine gute Wahl.", night_why: "Ohne seine Nachtruhe kann dieser Trockner eingeplant werden, während alle schlafen. Trockner können in Brand geraten, und nachts merkt es niemand. Trotzdem so speichern?", from: "Von", to: "Bis",
     add_quiet: "Ruhezeit hinzufügen", save: "Speichern",
     seen_programs: "Vom Stromzähler gesehen", seen_runs: "{0}-mal", this_was: "Das war das Programm", own_course_counts: "dein eigener Leistungsverlauf zählt",
     all_good: "Alles läuft.", problem: "Hier stimmt etwas nicht", what_to_do: "Was zu tun ist", details: "Einzelheiten von flexd (englisch)",
@@ -155,6 +155,8 @@ export const TEXT = {
     text_stale_inputs: "Die Prognosen für den Plan fehlen oder sind veraltet.",
     fix_stale_inputs: "Sieh nach dem Programm, das die Prognosen schreibt (runtime_params_provider).",
     text_stale: "Der letzte Plan ist zu alt.",
+    text_car: "evcc bekommt für seine Autos keinen Plan und lädt sie wie ohne flexd.",
+    fix_car: "Der Grund steht in den Einzelheiten, und docs/evcc.md sagt, was hilft.",
     fix_stale: "Plane jetzt neu. Bleibt es dabei, hilft das Log von flexd.",
   },
 };

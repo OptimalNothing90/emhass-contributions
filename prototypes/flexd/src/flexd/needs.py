@@ -135,6 +135,8 @@ class ProgramNeed(BaseModel):
     options: list[Program] = []
     ready_by: AwareDatetime
     not_before: AwareDatetime | None = None
+    # which of the two somebody has said; the others are from the rules
+    said: list[Literal["ready_by", "not_before"]] = []
     # the need this one has to wait for, and the minutes to move the load over
     after: str | None = Field(default=None, pattern=ID_PATTERN)
     transfer_min: float = Field(default=TRANSFER_MIN, ge=0, le=MAX_DURATION_MIN)
@@ -337,11 +339,16 @@ def suggested(
 
 
 def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
-    """The needs, in order of announcement, with what the ones before and after them in a
-    chain mean for them. While both ends are open the planner places them together
-    (flexd.joint)."""
-    by_id = {n.id: n for n in needs}
-    for need in needs:
+    """The needs, in order of announcement but each behind the one it waits for, with what
+    the ones before and after them in a chain mean for them. While both ends are open the
+    planner places them together (flexd.joint)."""
+    known_ids, by_id = {n.id for n in needs}, {}
+    left = list(needs)
+    while left:
+        free = [n for n in left if n.after not in known_ids - by_id.keys()] or left
+        by_id |= {n.id: n for n in free}
+        left = [n for n in left if n.id not in by_id]
+    for need in list(by_id.values()):
         first = by_id.get(need.after) if need.after else None
         if first is None or need.state is not State.OPEN:
             continue  # it ended days ago, or the household has decided

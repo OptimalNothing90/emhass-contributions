@@ -615,9 +615,10 @@ class EvccOptimizer:
     def said(self, now: datetime) -> dict:
         """Where evcc is, when it asked last, and why it got no answer."""
         at = self.status["last_request"]
+        asks = at is not None and now - at <= DEMAND_TTL
         return {
             "last_request": at and self._actions.devices.iso(at),
-            "problem": self.status.get("problem"),
+            "problem": self.status.get("problem") if asks else None,
             "page": self._evcc.page,
         }
 

@@ -76,7 +76,7 @@ charges with the minimum then, a little more than planned.
 
 ## When flexd refuses
 
-evcc logs the text, and `GET /api/v1/evcc` has it in `problem`. evcc goes on with its last plan for up to 30
+evcc logs the text, `GET /api/v1/evcc` has it in `problem`, and the page shows it as a problem of the house. evcc goes on with its last plan for up to 30
 minutes and then charges as if there were no optimizer.
 
 | Text | What to do |

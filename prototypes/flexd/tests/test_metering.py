@@ -348,8 +348,9 @@ def test_a_machine_started_by_hand_is_known(tmp_path):
         need = house.view_of("washer")
         if need and (not states or states[-1][0] != need["state"]):
             states.append((need["state"], at))
-    (running, seen), (done, _) = states
-    assert (running, done) == (State.RUNNING, State.DONE)
+    (_, seen), *_ = states
+    # its time is up before twenty minutes of rest have shown that it is over
+    assert [s for s, _ in states] == ["running", "probably-done", "done"]
     assert seen - begin < timedelta(minutes=11)  # known once it has drawn 10 Wh
     need = house.view_of("washer")
     assert need["source"] == "meter"

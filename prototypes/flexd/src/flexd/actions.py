@@ -230,7 +230,7 @@ class Actions:
 
     # -- machines --------------------------------------------------------------------
     def save_device(
-        self, device: str, definition: dict, **how: bool
+        self, device: str, definition: dict, **how: bool | str | None
     ) -> tuple[dict, bool]:
         """(device, is it new). `how`: see DeviceManager.save_device."""
         return self.devices.save_device(device, definition, now=self.clock(), **how)
@@ -241,8 +241,10 @@ class Actions:
 
     @staticmethod
     def device_types() -> dict[str, dict]:
-        """The machines flexd knows: what a definition with nothing but the type becomes."""
-        return {kind: as_json(DeviceDefinition(type=kind)) for kind in DEVICE_TYPES}
+        """The machines flexd knows: what a definition with nothing but the type becomes,
+        and the `safety` of the type."""
+        known = {kind: DeviceDefinition(type=kind) for kind in DEVICE_TYPES}
+        return {k: as_json(d) | {"safety": d.safety} for k, d in known.items()}
 
     async def wait_for_times(
         self,
@@ -481,10 +483,24 @@ class Actions:
         }
 
     def announce(self, device: str, *, source: str, **wishes) -> tuple[dict, bool]:
-        """(need, is it new)."""
+        """(need, is it new). `announced` in it says whether this was `new`, has `changed`
+        the need that was there, or left it `unchanged`."""
         now = self.clock()
-        need, new = self.devices.announce(device, source=source, now=now, **wishes)
-        return self.devices.describe(need, now), new
+        need, how = self.devices.announce(device, source=source, now=now, **wishes)
+        return self.devices.describe(need, now) | {"announced": how}, how == "new"
+
+    @staticmethod
+    def announced_since(said: dict, now: dict) -> str:
+        """`announced` for somebody who has waited for the times: `changed-since` when
+        another one has announced other wishes meanwhile."""
+
+        def wishes(need: dict) -> list:
+            chosen_by_flexd = need["state"] == "open" and need["programs"]
+            keys = "ready_by", "not_before", "after", "transfer_min"
+            return [None if chosen_by_flexd else need["program"], *map(need.get, keys)]
+
+        same = wishes(said) == wishes(now)
+        return said["announced"] if same else "changed-since"
 
     def reading(self, device: str, watts: float, at: str | None = None) -> None:
         """What the machine's meter says it draws, since `at` or now."""
@@ -680,7 +696,7 @@ class Actions:
         now, iso, cycle = self.clock(), self.devices.iso, self.scheduler
         state, made_at = self.state(now), self.view.adopted_at
         emhass = "ok" if self._driver is None else await self._driver.reach()
-        cars = self.list_cars()
+        cars, evcc = self.list_cars(), self.evcc and self.evcc.said(now)
         # it may have gone since the last cycle
         wrong = "down" if emhass == "down" else state
         return {
@@ -688,7 +704,7 @@ class Actions:
             "timezone": self.devices.timezone,
             "state": state,
             "emhass": emhass,
-            "problem": problem(wrong, cycle),
+            "problem": problem(wrong, cycle, evcc),
             "cycle": {
                 "at": iso(cycle.last_at),
                 "result": cycle.last_result,
@@ -698,7 +714,7 @@ class Actions:
             and {"made_at": iso(made_at), "usable_until": iso(self.view.usable_until)},
             "house": at_the_moment(self._timeline(cars), now),
             "cars": cars,
-            "evcc": self.evcc and self.evcc.said(now),
+            "evcc": evcc,
         }
 
     def timeline(self) -> dict:

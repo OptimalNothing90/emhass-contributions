@@ -7,6 +7,8 @@ whoever says so. `source` records who announced it.
 """
 
 import contextlib
+import hashlib
+import json
 import logging
 import threading
 from collections.abc import Container
@@ -19,10 +21,11 @@ from pydantic import ValidationError
 
 from flexd.config import DeadlineRule, DeviceDefinition, TemplateDefinition
 from flexd.device_types import SMALL_LOADS
-from flexd.errors import Conflict, Invalid, Unknown
+from flexd.errors import ChangedSince, Conflict, Invalid, Unknown
 from flexd.learned import Group, Learned, choose, is_like, recognise
 from flexd.localtime import (
     RuleConflict,
+    earliest_start,
     match_rule,
     next_local,
     parse_when,
@@ -58,6 +61,12 @@ def as_json(device: DeviceDefinition) -> dict:
     return device.model_dump(mode="json", exclude_none=True)
 
 
+def version_of(device: DeviceDefinition) -> str:
+    """Another one after every change."""
+    text = json.dumps(as_json(device), sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
 def in_short(exc: ValidationError) -> str:
     """Where and what, without repeating the input."""
     return "; ".join(
@@ -78,6 +87,14 @@ def programs_in_short(definition: dict) -> list[dict]:
     ]
 
 
+def said_state(need: ProgramNeed) -> str:
+    """The state for people: `done` only when somebody or a meter has said so. For the plan
+    the machine is free either way."""
+    if not need.ended_by_clock:
+        return need.state
+    return "unconfirmed" if need.execution_unknown else "probably-done"
+
+
 def _phase(
     need: ProgramNeed, start: datetime | None, reason: str | None, now: datetime
 ) -> str:
@@ -87,7 +104,7 @@ def _phase(
     if need.execution_unknown:
         return "unconfirmed"
     if need.state is not State.OPEN:
-        return need.state
+        return said_state(need)
     if start is None:
         return "planning" if reason == PLANNING else "no-time"
     return "suggested" if start > now else "now"
@@ -198,22 +215,36 @@ class DeviceManager:
         now: datetime,
         keep: bool = False,
         only_new: bool = False,
+        version: str | None = None,
     ) -> tuple[dict, bool]:
         """(device, is it new). Takes the place of the one before, or with `only_new` of
         none; `keep`: what is left out stays as it is instead of going back to its
-        default. A need that is under way keeps the program it was announced with."""
+        default. `version`: the one that was read before it was changed; ChangedSince when
+        there is another by now. A need that is under way keeps the program it was
+        announced with."""
         with self._lock:
             self._check_saved(device_id)
             if only_new and device_id in self._saved:
                 raise Conflict(f"there is a device {device_id!r} already")
+            there = self._saved.get(device_id)
+            if version is not None and (there is None or version != version_of(there)):
+                raise ChangedSince(
+                    f"{device_id} was changed by somebody else meanwhile; read it again"
+                )
             if keep and device_id in self._saved:
                 before = as_json(self._saved[device_id])
                 other_type = definition.get("type", before.get("type")) != before.get(
                     "type"
                 )
-                if other_type:  # brings its own programs
+                if other_type:  # brings its own programs, and times nobody has changed
                     before.pop("programs", None)
                     before.pop("any_programs", None)
+                    kind, usual = before.get("type"), {"quiet": []}
+                    if kind:
+                        usual = as_json(DeviceDefinition(type=kind))
+                    for key in ("quiet", "deadline_rules"):
+                        if before.get(key) == usual.get(key):
+                            before.pop(key, None)
                 if other_type or "programs" in definition:
                     before.pop("default_program", None)
                 definition = before | definition
@@ -285,6 +316,8 @@ class DeviceManager:
             # "file": described in flexd.yaml and read-only here
             "origin": "file" if d.id in self._from_file else "saved",
             "definition": as_json(d),
+            "version": version_of(d),
+            "safety": d.safety,
         }
 
     @contextmanager
@@ -309,10 +342,12 @@ class DeviceManager:
         not_before: str | None = None,
         after: str | None = None,
         transfer_min: float | None = None,
-    ) -> tuple[ProgramNeed, bool]:
-        """(need, is it new). Times are ISO 8601 with an offset or HH:MM. `after`: it is
-        loaded with what comes out of that device or need, `transfer_min` later. While the
-        device has a need that has not ended, pressing again changes nothing."""
+    ) -> tuple[ProgramNeed, str]:
+        """(need, "new", "changed" or "unchanged"). Times are ISO 8601 with an offset or
+        HH:MM. `after`: it is loaded with what comes out of that device or need,
+        `transfer_min` later. While the device has a need that waits, announcing again
+        changes what is said this time; the button pressed twice says nothing new. What
+        somebody has decided on stays."""
         with self._changing(now):
             defn = self._device(device_id)
             if defn.watch_only:
@@ -321,13 +356,22 @@ class DeviceManager:
             chosen = options[0] if options else self._program(defn, program)
             first = after and self._before(device_id, after, now)
             last = self._newest(device_id, now)
-            if last is not None and last.is_live:
-                return last, False
-            opens, finish = self._times(defn, ready_by, not_before, now)
-            chain = {"after": first or None}
+            said: dict = {}
+            if program is not None:
+                said |= {"program": chosen, "options": options, "chosen": not options}
+            if first:
+                said["after"] = first.id
             if transfer_min is not None:
-                chain["transfer_min"] = transfer_min
-            try:
+                said["transfer_min"] = transfer_min
+            if last is not None and last.is_live:
+                return self._announce_again(
+                    last, said, first, ready_by, not_before, now
+                )
+            opens, finish = self._times(defn, ready_by, not_before, now)
+            times = {"ready_by": ready_by, "not_before": not_before}
+            said["said"] = [k for k, v in times.items() if v is not None]
+            chain = {k: said[k] for k in ("after", "transfer_min", "said") if k in said}
+            with self._refusing():
                 need = self._new(
                     defn,
                     chosen,
@@ -335,32 +379,114 @@ class DeviceManager:
                     now,
                     ready_by=finish,
                     not_before=opens,
-                    chosen=program is not None and not options,
+                    chosen=said.get("chosen", False),
                     options=options,
                     **chain,
                 )
-            except ValidationError as exc:
-                raise Invalid(in_short(exc)) from exc
-            if need.latest_start is None:
-                what = (
-                    f"none of {', '.join(p.id for p in options)} fits"
-                    if options
-                    else f"{chosen.id} takes {chosen.duration} and does not fit"
-                )
-                raise Invalid(
-                    f"{what} between not_before {self.iso(opens)} and ready_by "
-                    f"{self.iso(finish)}"
-                    + (" outside the quiet windows" if need.quiet else "")
-                    + self._way_out(need, now)
-                )
+            if first:
+                need = need.model_copy(update=self._by_the_rules(need, first, now))
+            self._check_possible(need, now)
             too_late = need.latest_start < now
             if too_late and last is not None and last.state is State.MISSED:
                 if last.ready_by == need.ready_by:
-                    return last, False  # pressed again, and still too late
-            return self._registry.add_program_need(need, now, self._defs), True
+                    return last, "unchanged"  # pressed again, and still too late
+            return self._registry.add_program_need(need, now, self._defs), "new"
 
-    def _before(self, device_id: str, target: str, now: datetime) -> str:
-        """The id of the need that has to be over first."""
+    def _announce_again(
+        self,
+        last: ProgramNeed,
+        said: dict,
+        first: ProgramNeed | None,
+        ready_by: str | None,
+        not_before: str | None,
+        now: datetime,
+    ) -> tuple[ProgramNeed, str]:
+        if ready_by is not None:
+            _, said["ready_by"] = self.times(ready_by, None, now)
+        if not_before is not None:
+            said["not_before"] = parse_when(not_before, now, self._tz)
+        times = ["ready_by", "not_before"]
+        said["said"] = [k for k in times if k in said or k in last.said]
+        with self._refusing():
+            ProgramNeed.model_validate(last.model_dump() | said)
+        new = {k: v for k, v in said.items() if getattr(last, k) != v}
+        if "options" in new:  # the one that is shown is not the one that is stored
+            new["program"] = said["program"]
+        elif said.get("options"):
+            new.pop("program", None)  # flexd has chosen another one of them
+        if last.state is not State.OPEN or not new:
+            return last, "unchanged"
+        if new.keys() <= {
+            "chosen",
+            "said",
+        }:  # the usual one, or the usual hour, by name
+            return self._registry.update_program_need(last.id, now, **new), "unchanged"
+        quiet = self._device(last.device).quiet
+        finish = new.get("ready_by", last.ready_by)
+        new["quiet"] = dated_quiet(quiet, self._tz, now, finish)
+        with self._refusing():
+            need = ProgramNeed.model_validate(last.model_dump() | new)
+        if first := first or need.after and self._find(need.after, now):
+            new |= self._by_the_rules(need, first, now)
+            need = need.model_copy(update=new)
+        self._check_possible(need, now)
+        return self._registry.update_program_need(last.id, now, **new), "changed"
+
+    def _by_the_rules(
+        self, need: ProgramNeed, first: ProgramNeed, now: datetime
+    ) -> dict:
+        """The times of a need that waits for `first`, as far as nobody has said them: by
+        the rule for the hour it was announced at, and when they do not leave it the time,
+        for the hour at which it is loaded with what comes out of `first`."""
+        if "ready_by" in need.said:
+            return {}
+        defn, times = self._device(need.device), {}
+        loaded = self._over(first, now) + need.transfer
+        for hour in (need.announced_at, loaded):
+            opens, finish = self._times(defn, None, None, hour)
+            if "not_before" in need.said:
+                opens = need.not_before
+            quiet = dated_quiet(defn.quiet, self._tz, now, finish)
+            times = {"not_before": opens, "ready_by": finish, "quiet": quiet}
+            latest = need.model_copy(update=times).latest_start
+            if latest is not None and latest >= loaded:
+                break
+        return times
+
+    @staticmethod
+    @contextmanager
+    def _refusing():
+        try:
+            yield
+        except ValidationError as exc:
+            raise Invalid(in_short(exc)) from exc
+
+    def _check_possible(self, need: ProgramNeed, now: datetime) -> None:
+        if need.latest_start is not None:
+            return
+        what = (
+            f"none of {', '.join(p.id for p in need.options)} fits"
+            if need.options
+            else f"{need.program.id} takes {need.program.duration} and does not fit"
+        )
+        raise Invalid(
+            f"{what} between not_before {self.iso(need.not_before)} and ready_by "
+            f"{self.iso(need.ready_by)}"
+            + (" outside the quiet windows" if need.quiet else "")
+            + self._way_out(need, now)
+        )
+
+    @staticmethod
+    def _over(need: ProgramNeed, now: datetime) -> datetime:
+        """When it can be over at the earliest."""
+        if need.ended_at or need.end:
+            return need.ended_at or need.end
+        opens = max(now, need.earliest or now)
+        lengths = [v.program.duration for v in need.variants]
+        return min(earliest_start(opens, d, need.quiet) + d for d in lengths)
+
+    def _before(self, device_id: str, target: str, now: datetime) -> ProgramNeed:
+        """The need that has to be over first."""
         need = first = self._require(target, now)
         if first.state in (State.CANCELLED, State.MISSED):
             raise Invalid(f"{first.device} was {first.state}; announce it first")
@@ -369,7 +495,7 @@ class DeviceManager:
             if need.device == device_id and (need.is_live or need is first):
                 raise Invalid(f"{device_id} would wait for itself")
             need = house.get(need.after)
-        return first.id
+        return first
 
     def _device(self, device_id: str) -> DeviceDefinition:
         try:
@@ -625,6 +751,19 @@ class DeviceManager:
                 newest = self._newest(need.device, now)
                 need = newest if newest.is_live else need
                 if self._is_repeated(need, now, None if started_at is None else at):
+                    if started_at is None and need.ended_by_clock:
+                        # it takes longer than its program, says who stands beside it
+                        course = need.program.on_grid(BIN)
+                        more = self._with_more_time(
+                            need, need.actual_start, [round(w, 1) for w in course], now
+                        )
+                        need = self._registry.update_program_need(
+                            need.id,
+                            now,
+                            state=State.RUNNING,
+                            ended_at=None,
+                            program=more,
+                        )
                     if program is None or need.chosen and program == need.program.id:
                         return need
                     # another one may last longer, unless somebody has said that it is over
@@ -881,9 +1020,13 @@ class DeviceManager:
             need = self._require(target, now)
             if need.state is State.CANCELLED:
                 return need
-            if not need.is_live:
+            if not (need.is_live or need.ended_by_clock):
                 raise Conflict(f"{need.id} is {need.state}")
-            over = {"state": State.CANCELLED, "ended_at": now}
+            over = {
+                "state": State.CANCELLED,
+                "ended_at": now,
+                "execution_unknown": False,
+            }
             return self._registry.update_program_need(
                 need.id, now, **over, **self._named(need, None)
             )
@@ -954,7 +1097,7 @@ class DeviceManager:
             # chosen at the machine before its delay is set
             "program": program.id,
             "source": need.source,
-            "state": need.state,
+            "state": said_state(need),
             "phase": _phase(need, start, reason, now),
             # while open the suggestion, then the time that was taken or reported
             "start_at": self.iso(start),
@@ -967,13 +1110,12 @@ class DeviceManager:
             "ready_by": None if watched else self.iso(need.ready_by),
             "not_before": self.iso(need.not_before),
             "after": need.after,
+            "transfer_min": need.transfer_min,
             # its start holds only when this device is done by then and it is loaded
             "waits_for": need.waits_for,
             "chosen_start": self.iso(need.chosen_start),
             "actual_start": self.iso(need.actual_start),
             "ended_at": self.iso(need.ended_at),
-            # somebody or a power meter has said so; else its time was up
-            "end_is_known": need.reported_done,
             "misses_ready_by": need.misses_ready_by and not watched,
             "execution_unknown": need.execution_unknown,
             # by its power meter: "certain", "likely" or "unknown" program, what it can

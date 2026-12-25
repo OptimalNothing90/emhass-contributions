@@ -196,12 +196,16 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         definition: dict,
         response: Response,
         if_none_match: Literal["*"] | None = Header(default=None),
+        if_match: str | None = Header(default=None),
     ):
         """The whole definition, as in flexd.yaml: 201 for a new device, 200 otherwise.
         409 for one that flexd.yaml describes, and with `If-None-Match: *` for any that
-        exists."""
+        exists. 412 with `If-Match: <version>` when it was changed since it had that."""
         saved, new = actions.save_device(
-            device, definition, only_new=if_none_match is not None
+            device,
+            definition,
+            only_new=if_none_match is not None,
+            version=None if if_match is None else if_match.strip('"'),
         )
         response.status_code = 201 if new else 200
         return saved
@@ -253,15 +257,17 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
 
     @app.post("/api/v1/devices/{device}/announce", status_code=201)
     async def announce(device: str, body: AnnounceAndWait, response: Response):
-        """201 for a new need, 200 when the device already has one: that one is returned
-        unchanged. With `wait_s` the answer comes when it has a start or a reason, at
+        """201 for a new need, 200 when the device already has one. `announced` says whether
+        that was `changed` to what this body says, or is `unchanged`; `changed-since` when
+        somebody else has announced it differently while this one waited. With `wait_s` the answer comes when it has a start or a reason, at
         the latest after so many seconds."""
         wishes = body.model_dump(exclude={"wait_s"})
         # it writes to the disk; nobody else has to wait for that
         need, new = await run_in_threadpool(actions.announce, device, **wishes)
         if body.wait_s:
             await actions.wait_for_times(body.wait_s, need=need["id"])
-            need = actions.need(need["id"])
+            later = actions.need(need["id"])
+            need = later | {"announced": actions.announced_since(need, later)}
         if not new:
             response.status_code = 200
         return need

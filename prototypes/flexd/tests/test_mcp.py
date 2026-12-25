@@ -134,8 +134,10 @@ async def test_announcing_waits_for_the_time_and_solves_once(tmp_path):
         need = await ask("announce", device="washer", ready_by="17:00")
         assert need["start"].startswith("2026-07-06T1")
         assert len(house.driver.live) == 1
+        again = await ask("announce", device="washer", ready_by="17:00")
+        assert again["start"] == need["start"] and "nothing was" in again["note"]
         again = await ask("announce", device="washer", ready_by="12:00")
-        assert again["start"] == need["start"] and "nothing changed" in again["note"]
+        assert again["ready"] < "2026-07-06T12:01" and "changed" in again["note"]
 
 
 async def test_two_loads_at_once_share_a_solve(tmp_path):

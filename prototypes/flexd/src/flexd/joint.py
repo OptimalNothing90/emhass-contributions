@@ -309,7 +309,8 @@ class JointPlanner:
             stands = True
             if first is not None and first.state is State.OPEN:
                 # it followed from that one, and is as late as that one is
-                begins = out[first.id].start
+                shown = out.get(first.id)  # none yet when they were linked since
+                begins = shown and shown.start
                 stands = begins is not None
                 if stands:
                     begins = _near(begins, schedule.starts[first.id])

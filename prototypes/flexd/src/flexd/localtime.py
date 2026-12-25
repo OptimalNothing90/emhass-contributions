@@ -118,6 +118,15 @@ def latest_start(ready_by: datetime, duration: timedelta, blocks) -> datetime:
     return start
 
 
+def earliest_start(opens: datetime, duration: timedelta, blocks) -> datetime:
+    """`opens`, moved behind every quiet window that it would touch."""
+    start = opens
+    for a, b in sorted(blocks):
+        if start < b and a < start + duration:
+            start = b
+    return start
+
+
 # -- the household's rules: announced in this part of the day, ready by that hour
 # --------
 

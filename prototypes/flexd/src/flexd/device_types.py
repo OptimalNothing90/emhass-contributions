@@ -38,7 +38,7 @@ DEVICE_TYPES: dict[DeviceType, list[Program]] = {
     ],
 }
 
-# Times of a type, for a machine that has none of its own. Dryers do not run at night,
+# Times of a type; each one holds until the device has its own. Dryers do not run at night,
 # when a fire is hardest to notice (audits/2026-12-25-appliance-model.md has the source);
 # "ready by 06:30" would leave them no hour, so one that is loaded late has the next
 # morning too.
@@ -50,4 +50,10 @@ TYPE_TIMES: dict[str, dict] = {
             {"if_started_between": "17:00-05:00", "finish_by": "14:00"},
         ],
     }
+}
+
+# Quiet times that are there for safety, and what to tell somebody who removes them.
+SAFETY = {
+    "dryer": "Dryers can catch fire, and at night nobody notices: insurers and fire "
+    "brigades advise against running one while everybody sleeps or is out."
 }

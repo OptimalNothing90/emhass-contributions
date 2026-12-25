@@ -43,7 +43,8 @@ GET /simple/devices/dishwasher/start_at
 GET /simple/devices/dishwasher/program
 ```
 
-- `state` is a word: `none`, `open` (waits), `set`, `running`, `done`, `cancelled`, `missed`.
+- `state` is a word: `none`, `open` (waits), `set`, `running`, `done`, `cancelled`, `missed`,
+  `probably-done` (its time is up, nobody has said more) and `unconfirmed` (a time was taken, nobody has said that it was started).
 - The two `_in_min` values are whole minutes from now, so they are what you set as the machine's delay. `-1`
   means none. After `announce` it takes some seconds, sometimes minutes, until there is a start.
 - `start_at` is the same time as text with the date, `-` for none.

@@ -97,10 +97,12 @@ def test_a_dryer_does_not_run_at_night(tmp_path):
         house.report("cancel", "dryer")
 
 
-@pytest.mark.parametrize("own", ["quiet: []", "deadline_rules: []"])
+@pytest.mark.parametrize("own", ["quiet", "deadline_rules"])
 def test_own_times_win_over_the_type(tmp_path, own):
-    (dryer,) = bare(tmp_path, f"devices: [{{type: dryer, {own}}}]\n").devices
-    assert dryer.quiet == [] and not dryer.deadline_rules
+    """Each for itself: other rules do not open the night."""
+    (dryer,) = bare(tmp_path, f"devices: [{{type: dryer, {own}: []}}]\n").devices
+    assert bool(dryer.quiet) == (own != "quiet")
+    assert bool(dryer.deadline_rules) == (own != "deadline_rules")
 
 
 def test_own_programs_win_over_the_type(tmp_path):

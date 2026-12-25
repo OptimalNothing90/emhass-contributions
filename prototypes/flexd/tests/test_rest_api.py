@@ -432,7 +432,8 @@ def test_announce_can_wait_for_the_start(tmp_path):
         assert need.status_code == 201 and need.json()["start_at"]
         assert need.json()["name"] == "Washer"
         again = web.post(url, json={"source": "ha", "wait_s": 5})
-        assert (again.status_code, again.json()) == (200, need.json())
+        same = need.json() | {"announced": "unchanged"}
+        assert (again.status_code, again.json()) == (200, same)
         assert web.post(url, json={"source": "ha", "wait_s": 999}).status_code == 422
 
 

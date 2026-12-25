@@ -28,3 +28,9 @@ class Conflict(Refused):
     """It makes sense, but not now or not for this client."""
 
     status = 409
+
+
+class ChangedSince(Refused):
+    """Somebody else has changed it since this client has read it."""
+
+    status = 412

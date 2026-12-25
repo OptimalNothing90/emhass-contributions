@@ -930,3 +930,49 @@ def test_a_machine_that_is_only_watched(browser, tmp_path):
         washer.get_by_text("flexd is still learning this machine").wait_for()
         washer.get_by_text("Runs since 07:00, 20 min").wait_for()
         assert washer.get_by_role("button").count() == 0
+
+
+# -- what broke in a family week -----------------------------------------------------------
+
+
+def test_removing_a_dryers_quiet_night_asks(browser, tmp_path):
+    house = House(tmp_path, [])
+    house.actions.save_device("dryer", {"type": "dryer", "name": "Dryer"})
+
+    def quiet():
+        (dryer,) = house.actions.list_devices()
+        return dryer["definition"]["quiet"]
+
+    with visit(browser, house, at="#machines") as page:
+        asked, answers = [], [False, True]
+
+        def answer(dialog):
+            asked.append(dialog.message)
+            dialog.accept() if answers.pop(0) else dialog.dismiss()
+
+        page.on("dialog", answer)
+        page.get_by_role("button", name="Change", exact=True).click()
+        page.locator("#q0-from").fill("21:00")  # more quiet is no question
+        page.get_by_role("button", name="Save").click()
+        page.locator("#dryer-edit").click()
+        assert quiet() == ["21:00-06:00"] and asked == []
+        page.locator("#q0-drop").click()
+        page.get_by_role("button", name="Save").click()
+        assert "catch fire" in asked[0] and quiet() == ["21:00-06:00"]
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("Saved.").wait_for()
+        assert quiet() == []
+
+
+def test_two_people_change_a_machine_at_once(browser, tmp_path):
+    house = House(tmp_path, [])
+    house.actions.save_device("dryer", {"type": "dryer", "name": "Dryer"})
+    with visit(browser, house, at="#machines") as page:
+        page.get_by_role("button", name="Change", exact=True).click()
+        house.actions.save_device("dryer", {"quiet": ["20:00-07:00"]}, keep=True)
+        page.get_by_label("Name").fill("Towels")
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("changed by somebody else").wait_for()
+        (dryer,) = house.actions.list_devices()
+        assert dryer["name"] == "Dryer"
+        assert dryer["definition"]["quiet"] == ["20:00-07:00"]

@@ -31,18 +31,25 @@ PROBLEMS = {
         "The last plan is too old to be used.",
         "Plan now. If it stays like this, look at flexd's log.",
     ),
+    "car": (
+        "evcc gets no plan for its cars, and charges them as it does without flexd.",
+        "The details name the reason, and docs/evcc.md says what to do about it.",
+    ),
 }
 
 
-def problem(state: str, scheduler) -> dict | None:
+def problem(state: str, scheduler, evcc: dict | None = None) -> dict | None:
     """What somebody has to look at, None when nothing. "no-run" is a flexd that has just
-    started, "skipped" one that nobody asked for anything."""
+    started, "skipped" one that nobody asked for anything. `evcc`: what it was told last;
+    the house can have a plan and the car none."""
     error, reason = scheduler.last_error, scheduler.last_reason
     if state in ("ok", "skipped") and (error := scheduler.planner.unanswered):
         # the cycle went well, but without the machines that wait for a time
         state, reason = "rejected", str(error) or "EMHASS took too long"
     if state == "rejected" and isinstance(error, TokenProblem):
         state = "token"
+    if state not in PROBLEMS and evcc and evcc["problem"]:
+        state, reason = "car", evcc["problem"]
     if state not in PROBLEMS or (state == "rejected" and isinstance(error, Outdated)):
         return None
     text, fix = PROBLEMS[state]

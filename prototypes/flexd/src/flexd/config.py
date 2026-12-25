@@ -30,7 +30,7 @@ from pydantic import (
 )
 
 from flexd.access import split_host
-from flexd.device_types import DEVICE_TYPES, TYPE_TIMES, DeviceType
+from flexd.device_types import DEVICE_TYPES, SAFETY, TYPE_TIMES, DeviceType
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
 from flexd.localtime import minute_of_day, parse_window
 from flexd.models import ID_PATTERN, MAX_POWER_W
@@ -148,11 +148,16 @@ class DeadlineRule(BaseModel):
         return _span(v, whole_day=True)
 
 
+def _minutes(span: tuple[str, str]) -> set[int]:
+    """The minutes of the day in it; it may pass midnight."""
+    a, b = map(minute_of_day, span)
+    return {*range(a, b)} if a < b else {*range(a, 24 * 60), *range(b)}
+
+
 def _no_bracket_overlap(rules: list[DeadlineRule]) -> list[DeadlineRule]:
     seen: set[int] = set()
     for rule in rules:
-        a, b = map(minute_of_day, rule.if_started_between)
-        minutes = {*range(a, b)} if a < b else {*range(a, 24 * 60), *range(b)}
+        minutes = _minutes(rule.if_started_between)
         if seen & minutes:
             raise ValueError(
                 f"deadline_rules brackets overlap at {rule.if_started_between}"
@@ -198,14 +203,9 @@ class DeviceDefinition(BaseModel):
         kind = data.get("type") if isinstance(data, dict) else None
         if not isinstance(kind, str) or kind not in DEVICE_TYPES:
             return data
-        times = (
-            {}
-            if data.keys() & {"quiet", "deadline_rules"}
-            else TYPE_TIMES.get(kind, {})
-        )
         # the time a watched one still runs is read from what it has really shown
         programs = {} if data.get("watch_only") else {"programs": DEVICE_TYPES[kind]}
-        return {"id": kind} | programs | times | data
+        return {"id": kind} | programs | TYPE_TIMES.get(kind, {}) | data
 
     @field_validator("quiet")
     @classmethod
@@ -231,6 +231,18 @@ class DeviceDefinition(BaseModel):
                 f"{ids}"
             )
         return self
+
+    @property
+    def safety(self) -> dict | None:
+        """The quiet times its type has for safety, why, and whether it keeps them."""
+        if self.type not in SAFETY:
+            return None
+        quiet = TYPE_TIMES[self.type]["quiet"]
+        wanted, kept = (
+            set().union(*(_minutes(parse_window(w)) for w in windows))
+            for windows in (quiet, self.quiet)
+        )
+        return {"quiet": quiet, "why": SAFETY[self.type], "kept": wanted <= kept}
 
     def least_peak_w(self, step: timedelta) -> float:
         """What it draws at least once in a step, with its lightest program."""

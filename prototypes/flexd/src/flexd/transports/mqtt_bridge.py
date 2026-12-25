@@ -271,7 +271,7 @@ class MqttBridge:
             values |= {(device["id"], leaf): v or "" for leaf, v in leaves.items()}
             if need and need["phase"] in UNDER_WAY:
                 self._under_way[device["id"]] = need["id"]
-            elif need and need["phase"] == "done" and need["end_is_known"]:
+            elif need and need["phase"] == "done":
                 # its time may have been up before somebody said so
                 if self._under_way.pop(device["id"], None) == need["id"]:
                     await self._say_done(device["id"], need)

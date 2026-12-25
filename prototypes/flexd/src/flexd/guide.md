@@ -11,19 +11,20 @@ the machines. flexd and you switch nothing.** Never cut the power of a dishwashe
    moment that still works.
 4. When the person decides on a time, for example with the machine's own delay, **take** it. Other machines are then
    planned around it.
-5. When the machine runs, **report** it running. It ends by itself after the length of the program.
+5. When the machine runs, **report** it running, and when somebody has emptied it, done.
 
 Some machines are only watched: people start them by hand, never announce them. For any machine with a power
 meter, `overview` says while it runs which program it probably is, when it is ready, and what else is possible.
 
 States of a need: `open` (waits for a decision), `set` (a time was taken), `running`, `done`, `cancelled`, `missed`
-(the last moment has passed).
+(the last moment has passed). `probably-done`: its time is up and nobody has said more. `unconfirmed`: a time was taken and
+nobody has said that the machine was started. Say it like that, never "done".
 
 - A suggested time can still move until it is taken. Read it again before you act on it.
 - A dryer that takes over a washing machine's load is announced `after` it, at any time, also before the washing is
   done. Its start then holds only if the washing is done by then and somebody has moved it over.
-- Announcing a device twice changes nothing. To change its program or the time it has to be ready by, cancel and
-  announce again. Ask for the program when the person did not name one and the device has several.
+- Announcing a machine that still waits once more changes its program and times to what you say this time. Once somebody
+  has taken a time or it runs, nothing changes, and the answer says so. Ask for the program when the person did not name one and the device has several.
 - Does it not matter which program? Announce with the program `any`: flexd picks one for a full load, together with the
   time, and says what the others would cost more. The person has to choose that program at the machine. When they take or
   start another one, say which.

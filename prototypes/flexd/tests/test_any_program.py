@@ -542,7 +542,7 @@ def test_a_correction_after_the_time_of_the_wrong_program(tmp_path):
     house = house_at(tmp_path, EIGHT)
     house.actions.running("dishwasher", source="home", program="classic")
     house.at(9, 32)
-    assert house.view_of("dishwasher")["state"] == "done"
+    assert house.view_of("dishwasher")["state"] == "probably-done"
     need = house.actions.running(
         "dishwasher", source="home", program="eco", started_at=EIGHT.isoformat()
     )

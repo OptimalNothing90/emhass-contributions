@@ -3,8 +3,8 @@
 How to update: [Quickstart, Update](docs/quickstart.md#update). Files of the version before are read.
 Going back to 0.1.0 keeps the demands of your clients. Machines, their runs and evcc's cars are unknown there and gone as
 soon as 0.1.0 writes its files. Going back from 0.3.0 to 0.2.0 loses demands with a `name`, which are the cars entered on
-the page or by an agent; enter them again. The same goes for a machine that waits with
-`program: any`. Remove `any_programs` from saved devices first: 0.2.0 skips such a device, and forgets it as soon as it saves
+the page or by an agent; enter them again. The same goes for machines that wait
+or run; announce them again. Remove `any_programs` from saved devices first: 0.2.0 skips such a device, and forgets it as soon as it saves
 another one.
 
 ## 0.3.0
@@ -30,6 +30,20 @@ another one.
 - A message when a machine is done, for Home Assistant and Node-RED, and as an MQTT event.
 - A run that is unlike the only program a device has is learned as a new one, no longer under that program's name. A machine with a power
   meter runs until the meter knows the end, not until its time is up.
+
+What behaves differently from 0.2.0, found in a simulated family week:
+
+- **`done` means that somebody or a meter has said so.** Else the state is `probably-done` (it was started, its time is up) or
+  `unconfirmed` (a time was taken, and nobody has said that it was started). Before, both were `done`. Automations that wait
+  for `done` have to decide about these two.
+- **A dryer keeps its quiet night** when it gets ready-by rules of its own. Only quiet hours of its own open it. A dryer saved with own rules
+  before 0.3.0 has that in its definition: look at `safety` in `GET /api/v1/devices`, or on the page, and add the night again. The other way round,
+  one with quiet hours of its own and no rules has a dryer's ready-by rules now, no longer those of the house.
+- **Announcing again** changes a need that still waits, or says `unchanged`. A nonsensical `ready_by` is refused in every case.
+  Reporting `running` again after the time of the program is up means that it takes longer, and it runs on for 20 minutes.
+- `PUT` on a machine with `If-Match` answers `412` when somebody else has changed it.
+- A dryer behind a washer gets the ready-by rule of the hour it is loaded, when that of now would leave no time.
+- `problem` in `GET /api/v1/status` has the code `car` when evcc gets no plan and the house has one.
 
 ## 0.2.0 (2026-12-25)
 

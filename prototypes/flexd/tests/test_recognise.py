@@ -234,7 +234,7 @@ def test_when_its_program_is_over_a_short_rest_is_enough(tmp_path):
         if need["state"] == State.DONE:
             done = minutes
             break
-    assert need["end_is_known"] and done <= 95 + 7
+    assert done <= 95 + 7
     assert minutes_after(begin, need["ended_at"]) == pytest.approx(90, abs=1)
 
 
@@ -279,7 +279,7 @@ def test_a_meter_that_dies_says_nothing_about_the_end(tmp_path):
         house.now += MINUTE
         house.actions.tick()
     need = house.view_of("washer")
-    assert (need["state"], need["end_is_known"]) == (State.DONE, False)
+    assert need["state"] == "probably-done"
 
 
 def test_a_silence_that_goes_on_rules_nothing_out(tmp_path):

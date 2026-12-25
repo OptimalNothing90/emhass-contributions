@@ -32,3 +32,23 @@ One failing test each, then the fix:
 
 - Every line has a test that failed before. Suite, compose, `check_day.py` and browser tests pass.
 - `simplify` and the review with `gpt-6.3-astra` as in "Keep it small".
+
+## Outcome, first part (2026-12-26): 1 (states), 2, 7, 8, 9, 10
+
+Open: 3, 4, 5 (built on A7), 6, 11 and what the page says about the new states.
+
+- **States** (1): `probably-done` when it was started and its time is up, `unconfirmed` when a time was taken and nobody said more. The
+  registry keeps `done`, because for the plan the machine is free either way; only what clients see is new. Both can be settled
+  afterwards with `done` or `cancel`. `running` once more means that it takes longer.
+- **Quiet night** (2): every time a type brings is inherited on its own. `GET /devices` has `safety` with the reason; the page asks, an agent
+  gets a warning.
+- **Announcing again** (7): the answer has `announced`: `new`, `changed`, `unchanged`, and with `wait_s` `changed-since`, when somebody
+  else wanted it differently meanwhile. The Home Connect files start the program that counts then.
+- **Two editors** (8): a device has a `version`; `If-Match` over REST, `version` for agents, 412 for the second one.
+- **Chains** (9): the washer was right for its own rule; the dryer got a rule that left it no hour. It now gets the rule for the hour it
+  is loaded, unless somebody has said a time. The order of announcements does not matter.
+- **Cars** (10): the problem code `car`, gone when evcc asks no more.
+
+Checked: `tests/test_family_defects.py`, each case failed before; suite 1557 passed, `E2E OK`, `DAY OK`, real EMHASS 9 passed. `simplify` first,
+then two rounds of `gpt-6.3-astra`: 17 findings and 7. Eight of the first belong to the open points and are with them; all others were
+reproduced and fixed. Source +335/-90. Not checked: the changed Home Connect files against their stands since the last change, and real machines.

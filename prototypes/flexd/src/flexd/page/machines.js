@@ -66,6 +66,7 @@ const edit = (device) => change(async () => {
   const d = device?.definition ?? types[Object.keys(types)[0]];
   draft = {
     id: device?.id,
+    version: device?.version, // somebody else may change it meanwhile
     type: d.type ?? "",
     name: d.name ?? (device ? "" : t(d.type)),
     typical: Boolean(d.type) && isTypical(d.programs),
@@ -168,10 +169,23 @@ const planned = (programs, { ownProgram, check, more, time, drop }) => [
       h("div.row", {}, more("add_quiet", draft.quiet, { from: "22:00", to: "06:00" }))),
 ];
 
+// the minutes of the day in these windows
+const covered = (windows) => {
+  const of = (time) => 60 * time.slice(0, 2) + +time.slice(3, 5), found = new Set();
+  for (const { from, to } of windows)
+    for (let m = of(from); m !== of(to); m = (m + 1) % 1440) found.add(m);
+  return found;
+};
+function opensTheNight() {
+  const own = covered(draft.quiet), safe = types[draft.type]?.safety;
+  return safe && ![...covered(times(types[draft.type]).quiet)].every((m) => own.has(m));
+}
+
 const empty = () => ({ id: "", min: "", kwh: "", peak: "" });
 
 function save(event) {
   event.preventDefault();
+  if (opensTheNight() && !confirm(t("night_why"))) return;
   const isKept = (p) => p.kept && (p.kept.profile_w || (+p.min === minutes(p.kept) && +p.kwh * 1000 === energy(p.kept) && +p.peak === (p.kept.peak_w ?? 0)));
   const program = (p) => isKept(p) ? { ...p.kept, id: slug(p.id) }
     : { id: slug(p.id), duration_min: +p.min, energy_wh: +p.kwh * 1000, ...(p.peak ? { peak_w: +p.peak } : {}) };
@@ -188,7 +202,7 @@ function save(event) {
     quiet: draft.quiet.map((q) => `${q.from}-${q.to}`),
   };
   change(async () => {
-    if (draft.id) await api("PUT", `devices/${draft.id}`, definition);
+    if (draft.id) await api("PUT", `devices/${draft.id}`, definition, { headers: { "If-Match": draft.version } });
     else {
       state.devices = await api("GET", "devices");
       // somebody else may add one at the same moment

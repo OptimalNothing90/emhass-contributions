@@ -52,11 +52,12 @@ NEXT = {  # by phase, see flexd.devices
     "own delay timer can start it. When they decide on a time, take_time.",
     "now": "Now is the time: somebody should start it. Then report running.",
     "set": "When somebody has started it, report running.",
-    "unconfirmed": "Nobody has said whether it runs or ran. Ask, then report running or "
-    "done.",
+    "unconfirmed": "Nobody has said that it was started. Ask the person to look at the "
+    "machine, then report running or done.",
     "running": "Nothing. It ends by itself; report done if it is ready earlier.",
     "missed": "Too late for ready_by with this program. Announce again with one under "
     "other_programs or a later ready_by, or start it now and report running.",
+    "probably-done": "Its time is up, but nobody has said that it is done. Say probably.",
     "done": "Announce the next load when there is one.",
     "cancelled": "Announce it again when it is needed.",
 }
@@ -268,7 +269,11 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
                 "programs": d["programs"],
                 "default_program": d["default_program"],
                 "any_programs": d["any_programs"],
-                **({"read_only": "from flexd.yaml"} if d["origin"] == "file" else {}),
+                **(
+                    {"read_only": "from flexd.yaml"}
+                    if d["origin"] == "file"
+                    else {"version": d["version"]}
+                ),
                 **({"watch_only": "started by hand"} if d["watch_only"] else {}),
                 # runs a power meter has seen; ask the person which program they were
                 **(
@@ -384,11 +389,15 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             actions.announce, device, source=SOURCE, program=program, **times, **chain
         )
         answer = await settled(need["id"])
-        if not new:
+        how = actions.announced_since(need, actions.need(need["id"]))
+        if how == "changed-since":
             answer["note"] = (
-                "It was announced before, so nothing changed. To change program or "
-                "ready_by, cancel it first."
+                "Somebody else has just announced it differently: like this."
             )
+        elif how == "changed":
+            answer["note"] = "It was announced before and has been changed to this."
+        elif not new:
+            answer["note"] = "It was announced before, and nothing was changed."
         elif program is None:
             others = [
                 p
@@ -501,8 +510,12 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
                 "power meter; needs no programs"
             ),
         ] = None,
+        version: Annotated[
+            str | None, Field(description="from overview, when you change a machine")
+        ] = None,
     ) -> dict:
-        """Add a machine or change one. What is left out stays as it is."""
+        """Add a machine or change one. What is left out stays as it is. Tell the person a
+        warning before you go on."""
         given = {
             "type": type,
             "name": name,
@@ -514,8 +527,10 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             "watch_only": watch_only,
         }
         wanted = {k: v for k, v in given.items() if v is not None}
-        saved, new = actions.save_device(id, wanted, keep=True)
-        return {
+        saved, new = actions.save_device(id, wanted, keep=True, version=version)
+        safety = saved["safety"]
+        warning = {} if safety is None or safety["kept"] else {"warning": safety["why"]}
+        return warning | {
             "added" if new else "changed": saved["definition"]
             | {"programs": programs_in_short(saved["definition"])},
             "next": "Its readings go to POST /api/v1/devices/<id>/power."

@@ -49,7 +49,7 @@ actions:
       # its time was up is not enough: flexd has to know that it has finished
       until: >-
         {{ answer.status == 404 or answer.status < 400 and (answer.content.id != need
-           or answer.content.state not in ['running', 'done'] or answer.content.end_is_known) }}
+           or answer.content.state not in ['running', 'probably-done']) }}
   - if: "{{ answer.status < 400 and answer.content.id == need and answer.content.state == 'done' }}"
     then:
       - action: "{{ notify_action }}"

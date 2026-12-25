@@ -22,8 +22,9 @@ devices:
 
 A type brings a name and typical programs. They are estimates (`estimate: true`), good enough to find the right
 hour. **A `dryer` also brings times**: quiet from 22:00 to 06:00, ready by 22:00, or by 14:00 the next day when it is
-loaded after 17:00. They count when you give neither `quiet` nor `deadline_rules`; `quiet: []` switches them
-off. [Why](clients/home-assistant.md#the-dryer-at-night-and-when-nobody-is-home).
+loaded after 17:00. Each of the two counts until you give your own: other rules leave the night quiet, and only
+quiet hours of your own, or `quiet: []`, open it. `safety` in `GET /api/v1/devices` has the quiet hours of the type, the reason, and whether the machine keeps
+them. [Why](clients/home-assistant.md#the-dryer-at-night-and-when-nobody-is-home).
 
 Better than typical programs are those of your own machine:
 
@@ -51,6 +52,9 @@ devices:
 A program needs a duration, because without it nobody can say when to start. If runs differ in length,
 give the longest. There can be any number of devices; `max_demands` limits what is needed at the same
 time.
+
+**Two people at once:** every machine has a `version`. Send it as `If-Match` with the `PUT`, and flexd answers `412` when
+somebody else has changed the machine since you read it. The page does so.
 
 **Without the file:** clients can add machines too, `PUT /api/v1/devices/dryer` with the same definition as JSON, for
 example `{"type": "dryer", "name": "Dryer"}`. It replaces the whole definition; `DELETE` removes the machine once
@@ -118,7 +122,7 @@ never ruled out. flexd does not change its mind for a program that ends within t
 - **The end:** when only one learned or written program is possible any more and its time is up, five minutes of rest are enough. Else it takes 20, and until then
   the run goes on, so that nothing that waits for it starts in a pause.
 - A meter that falls silent while the machine draws power has not seen the end: flexd then goes by the time of the program and says
-  so (`end_is_known` is false), and there is no message.
+  so (the state is `probably-done`), and there is no message.
 - A run that had begun before flexd or the meter was there is not compared.
 
 ### A machine that is only watched
@@ -158,7 +162,10 @@ are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer alwa
 - `program` is the one the times belong to. Choose it at the machine before you set its delay.
 - `start_at` is the suggestion while the need is `open`, then the time that was taken or reported. `null` with
   a `reason` when there is none.
-- While a device has a need that has not ended, **announcing again changes nothing** and returns that need.
+- **Announcing again** changes the need of a machine that still waits to what you say this time: another program, another
+  `ready_by`. What you leave out stays, so the button pressed twice is one load. Once somebody has taken a time or it runs,
+  nothing changes. `announced` in the answer says `new`, `changed` or `unchanged`. With `wait_s` also `changed-since`: somebody else has announced
+  it differently while you waited.
 - `latest_start` is the last moment to be ready in time, with quiet windows counted in. flexd computes it by
   itself, also while EMHASS is down. It is an upper bound and not a reservation: two machines can have the
   same one.
@@ -170,8 +177,11 @@ are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer alwa
 |---|---|
 | `open` | waits for somebody to take a time |
 | `set` | a time was taken. When it has come and nobody reported, `execution_unknown` is true: the machine probably runs, flexd does not know |
-| `running` | reported. It ends by itself after the program's duration |
-| `done`, `cancelled` | ended |
+| `running` | reported. For the plan it ends by itself after the program's duration |
+| `done` | somebody or a meter has said that it is over |
+| `probably-done` | it was started, and the time of its program is up. Nobody has said more. `running` again: it takes longer, 20 minutes at a time |
+| `unconfirmed` | a time was taken and is over, and nobody has said that the machine was started: look at it |
+| `cancelled` | called off. Also right for one of the two above that turns out never to have run |
 | `missed` | the last possible start passed while the need was open. `reason` and `programs` name the programs that still fit |
 
 `phase` says the same in more detail for a machine that waits: `planning`, `suggested`, `now` (its step has begun),
@@ -223,7 +233,8 @@ The dryer needs the washing first. Announce both, the dryer with the device it w
 {"source": "agent", "after": "washer", "transfer_min": 15}
 ```
 
-`transfer_min` is the time to move the load over, 15 minutes when left out. flexd places both together: the
+`transfer_min` is the time to move the load over, 15 minutes when left out. Without a `ready_by` the dryer's rule for the
+hour counts, and when the washing is over too late for that, the rule for the hour at which the dryer is loaded. flexd places both together: the
 cheapest hour for the washer is no use when it makes the dryer late. When there is no room for both, the washer runs
 and the dryer gets a `reason`.
 

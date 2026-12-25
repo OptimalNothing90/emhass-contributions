@@ -153,7 +153,8 @@ actions:
       # a delay somebody has set at the machine must not stay
       order: "{{ {delay_by: seconds} if until_start or delay_by.endswith('start_in_relative') else {} }}"
       # what flexd has chosen, and nothing when the program was clear from the beginning
-      chosen: "{{ dict(program=need.program) if need.programs else {} }}"
+      # or somebody else has said meanwhile
+      chosen: "{{ dict(program=need.program) if need.programs or need.announced == 'changed-since' else {} }}"
       program_key: "{{ program_keys.get(need.program, '') if chosen else '' }}"
   - if: "{{ chosen != {} and program_key == '' }}"
     then:

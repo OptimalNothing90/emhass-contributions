@@ -128,10 +128,8 @@ def test_pressing_twice_changes_nothing(home):
     first = home.announce()
     stored = (home.path / "demands.json").read_bytes()
     home.now += timedelta(minutes=5)
-    need, new = home.devices.announce(
-        "dishwasher", source="other", now=home.now, program="quick", ready_by="20:00"
-    )
-    assert (need, new) == (first, False)
+    again = home.devices.announce("dishwasher", source="other", now=home.now)
+    assert again == (first, "unchanged")
     assert (home.path / "demands.json").read_bytes() == stored
 
 
@@ -323,7 +321,7 @@ def test_set_keeps_its_place_and_says_that_nobody_reported(home):
     view = home.at(10, 30).view()
     assert (view["state"], view["execution_unknown"]) == ("set", True)
     view = home.at(12).view()
-    assert (view["state"], view["execution_unknown"]) == ("done", True)
+    assert (view["state"], view["execution_unknown"]) == ("unconfirmed", True)
     # it had started, twenty minutes late: the report still finds its run
     run = home.at(12, 5).running(started_at="2026-07-06T10:20:00+02:00")
     assert run.state is State.RUNNING and not run.execution_unknown
@@ -340,7 +338,9 @@ def test_running_is_accepted_in_every_state_and_only_once(home):
     second = home.running()
     assert second.id != first.id
     home.at(23)
-    assert home.view()["state"] == "done"  # the duration is the longest it takes
+    assert (
+        home.view()["state"] == "probably-done"
+    )  # the duration is the longest it takes
     third = home.running()
     assert third.id != second.id
 
@@ -353,8 +353,8 @@ def test_the_same_report_again_is_the_same_run(home):
     assert home.running(started_at=began).id == first.id
     assert home.running(first.id, started_at=began).id == first.id
     assert home.running().id == first.id  # the plain call has no time to compare
-    assert home.view()["state"] == "done"
-    home.at(9, 40)
+    assert home.view()["state"] == "running"  # it takes longer than its program
+    home.at(10, 20)
     assert home.running().id != first.id
 
 
@@ -596,7 +596,7 @@ def test_rest_from_loading_to_done(client, home):
     first = client.post(url, json={"source": "agent"})
     again = client.post(url, json={"source": "agent"})
     assert (first.status_code, again.status_code) == (201, 200)
-    assert first.json() == again.json()
+    assert again.json() == first.json() | {"announced": "unchanged"}
     need = f"/api/v1/needs/{first.json()['id']}"
     taken = client.post(f"{need}/set", json={"start": "10:00"}).json()
     assert taken["start_at"] == "2026-07-06T10:00:00+02:00"
