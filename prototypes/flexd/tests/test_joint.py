@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from flexd.config import load_config
+from tests.parts import load_config
 from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.joint import Schedule
 from tests.conftest import make_demand
@@ -587,10 +587,10 @@ def test_times_of_two_plans_never_share_an_answer(tmp_path):
         return out
 
     house.planner.times = once
-    for answer in (house.devices.needs, house.devices.devices):
+    for answer in (house.actions.list_needs, house.actions.list_devices):
         house.planner.schedule = one
         seen.clear()
-        needs = [n.get("need", n) for n in answer(house.now)]
+        needs = [n.get("need", n) for n in answer()]
         got = {n["id"]: datetime.fromisoformat(n["start_at"]) for n in needs}
         assert got == one.starts and len(seen) == 1
 

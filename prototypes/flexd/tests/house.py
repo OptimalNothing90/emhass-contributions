@@ -5,14 +5,9 @@ import math
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from flexd.aggregator import PowerGroup
-from flexd.config import load_config
-from flexd.devices import DeviceManager
+from tests.parts import load_config
 from flexd.emhass_driver import NoSolution, PlanRejected
-from flexd.joint import JointPlanner, Schedule
-from flexd.plan_view import PlanView
-from flexd.registry import Registry
-from tests.test_scheduler import make_scheduler
+from flexd.main import Flexd
 
 TZ = ZoneInfo("Europe/Berlin")
 SEVEN = datetime(2026, 7, 6, 7, 0, tzinfo=TZ)
@@ -212,7 +207,7 @@ class House:
         self.solver = solver or Solver()
         self.solver.anchor = self.anchor
         self.driver = LiveDriver(self.solver, self)
-        text = {"timezone": str(TZ), "timestep_min": 15, "horizon_steps": HORIZON}
+        text = {"timezone": str(TZ), "timestep_min": 15, "data_dir": str(path)}
         file = path / "flexd.yaml"
         file.write_text(yaml.safe_dump(text | {"devices": devices} | config), "utf-8")
         self.cfg = load_config(file)
@@ -223,41 +218,15 @@ class House:
         return datetime.fromtimestamp(stamp * STEP.total_seconds(), UTC)
 
     def restart(self):
-        cfg = self.cfg
-        self.registry = Registry(self.path / "demands.json")
-        self.view = PlanView(self.path / "adopted.json", 2 * STEP, STEP)
-        self.planner = JointPlanner(
-            driver=self.driver,
-            step=STEP,
-            horizon_steps=HORIZON,
-            groups=tuple(
-                PowerGroup(g.id, g.max_power_w, frozenset(g.members))
-                for g in cfg.power_groups
-            ),
-            min_saving=cfg.min_saving,
-            schedule=Schedule.from_json(self.view.schedule),
-        )
-        self.scheduler = make_scheduler(
-            self.registry,
-            self.driver,
-            self.view,
-            timestep_min=15,
-            horizon_steps=HORIZON,
-            clock=lambda: self.now,
-            joint=self.planner,
-            planning_budget_s=cfg.planning_budget_s,
-            runtime_params_provider=self,
-            fixed_loads=cfg.fixed_loads,
-        )
+        flexd = Flexd(self.cfg, self.driver)
+        self.actions, self.scheduler = flexd.actions, flexd.scheduler
+        self.registry, self.view = self.actions.registry, self.actions.view
+        self.devices, self.planner = self.actions.devices, self.scheduler._joint
+        self.actions.clock = self.scheduler._clock = lambda: self.now
+        self.scheduler._clock_injected = True
+        self.scheduler._provider = self
         self.asked = 0  # how often a new solve was asked for
-        self.scheduler.notify_change = self.notify
-        self.devices = DeviceManager(
-            cfg.devices,
-            tz=cfg.timezone,
-            registry=self.registry,
-            planner=self.planner,
-            on_change=self.notify,
-        )
+        self.scheduler.notify_change = self.devices._on_change = self.notify
 
     def notify(self):
         self.asked += 1
@@ -288,7 +257,7 @@ class House:
     def runs(self):
         """name -> (start, end) of everything that is live and has a time."""
         found = {}
-        for need in self.devices.needs(self.now):
+        for need in self.actions.list_needs():
             if need.get("start_at"):
                 times = (need["start_at"], need["ready_at"])
                 found[need["device"]] = tuple(map(datetime.fromisoformat, times))

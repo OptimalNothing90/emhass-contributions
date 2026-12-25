@@ -1,0 +1,55 @@
+{
+  "demands": [
+    {
+      "id": "car",
+      "source": "ha",
+      "type": "generic",
+      "flexibility": "shiftable",
+      "energy_target_wh": 8000.0,
+      "nominal_power_w": 4000.0,
+      "p_min_w": 1400.0,
+      "window_start": null,
+      "deadline": "2026-07-06T14:00:00Z",
+      "expires_at": "2026-07-06T15:00:00Z",
+      "priority": 1,
+      "interruptible": true,
+      "modulating": true,
+      "current_power_w": 0.0,
+      "created_at": "2026-07-06T05:00:00Z",
+      "updated_at": "2026-12-25T15:23:06.866852Z",
+      "revision": 1,
+      "ttl_s": 36000.0
+    }
+  ],
+  "program_needs": [
+    {
+      "id": "washer-3",
+      "device": "washer",
+      "source": "ha",
+      "program": {
+        "id": "default",
+        "profile_w": null,
+        "step_min": null,
+        "energy_wh": 800.0,
+        "duration_min": 90.0,
+        "peak_w": null,
+        "origin": "manual"
+      },
+      "ready_by": "2026-07-06T15:00:00Z",
+      "not_before": null,
+      "quiet": [],
+      "state": "set",
+      "chosen_start": "2026-07-06T08:00:00Z",
+      "actual_start": null,
+      "announced_at": "2026-07-06T05:00:00Z",
+      "ended_at": null,
+      "execution_unknown": false,
+      "revision": 3
+    }
+  ],
+  "generation": 2,
+  "next_revision": 4,
+  "pending_clear": [
+    "gone"
+  ]
+}

@@ -449,7 +449,7 @@ def test_concurrent_ledger_writers_no_corruption(tmp_path):
 
 # -- #1 Lows: the ledger write fsyncs before the swap --
 def test_ledger_save_fsyncs_before_replace(tmp_path, monkeypatch):
-    import flexd.standing as mod
+    import flexd.storage as mod
 
     events = []
     real_fsync, real_replace = mod.os.fsync, mod.os.replace

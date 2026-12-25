@@ -1,16 +1,17 @@
 """EMHASS client. POST optim (awaited, single writer upstream), then read the plan.
 
-EMHASS answers the POST without the plan and keeps the last good plan when a solve fails,
-so the plan has to be tied to the request. flexd reads /api/v1/last-run before and after
-the POST. The plan counts only when that record is a new one, a successful
+EMHASS answers the POST without the plan and keeps the last good plan when a solve
+fails, so the plan has to be tied to the request. flexd reads /api/v1/last-run before
+and after the POST. The plan counts only when that record is a new one, a successful
 naive-mpc-optim, and the plan carries its timestamp (EMHASS stamps both with one). The
 whole record is compared, not its timestamp: that has whole seconds, and two solves can
-share one, while the measured durations differ. Two callers that solve in turn can still swap plans between the POST and the
-reads: one caller per EMHASS instance (README).
+share one, while the measured durations differ. Two callers that solve in turn can still
+swap plans between the POST and the reads: one caller per EMHASS instance (README).
 """
 
 import asyncio
 import logging
+from datetime import datetime
 
 import httpx
 
@@ -58,6 +59,13 @@ def solver_status(records: list[dict]) -> str:
 def _json(resp: httpx.Response) -> object:
     try:
         return resp.json()
+    except ValueError:
+        return None
+
+
+def _instant(value: object) -> datetime | None:
+    try:
+        return parse_generated_at(str(value))
     except ValueError:
         return None
 
@@ -119,7 +127,6 @@ class EmhassDriver:
             )
         else:
             return
-        log.warning(msg)
         raise PlanRejected(msg)
 
     async def run_cycle(
@@ -154,49 +161,28 @@ class EmhassDriver:
                 await asyncio.sleep(NEXT_SECOND_S)
         self._check_belongs(run, plan, run_before)
         if plan.get("status") != "ok":
-            msg = f"plan status is {plan.get('status')!r} (no-run or invalid)"
-            log.warning(msg)
-            raise PlanRejected(msg)
+            raise PlanRejected(f"plan status is {plan.get('status')!r}")
         self._check_schema(plan.get("emhass_schema_version"))
-        if not plan.get("generated_at"):
-            msg = "ok plan without generated_at"
-            log.warning(msg)
-            raise PlanRejected(msg)
-        # Compare instants, not strings: a format change (date layout, local-time
-        # offsets) inverts lexicographic order, and the rejection would persist with the
-        # adopted plan across restarts (#1 Medium 8).
-        try:
-            generated = parse_generated_at(str(plan["generated_at"]))
-        except ValueError:
-            msg = f"plan generated_at {plan['generated_at']!r} is unparseable"
-            log.warning(msg)
-            raise PlanRejected(msg) from None
-        if last_generated_at is not None:
-            try:
-                last = parse_generated_at(last_generated_at)
-            except ValueError:
-                log.warning(
-                    "persisted last_generated_at %r is unparseable; ignored",
-                    last_generated_at,
-                )
-            else:
-                if generated < last:
-                    msg = (
-                        f"plan generated_at {plan['generated_at']} is older than "
-                        f"{last_generated_at}"
-                    )
-                    log.warning(msg)
-                    raise PlanRejected(msg)
+        # instants, not texts: another spelling of the time would refuse every plan
+        generated = _instant(plan.get("generated_at"))
+        if generated is None:
+            raise PlanRejected(
+                f"plan generated_at {plan.get('generated_at')!r} is unparseable"
+            )
+        last = _instant(last_generated_at)
+        if last is not None and generated < last:
+            raise PlanRejected(
+                f"plan generated_at {plan['generated_at']} is older than "
+                f"{last_generated_at}"
+            )
         return plan
 
     def _check_schema(self, version: object) -> None:
         if str(version).split(".")[0] != SUPPORTED_SCHEMA_MAJOR:
-            msg = (
+            raise PlanRejected(
                 f"unsupported emhass schema version {version!r}, flexd reads "
                 f"{SUPPORTED_SCHEMA_MAJOR}.x"
             )
-            log.warning(msg)
-            raise PlanRejected(msg)
 
     async def dry_run(self, runtimeparams: dict, *, timeout_s: float) -> list[dict]:
         """Solve without a trace: EMHASS keeps nothing, so neither its live plan nor
@@ -235,6 +221,19 @@ class EmhassDriver:
         if not isinstance(body.get("plan"), list) or not body["plan"]:
             raise PlanRejected("the dry run has no plan records")
         return body["plan"]
+
+    async def config(self) -> dict | None:
+        """EMHASS's saved configuration, None when it does not give one."""
+        try:
+            async with httpx.AsyncClient(timeout=10.0, headers=self._headers) as client:
+                resp = await client.get(f"{self._base}/get-config")
+                self._check_token_accepted(resp)
+                resp.raise_for_status()
+        except (httpx.HTTPError, TokenProblem) as exc:
+            log.warning("no configuration from EMHASS: %s", exc)
+            return None
+        body = _json(resp)
+        return body if isinstance(body, dict) else None
 
     async def healthy(self) -> bool:
         try:

@@ -151,7 +151,7 @@ entity names it creates.
 > **started**. Never switch the mains of a dishwasher or washing machine.
 
 This is the reference flow for BSH Home Connect appliances (Neff/Bosch/Siemens) using a
-[trigger template](../../flexd.yaml.example). It requires **remote start enabled on the
+[trigger template](../devices.md#templates). It requires **remote start enabled on the
 appliance itself** (set on the dishwasher's own control panel or its Home Connect app profile —
 Home Assistant's `home_connect` integration cannot start a program unless the appliance has
 already armed remote start).

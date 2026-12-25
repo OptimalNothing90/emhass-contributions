@@ -119,7 +119,7 @@ After `rejected`, `down` or `stale_inputs` the plan before it stays in force for
 
 ## 5. Trigger a template — one button, deadline computed for you
 
-If you've configured a [trigger template](../../flexd.yaml.example) (e.g. `dishwasher`) in
+If you've configured a [trigger template](../devices.md#templates) (e.g. `dishwasher`) in
 `flexd.yaml`, wire a Loxone start button to:
 
 ```

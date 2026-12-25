@@ -17,6 +17,7 @@ services:
       # your own EMHASS: set the URL in .env and start with `docker compose up -d flexd`
       FLEXD_EMHASS_URL: ${FLEXD_EMHASS_URL:-http://emhass:5000}
       FLEXD_EMHASS_TOKEN: ${EMHASS_API_TOKEN:-}
+      FLEXD_TIMEZONE: ${FLEXD_TIMEZONE:-}
       FLEXD_API_TOKEN: ${FLEXD_API_TOKEN:-}
       FLEXD_API_TOKEN_FOR_READS: ${FLEXD_API_TOKEN_FOR_READS:-}
       FLEXD_ALLOWED_HOSTS: ${FLEXD_ALLOWED_HOSTS:-}

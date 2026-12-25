@@ -1,6 +1,7 @@
 """Who may talk to flexd over HTTP: an optional token, and browsers kept out.
 
-Modelled on EMHASS (upstream docs/api_authentication.md), smaller. Two different dangers:
+Modelled on EMHASS (upstream docs/api_authentication.md), smaller. Two different
+dangers:
 
 - Somebody on the network calls the API. Only the token helps; it is off by default.
 - A web page opened inside the network makes the browser call the API. The simple API

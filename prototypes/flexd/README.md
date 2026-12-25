@@ -21,10 +21,23 @@ of the quickstart.
 - [Quickstart](docs/quickstart.md) — zero to a running system in about 10 minutes.
 - [Machines with a program](docs/devices.md): dishwasher, washing machine and dryer in one registry,
   with a time to start each one, planned together, and the last moment to do it.
+- [Settings](docs/settings.md) and [forecasts from outside](docs/forecasts.md).
 - [Who can reach what](docs/exposure.md): ports, token, broker users.
 - Client guides: [Loxone](docs/clients/loxone.md) · [Home Assistant](docs/clients/home-assistant.md) ·
   [Node-RED](docs/clients/node-red.md) · [ioBroker](docs/clients/iobroker.md) ·
   [LLM agents](docs/clients/agents.md)
+
+## Words
+
+| Word | Meaning |
+|---|---|
+| **device** | a machine that runs programs, such as a dishwasher |
+| **need** | what the house wants done by a time: one run of a device, or a demand |
+| **demand** | a need for energy that a client sends: so many Wh, at most so many watts, until then |
+| **plan** | EMHASS's answer for all needs together, with a setpoint per demand and a start time per device |
+| standing demand | a demand that `flexd.yaml` repeats every day |
+| fixed load | a load EMHASS plans without flexd |
+| template | the way before devices: a demand started by its name |
 
 ## Which EMHASS does flexd talk to
 
@@ -163,5 +176,14 @@ Behaviour that changes for existing installations:
 - A solver's leftover below 1 W no longer counts as `on`.
 - A cycle ends after `planning_budget_s` (300), retries included. Before, each request had 300 seconds.
 
+- `timestep_min` and `ts_round` are asked from EMHASS when you leave them out; before, 30 minutes and `nearest`
+  were assumed. `horizon_steps` is then 24 hours. What you have in `flexd.yaml` still counts, and flexd names a
+  difference to EMHASS at the start.
+- The same demand sent again, at most with a later `expires_at`, starts no new plan and is written to the disk
+  with the next change. `unknown demand` and similar errors name the id.
+- An HTTP redirect from EMHASS's address counts as `down`, as before; a damaged `demands.json` is kept as
+  `demands.json.broken` while flexd goes on with its backup.
+- Files of versions before 2026-10-17 (`pending_clear.json`) are no longer taken over.
+
 New, and nothing changes until you use it: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`,
-`devices`, `power_groups`, `api_token`.
+`devices`, `power_groups`, `api_token`. Every setting that is a single value has an environment name now.

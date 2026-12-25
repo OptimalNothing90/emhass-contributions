@@ -17,6 +17,14 @@ machine; the manuals forbid it
 
 ```yaml
 devices:
+  - type: dishwasher           # or washing-machine, dryer
+```
+
+A type brings a name and typical programs. They are estimates (`estimate: true`), good enough to find the right
+hour. Better are the programs of your own machine:
+
+```yaml
+devices:
   - id: dishwasher
     programs:
       - id: eco
@@ -27,7 +35,8 @@ devices:
         duration_min: 60
         peak_w: 2200           # optional
     default_program: eco       # the first one when left out
-    deadline_rules:            # ready by when, by the time of day it is loaded
+    deadline_rules:            # ready by when, by the time of day it is loaded; without
+                               # them the house's: in the morning by 18:00, else by 06:30
       - {if_started_between: "06:00-12:00", finish_by: "15:00"}
       - {if_started_between: "12:00-06:00", finish_by: "06:30", not_before: "21:30"}
   - id: dryer
@@ -60,7 +69,7 @@ are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer alwa
   itself, also while EMHASS is down. It is an upper bound and not a reservation: two machines can have the
   same one.
 - `misses_ready_by` says that a time that was taken, or a late start, ends after `ready_by`.
-- `estimate` is true when the program has no profile.
+- `estimate` is true when the program has no profile of this machine.
 - A time that the spring clock change skips is refused with `422`. In autumn the next occurrence counts.
 
 | State | Meaning |
@@ -127,3 +136,21 @@ For clients such as Loxone, always about the newest need of the device:
 | `GET .../latest_start`, `.../start_at`, `.../ready_at` | time with date and offset, `-` for none |
 | `GET .../latest_start_in_min`, `.../start_at_in_min`, `.../ready_at_in_min` | whole minutes until then, `-1` for none or passed |
 | `GET .../reason` | text, `-` for none |
+
+## Templates
+
+`templates` are the way before devices, still supported and not developed further. A template registers a
+demand with a deadline from rules like those above; flexd may split it, and does not know that it runs.
+
+```yaml
+templates:
+  - id: dishwasher
+    nominal_power_w: 2000
+    energy_wh: 1400
+    interruptible: false
+    default_finish_in_h: 8     # when no rule matches
+    deadline_rules: [{if_started_between: "06:00-12:00", finish_by: "15:00"}]
+```
+
+`POST /simple/templates/dishwasher/start?source=loxone`, `POST /api/v1/templates/dishwasher/start` or the topic
+`flexd/templates/ha/dishwasher/start` start it. While it is pending, starting again only keeps it alive.

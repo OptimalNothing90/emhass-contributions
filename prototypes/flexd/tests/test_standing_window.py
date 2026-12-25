@@ -8,12 +8,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from flexd.aggregator import grid_anchor
-from flexd.config import StandingDefinition, load_config
+from flexd.config import StandingDefinition
+from tests.parts import load_config
 from flexd.plan_view import PlanView
 from flexd.registry import Registry
 from flexd.scheduler import Scheduler
 from flexd.standing import StandingManager
-from flexd.transports import live_demand_view
+from tests.parts import live_demand_view
 from tests.test_scheduler import FakeDriver, FakeView, make_scheduler
 
 PERTH = ZoneInfo("Australia/Perth")

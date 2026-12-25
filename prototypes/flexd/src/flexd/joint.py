@@ -1,16 +1,15 @@
 """Start times for all machines at once, planned together with the rest of the house.
 
-Every open program need becomes a sequence load that EMHASS may place; what the household
-has set or reported stays where it is. The times come from dry runs on one set of demands
-and forecasts, and the outcome is one Schedule: a start for every need in it, all from one
-solution. The live solve then gets those starts as fixed windows, so the plan flexd adopts
-and the times it shows are the same plan.
+Every open program need becomes a sequence load that EMHASS may place; what the
+household has set or reported stays where it is. The times come from dry runs on one set
+of demands and forecasts, and the outcome is one Schedule: a start for every need in it,
+all from one solution. The live solve then gets those starts as fixed windows, so the
+plan flexd adopts and the times it shows are the same plan.
 
 What this module sees to:
 
-- Whole programs, not watts. EMHASS's windows look at power, so a phase without power
-  could end up in a quiet window. Each step of a program is sent with at least 1 W, and
-  the start is read back by matching the whole profile against the allowed places.
+- Whole programs, not watts: the start is read back by matching the whole profile against
+  the allowed places (flexd.plan_check).
 - Calm. The starts shown before are kept, all of them, unless a new schedule saves the
   household more than a threshold. Starts from two solutions are never mixed: what is
   kept is solved again together with what is new.
@@ -28,26 +27,14 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from flexd.aggregator import PowerGroup, Sequence
-from flexd.emhass_driver import (
-    DEGRADED,
-    SOUND,
-    NoSolution,
-    PlanRejected,
-    solver_status,
-)
+from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.localtime import is_quiet
 from flexd.models import parse_generated_at
 from flexd.needs import JUST_NOW, ProgramNeed, State
-from flexd.plan_view import (
-    OFF_BELOW_W,
-    PlanStartMoved,
-    PlanStructureError,
-    verify_plan_structure,
-)
+from flexd.plan_check import PlanStartMoved, check_solution
 
 log = logging.getLogger(__name__)
 
-FLOOR_W = 1.0
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 PLANNING = "planning"
 COST_COLUMNS = ("P_grid", "unit_load_cost", "unit_prod_price")
@@ -106,23 +93,15 @@ class Placeable:
     """An open need on the grid of this round."""
 
     need: ProgramNeed
-    powers: tuple[float, ...]
-    starts: tuple[int, ...]  # allowed first steps, ascending
-    blocked: frozenset[int] = frozenset()
+    program: Sequence
     exact: datetime | None = None  # the one start left, off the grid
 
-    def at(self, k: int) -> Sequence:
-        return Sequence(self.need.device, self.powers, k, k + len(self.powers))
+    def at(self, k: int) -> "Placeable":
+        return replace(self, program=replace(self.program, starts=(k,)))
 
-    def anywhere(self, reward: float = 0.0) -> Sequence:
-        return Sequence(
-            self.need.device,
-            self.powers,
-            self.starts[0],
-            self.starts[-1] + len(self.powers),
-            self.blocked,
-            reward,
-        )
+    def worth(self, reward: float) -> "Placeable":
+        """May be left out for this much."""
+        return replace(self, program=replace(self.program, reward=reward))
 
 
 class JointPlanner:
@@ -144,6 +123,13 @@ class JointPlanner:
         self.schedule = schedule or Schedule()
         # why the last cycle brought no schedule; None after one that did
         self.problem: str | None = None
+
+    def adopted(self, schedule: Schedule) -> None:
+        self.schedule, self.problem = schedule, None
+
+    def failed(self, reason: str) -> None:
+        """The cycle brought nothing; the times before stay as long as they can."""
+        self.problem = reason
 
     # -- what clients see ------------------------------------------------------------
     def times(
@@ -235,7 +221,7 @@ class JointPlanner:
         PlanStartMoved, and the httpx errors of an EMHASS that is not there."""
         fixed = [n for n in house if n.is_fixed]
         committed = [q for n in fixed if (q := self._committed(n, n.start, anchor))]
-        groups = self._limits(committed, {n.device for n in house})
+        groups = self._limits(committed)
         reasons: dict[str, str] = {}
         todo: list[Placeable] = []
         for need in house:
@@ -255,7 +241,7 @@ class JointPlanner:
         starts = {
             i: places[i].exact or anchor + k * self._step for i, k in chosen.items()
         }
-        held = [places[i].at(k) for i, k in chosen.items()]
+        held = [places[i].at(k).program for i, k in chosen.items()]
         schedule = Schedule(starts, around, reasons | why)
         proposals = [Proposal(schedule, committed + held, groups)]
         if held and not confirmed:
@@ -275,37 +261,36 @@ class JointPlanner:
         )[: max(0, self._horizon - first)]
         if not powers:
             return None
-        return Sequence(need.device, _floored(powers), first, first + len(powers))
+        return Sequence(need.device, tuple(powers), (first,))
 
-    def _limits(self, committed: list[Sequence], devices: set[str]) -> list[PowerGroup]:
+    def _limits(self, committed: list[Sequence]) -> list[PowerGroup]:
         """The power limits of this round. Where the household itself has gone beyond
         one, flexd cannot keep it: the limit is what runs there, so that nothing is put
         on top and the house still has a plan."""
         out = []
         for group in self.groups:
-            # the watts of FLOOR_W are not real and must not make a tight limit too tight
-            limit = group.max_power_w + FLOOR_W * len(group.members & devices)
             drawn = [0.0] * self._horizon
             for seq in committed:
                 if seq.id in group.members:
-                    for k, watts in enumerate(seq.powers, start=seq.start):
+                    for k, watts in enumerate(seq.powers, start=seq.starts[0]):
                         drawn[k] += watts
-            if max(drawn) > limit:
+            if max(drawn) > group.max_power_w:
                 log.warning(
                     "%s: what is set or running draws %.0f W of %.0f W",
                     group.id,
                     max(drawn),
                     group.max_power_w,
                 )
-                limit = tuple(max(limit, w) for w in drawn)
-            out.append(replace(group, max_power_w=limit))
+                per_step = tuple(max(group.max_power_w, w) for w in drawn)
+                group = replace(group, max_power_w=per_step)
+            out.append(group)
         return out
 
     def _placeable(
         self, need: ProgramNeed, now: datetime, anchor: datetime
     ) -> Placeable | str:
         """The need on the grid, or why it has no place on it."""
-        powers = _floored(need.program.on_grid(self._step))
+        powers = tuple(need.program.on_grid(self._step))
         for group in self.groups:
             if need.device in group.members and group.is_exceeded(max(powers)):
                 return (
@@ -327,13 +312,12 @@ class JointPlanner:
             and quiet.isdisjoint(range(k, k + len(powers)))
         )
         if starts:
-            blocked = quiet.intersection(range(starts[0], starts[-1] + len(powers)))
-            return Placeable(need, powers, starts, blocked)
+            return Placeable(need, Sequence(need.device, powers, starts))
         latest = need.latest_start
         if latest + need.program.duration <= anchor + self._horizon * self._step:
             seq = self._committed(need, latest, anchor)
             if seq is not None:
-                return Placeable(need, seq.powers, (seq.start,), exact=latest)
+                return Placeable(need, seq, exact=latest)
         hours = self._horizon * self._step / timedelta(hours=1)
         return f"EMHASS plans {hours:g} h ahead and no start lies within them yet"
 
@@ -384,8 +368,8 @@ class JointPlanner:
             k, rest = divmod(start - anchor, self._step)
             if place.exact:
                 if start == place.exact:
-                    kept[place.need.id] = place.starts[0]
-            elif not rest and k in place.starts:
+                    kept[place.need.id] = place.program.starts[0]
+            elif not rest and k in place.program.starts:
                 kept[place.need.id] = k
         return kept
 
@@ -394,15 +378,13 @@ class JointPlanner:
     ) -> dict[str, int]:
         """All of `todo` placed: as before where that costs hardly more, and where nobody
         could work out what it costs. NoSolution when they do not fit together."""
-        best, cost = await round_.solve([p.anywhere() for p in todo], todo)
+        best, cost = await round_.solve(todo)
         kept = {i: k for i, k in kept.items() if i in best}
         if all(best[i] == k for i, k in kept.items()):
             return best
-        as_before = [
-            p.at(kept[p.need.id]) if p.need.id in kept else p.anywhere() for p in todo
-        ]
+        as_before = [p.at(kept[p.need.id]) if p.need.id in kept else p for p in todo]
         try:
-            calm, calm_cost = await round_.solve(as_before, todo)
+            calm, calm_cost = await round_.solve(as_before)
         except PlanStartMoved:
             raise
         except NoSolution as exc:
@@ -423,10 +405,9 @@ class JointPlanner:
         deadlines = sorted({p.need.ready_by for p in todo}, reverse=True)
         fit, _ = await round_.solve(
             [
-                p.anywhere(unit * (len(todo) ** 2 + deadlines.index(p.need.ready_by)))
+                p.worth(unit * (len(todo) ** 2 + deadlines.index(p.need.ready_by)))
                 for p in todo
-            ],
-            todo,
+            ]
         )
         names = sorted(p.need.device for p in todo if p.need.id in fit)
         names += sorted(q.id for q in round_.committed)
@@ -443,38 +424,24 @@ class _Round:
         self.committed, self.groups = committed, groups
 
     def build(self, sequences: list[Sequence]) -> tuple[dict, dict]:
-        return self._build(self.committed + sequences, self.groups)
+        return self._build(sequences, self.groups)
 
-    async def solve(
-        self, sequences: list[Sequence], places: list[Placeable]
-    ) -> tuple[dict[str, int], float]:
-        """({need id: first step}, what the house pays). `sequences` belong to `places`,
-        one each. A need that was allowed to stay out and did is not in the result."""
+    async def solve(self, places: list[Placeable]) -> tuple[dict[str, int], float]:
+        """({need id: first step}, what the house pays). A need that was allowed to stay
+        out and did is not in the result."""
         left = self._until - time.monotonic()
         if left <= 1:
             raise TimeoutError("the time for this cycle is spent")
-        payload, mapping = self.build(sequences)
+        programs = self.committed + [p.program for p in places]
+        payload, mapping = self.build(programs)
         records = await self._driver.dry_run(payload, timeout_s=left)
-        every = self.committed + sequences
-        starts = {q.id: p.starts for q, p in zip(sequences, places, strict=True)}
         found = check_solution(
-            records,
-            payload,
-            mapping,
-            every,
-            self.groups,
-            self._step,
-            self.anchor,
-            starts,
+            records, payload, mapping, programs, self.groups, self._step, self.anchor
         )
         chosen = {
             p.need.id: found[p.need.device] for p in places if p.need.device in found
         }
         return chosen, grid_cost(records, self._step)
-
-
-def _floored(powers: list[float]) -> tuple[float, ...]:
-    return tuple(max(FLOOR_W, round(w, 3)) for w in powers)
 
 
 def _near(at: datetime, planned: datetime | None) -> datetime:
@@ -507,96 +474,3 @@ def grid_cost(records: list[dict], step: timedelta) -> float:
             raise PlanRejected(f"the dry run lacks one of {', '.join(COST_COLUMNS)}")
         total += grid * (buy if grid > 0 else sell) / 1000
     return total * (step / timedelta(hours=1))
-
-
-def check_solution(
-    records: list[dict],
-    payload: dict,
-    mapping: dict,
-    sequences: list[Sequence],
-    groups: list[PowerGroup],
-    step: timedelta,
-    anchor: datetime,
-    starts: dict[str, tuple[int, ...]] | None = None,
-) -> dict[str, int]:
-    """The first step of every program in a dry run or a live plan. `starts` names the
-    allowed ones of a program that is not held in place. A program that may be left out
-    and was is not in the result.
-
-    NoSolution when a rule is broken although EMHASS calls the result good; PlanRejected
-    when the answer is none, so that nothing follows from it."""
-    status = solver_status(records)
-    if status not in SOUND | DEGRADED:
-        answer = NoSolution if status == "Infeasible" else PlanRejected
-        raise answer(f"EMHASS has no plan (optim_status {status or 'missing'})")
-    if sequences and len(records) != payload["prediction_horizon"]:
-        raise PlanRejected(
-            f"EMHASS planned {len(records)} of {payload['prediction_horizon']} steps; "
-            "its forecasts are shorter than horizon_steps"
-        )
-    first = payload["number_of_deferrable_loads"] - len(sequences)
-    slots = {f"program {k}": {"slot": first + k} for k in range(len(sequences))}
-    try:
-        verify_plan_structure({"plan": records}, slots | mapping, step, anchor=anchor)
-    except PlanStructureError as exc:
-        if status in DEGRADED:  # a demand at a power it cannot run at
-            raise NoSolution(str(exc)) from exc
-        raise
-    if status in DEGRADED:
-        _check_on_off(records, payload, first, status)
-    watts = {
-        q.id: [rec[f"P_deferrable{first + i}"] for rec in records]
-        for i, q in enumerate(sequences)
-    }
-    found = {}
-    for seq in sequences:
-        if seq.reward and max(watts[seq.id]) < FLOOR_W / 2:
-            continue
-        allowed = (starts or {}).get(seq.id, (seq.start,))
-        found[seq.id] = _find_start(watts[seq.id], seq, allowed)
-    drawing = [*watts.items()]
-    for demand_id, entry in mapping.items():
-        column = f"P_deferrable{entry['slot']}"
-        drawing.append((demand_id, [rec[column] for rec in records]))
-    for group in groups:
-        members = [w for i, w in drawing if i in group.members]
-        for k, drawn in enumerate(map(sum, zip(*members, strict=True))):
-            if group.is_exceeded(drawn, k):
-                raise NoSolution(f"{group.id} would draw {drawn:.0f} W")
-    return found
-
-
-def _find_start(column: list[float], seq: Sequence, starts: tuple[int, ...]) -> int:
-    """The one place where the whole profile matches. NoSolution when the program was
-    split, stretched or put where it must not run."""
-
-    def off_by(k: int) -> float:
-        placed = [0.0] * len(column)
-        placed[k : k + len(seq.powers)] = seq.powers
-        return max(abs(a - b) for a, b in zip(column, placed, strict=True))
-
-    k = min(starts, key=off_by)
-    if off_by(k) > FLOOR_W / 2:
-        raise NoSolution(f"EMHASS did not run {seq.id} in one piece where it may run")
-    return k
-
-
-def _check_on_off(records: list[dict], payload: dict, before: int, status: str) -> None:
-    """EMHASS drops the on/off rules when it finds no other plan. The `before` loads in
-    front of the programs must still be off or at nominal power, one-block loads in one
-    piece and a fixed load's sequence whole."""
-    nominal = payload["nominal_power_of_deferrable_loads"]
-    switched = payload["treat_deferrable_load_as_semi_cont"]
-    blocks = payload.get("set_deferrable_load_single_constant") or [False] * before
-    for k in range(before):
-        column = [rec.get(f"P_deferrable{k}") or 0.0 for rec in records]
-        if isinstance(nominal[k], list):
-            seq = Sequence(f"load {k}", tuple(nominal[k]), 0, len(column))
-            _find_start(column, seq, tuple(range(len(column) - len(nominal[k]) + 1)))
-            continue
-        full = 0.99 * nominal[k]
-        if switched[k] and any(OFF_BELOW_W <= w < full for w in column):
-            raise NoSolution(f"{status}: load {k} would run at part of its power")
-        on = [i for i, w in enumerate(column) if w >= OFF_BELOW_W]
-        if blocks[k] and on and on[-1] - on[0] + 1 != len(on):
-            raise NoSolution(f"{status}: load {k} would not run in one block")

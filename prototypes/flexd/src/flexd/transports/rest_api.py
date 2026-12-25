@@ -1,57 +1,46 @@
-"""JSON REST transport. Thin: validation + registry/view calls, no business logic."""
+"""JSON over HTTP. Routes only: what they do is in flexd.actions."""
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
-from flexd.localtime import NoSuchTime
-from flexd.models import Demand, utcnow
-from flexd.registry import OwnershipError, RegistryFull
-from flexd.templates import TemplateRunWithdrawn
-from flexd.transports import live_demand_view, plan_state, reject_standing_squat
+from flexd.actions import Actions
+from flexd.errors import Refused
+from flexd.models import ID_PATTERN, Demand
 from flexd.transports.simple_api import create_simple_router
 
+SOURCE = Field(pattern=ID_PATTERN)
 MAX_BODY_BYTES = 64 * 1024  # a demand is a few hundred bytes; anything bigger is abuse
 
 
 class BodyLimitMiddleware:
-    """Refuse oversized request bodies before a handler reads them (#1 Lows).
+    """Refuse bodies that are too long before a handler reads them. By the header alone:
+    a chunked body has no length and is refused too; no client of flexd sends one."""
 
-    Content-Length above the limit is a 413. A chunked body without Content-Length
-    is a 411: flexd's clients (Loxone, HA rest_command, curl) all send a length, and
-    refusing the length-less case keeps the check a header check, no body streaming.
-    """
-
-    def __init__(self, app, max_bytes: int = MAX_BODY_BYTES):
+    def __init__(self, app):
         self._app = app
-        self._max = max_bytes
 
     async def __call__(self, scope, receive, send):
+        refusal = None
         if scope["type"] == "http" and scope.get("method") in ("POST", "PUT", "PATCH"):
             headers = {k.lower(): v for k, v in scope.get("headers", [])}
             length = headers.get(b"content-length")
             if length is None:
                 if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
-                    response = JSONResponse(
-                        status_code=411,
-                        content={"detail": "Content-Length required"},
-                    )
-                    await response(scope, receive, send)
-                    return
-            elif not length.isdigit() or int(length) > self._max:
-                response = JSONResponse(
-                    status_code=413,
-                    content={"detail": f"request body exceeds {self._max} bytes"},
-                )
-                await response(scope, receive, send)
-                return
-        await self._app(scope, receive, send)
+                    refusal = 411, "Content-Length required"
+            elif not length.isdigit() or int(length) > MAX_BODY_BYTES:
+                refusal = 413, f"request body exceeds {MAX_BODY_BYTES} bytes"
+        if refusal is None:
+            await self._app(scope, receive, send)
+            return
+        status, detail = refusal
+        await JSONResponse({"detail": detail}, status)(scope, receive, send)
 
 
 def _lean_errors(errors: list[dict]) -> list[dict]:
-    """Keep loc/msg/type only. FastAPI's stock body echoes `input` and `ctx`; the
-    input may be non-finite (not JSON serialisable, #1 HIGH 3) or carry request
-    content that has no business in an error response or in downstream logs."""
+    """Without `input` and `ctx`: they repeat what was sent, which may hold a secret or
+    a number JSON cannot write."""
     return [
         {
             "loc": list(err.get("loc", ())),
@@ -62,18 +51,34 @@ def _lean_errors(errors: list[dict]) -> list[dict]:
     ]
 
 
-def create_app(
-    *,
-    registry,
-    view,
-    scheduler,
-    driver,
-    standing=None,
-    templates=None,
-    default_ttl_s: int = 3600,
-) -> FastAPI:
+class Announce(BaseModel):
+    """Times are ISO 8601 with an offset, or HH:MM for the next occurrence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = SOURCE
+    program: str | None = None  # the device's default when left out
+    ready_by: str | None = None  # the device's rule when left out
+    not_before: str | None = None
+
+
+class SetStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start: str  # a time, or "now"
+
+
+class Running(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = SOURCE
+    started_at: str | None = None  # ISO 8601 with an offset; now when left out
+    program: str | None = None  # only for a run nobody announced
+
+
+def create_app(actions: Actions) -> FastAPI:
     app = FastAPI(title="flexd", version="0.1.0")
-    app.add_middleware(BodyLimitMiddleware, max_bytes=MAX_BODY_BYTES)
+    app.add_middleware(BodyLimitMiddleware)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_422(request: Request, exc: RequestValidationError):
@@ -81,174 +86,113 @@ def create_app(
             status_code=422, content={"detail": _lean_errors(exc.errors())}
         )
 
+    @app.exception_handler(Refused)
+    async def _refused(request: Request, exc: Refused):
+        return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
+
+    # -- energy ----------------------------------------------------------------------
     @app.post("/api/v1/demands", status_code=201)
     def register(demand: Demand):
-        if (
-            standing is not None
-            and standing.is_standing(demand.id)
-            and demand.source == "config"
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="use PUT (correction) or the materializer owns this id",
-            )
-        reject_standing_squat(standing, demand.id, demand.source)
-        try:
-            saved = registry.upsert(demand)
-        except (OwnershipError, RegistryFull) as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
-        scheduler.notify_change()
-        return saved
+        return actions.register(demand)
 
     @app.get("/api/v1/demands")
     def list_demands():
-        return registry.list_active()
+        return actions.list_demands()
 
     @app.put("/api/v1/demands/{demand_id}")
     def update(demand_id: str, demand: Demand):
-        """PUT re-anchors ttl_s deliberately: the client re-declares expires_at, so
-        ttl becomes time-to-that-expiry from now. That is the declared contract."""
+        """Replaces the demand, `expires_at` included. For a standing demand, sent with
+        source "config": what it still needs today."""
         if demand.id != demand_id:
             raise HTTPException(status_code=400, detail="id mismatch")
-        if standing is not None and standing.is_standing(demand_id):
-            if demand.source != "config":
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"{demand_id} is reserved for a standing demand",
-                )
-            # energy is the client's statement; hours follow from the definition's
-            # power inside correct (#1 Lows: mis-scaled when the powers differed)
-            remaining_hours = standing.correct(
-                demand_id,
-                remaining_wh=demand.energy_target_wh,
-                nominal_power_w=demand.nominal_power_w,
-                now=utcnow(),
-            )
-            scheduler.notify_change()
-            return {
-                "corrected": True,
-                "applies": "next cycle",
-                "remaining_hours": remaining_hours,
-            }
-        reject_standing_squat(standing, demand.id, demand.source)
-        try:
-            saved = registry.upsert(demand)
-        except (OwnershipError, RegistryFull) as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
-        scheduler.notify_change()
-        return saved
+        hours = actions.correct(
+            demand_id,
+            demand.source,
+            remaining_wh=demand.energy_target_wh,
+            power_w=demand.nominal_power_w,
+        )
+        if hours is None:
+            return actions.register(demand)
+        return {"corrected": True, "applies": "next cycle", "remaining_hours": hours}
 
     @app.post("/api/v1/demands/{demand_id}/refresh")
     def refresh(demand_id: str, source: str = Query(...)):
-        """Bump expires_at by the stored ttl_s (spec refresh semantics). PUT, by
-        contrast, re-anchors: it replaces the demand with a fresh declaration."""
-        try:
-            saved = registry.refresh(demand_id, source=source)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="unknown demand")
-        except OwnershipError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
-        return saved
+        """Keeps the demand for another `ttl_s`; nothing else changes."""
+        return actions.refresh(demand_id, source)
 
     @app.delete("/api/v1/demands/{demand_id}", status_code=204)
     def withdraw(demand_id: str, source: str = Query(...)):
-        if standing is not None and standing.is_standing(demand_id):
-            if source != "config":
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"{demand_id} is a standing demand; only source 'config' may mark it done",
-                )
-            standing.mark_done(demand_id, now=utcnow())
-            scheduler.notify_off(demand_id)  # MQTT consumers stop now, not next cycle
-            scheduler.notify_change()
-            return Response(status_code=204)
-        try:
-            registry.delete(demand_id, source=source)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="unknown demand")
-        except OwnershipError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
-        scheduler.notify_off(demand_id)
-        scheduler.notify_change()
+        actions.withdraw(demand_id, source)
         return Response(status_code=204)
-
-    @app.get("/api/v1/plan")
-    def plan():
-        raw = view.raw_plan
-        state = plan_state(view, scheduler, now=utcnow())
-        return {**(raw or {}), "flexd_meta": {"state": state}}
-
-    @app.get("/api/v1/plan/demands/{demand_id}")
-    def plan_demand(demand_id: str):
-        # Gated by the registry (live_demand_view): absent is 404, expired is OFF with
-        # expired=true, registered-but-unmapped is "pending next solve".
-        now = utcnow()
-        dv, status = live_demand_view(registry, view, demand_id, now=now)
-        state = plan_state(view, scheduler, now=now)
-        if status == "unknown":
-            raise HTTPException(status_code=404, detail="unknown demand")
-        if dv is None:  # pending next solve
-            return {
-                "setpoint_w": 0,
-                "on": False,
-                "clamped": False,
-                "truncated": False,
-                "unschedulable": False,
-                "state": state,
-                "pending": True,
-                "expired": False,
-                "valid_until": None,
-            }
-        return {
-            "setpoint_w": dv.setpoint_w,
-            "on": dv.on,
-            "clamped": dv.clamped,
-            "truncated": dv.truncated,
-            "unschedulable": dv.unschedulable,
-            "state": state,
-            "pending": False,
-            "expired": status == "expired",
-            # the on/off value holds until then if flexd falls silent
-            "valid_until": dv.valid_until,
-        }
 
     @app.post("/api/v1/templates/{template_id}/start", status_code=201)
     def template_start(template_id: str, body: dict):
-        if templates is None:
-            raise HTTPException(status_code=404, detail="no templates configured")
-        source = body.get("source")
-        if not source:
+        if not body.get("source"):
             raise HTTPException(status_code=422, detail="source required")
-        try:
-            saved = templates.start(template_id, source=source, now=utcnow())
-        except KeyError:
-            raise HTTPException(status_code=404, detail="unknown template")
-        except NoSuchTime as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
-        except (OwnershipError, RegistryFull, TemplateRunWithdrawn) as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
-        scheduler.notify_change()
-        return saved
+        return actions.start_template(template_id, body["source"])
+
+    # -- machines --------------------------------------------------------------------
+    @app.get("/api/v1/devices")
+    def list_devices():
+        return actions.list_devices()
+
+    @app.get("/api/v1/needs")
+    def list_needs(ended: bool = False):
+        """Everything the house needs, energy and programs. `ended` adds the runs of the
+        last days."""
+        return actions.list_needs(ended)
+
+    @app.post("/api/v1/devices/{device}/announce", status_code=201)
+    def announce(device: str, body: Announce, response: Response):
+        """201 for a new need, 200 when the device already has one: that one is returned
+        unchanged."""
+        need, new = actions.announce(device, **body.model_dump())
+        if not new:
+            response.status_code = 200
+        return need
+
+    # `need` below is the id of a need, or of a device for its newest one
+
+    @app.post("/api/v1/needs/{need}/set")
+    def set_start(need: str, body: SetStart):
+        return actions.set_start(need, body.start)
+
+    @app.post("/api/v1/needs/{need}/running")
+    def running(need: str, body: Running):
+        return actions.running(need, **body.model_dump())
+
+    @app.post("/api/v1/needs/{need}/done")
+    def done(need: str):
+        return actions.done(need)
+
+    @app.post("/api/v1/needs/{need}/cancel")
+    def cancel(need: str):
+        return actions.cancel(need)
+
+    # -- the plan --------------------------------------------------------------------
+    @app.get("/api/v1/plan")
+    def plan():
+        return actions.plan()
+
+    @app.get("/api/v1/plan/demands/{demand_id}")
+    def plan_demand(demand_id: str):
+        """`pending`: registered and not solved for yet. `valid_until`: the value holds
+        until then if flexd falls silent."""
+        return actions.demand_plan(demand_id)
 
     @app.post("/api/v1/cycle")
     async def trigger_cycle():
-        result = await scheduler.run_once()
-        return {"result": result}
+        return {"result": await actions.solve()}
+
+    @app.get("/api/v1/settings")
+    def settings():
+        """What flexd uses and whether it comes from its default, the file, the
+        environment or EMHASS. Secrets only say whether they are set."""
+        return actions.settings
 
     @app.get("/healthz")
     async def healthz():
-        emhass_ok = await driver.healthy() if hasattr(driver, "healthy") else True
-        return {"status": "ok", "emhass": "ok" if emhass_ok else "down"}
+        return await actions.health()
 
-    app.include_router(
-        create_simple_router(
-            registry=registry,
-            view=view,
-            scheduler=scheduler,
-            standing=standing,
-            templates=templates,
-            default_ttl_s=default_ttl_s,
-        )
-    )
-
+    app.include_router(create_simple_router(actions))
     return app

@@ -1,0 +1,24 @@
+"""Why flexd says no. The transports translate `status`; the text is for the client."""
+
+
+class Refused(Exception):
+    status = 422
+
+
+class Invalid(Refused, ValueError):
+    """What was sent makes no sense."""
+
+
+class Unknown(Refused, KeyError):
+    """No such demand, device, program or need."""
+
+    status = 404
+
+    def __str__(self) -> str:  # KeyError would put it in quotes
+        return str(self.args[0])
+
+
+class Conflict(Refused):
+    """It makes sense, but not now or not for this client."""
+
+    status = 409

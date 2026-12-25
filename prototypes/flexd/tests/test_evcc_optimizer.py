@@ -16,7 +16,8 @@ from flexd.aggregator import reachable_wh
 from flexd.config import FlexdConfig
 from flexd.emhass_driver import PlanRejected
 from flexd.plan_view import PlanView
-from flexd.transports.evcc_optimizer import PlanSeries, create_evcc_router
+from flexd.transports.evcc_optimizer import PlanSeries
+from tests.parts import create_evcc_router
 from tests.test_scheduler import make_scheduler
 
 FIXTURES = Path(__file__).parent / "fixtures" / "evcc"

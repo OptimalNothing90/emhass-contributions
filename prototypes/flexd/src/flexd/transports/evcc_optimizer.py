@@ -1,8 +1,8 @@
 """evcc optimizer backend (spike, off by default).
 
 evcc posts its charging problem to `$OPTIMIZER_URI/optimize/charge-schedule` every five
-minutes and, at `optimizerAutomatic: full`, executes the answer. This router answers from
-flexd's adopted EMHASS plan:
+minutes and, at `optimizerAutomatic: full`, executes the answer. This router answers
+from flexd's adopted EMHASS plan:
 
 - a car with a goal (`s_goal`) or a forced charge (`p_demand`) becomes the demand
   `evcc-<index>`: a modulating load with evcc's minimum power, E1's choice for cars that
@@ -12,8 +12,8 @@ flexd's adopted EMHASS plan:
 - a house battery is never planned from evcc's view. Its entry is filled from EMHASS's
   battery columns, so evcc shows the plan that is really followed.
 
-A solve runs only when a car's task changed or the plan is not usable. Every other call is
-read from the adopted plan, which flexd renews on its own grid.
+A solve runs only when a car's task changed or the plan is not usable. Every other call
+is read from the adopted plan, which flexd renews on its own grid.
 
 Mapping table and what gets lost: docs/roadmap/E2-evcc-optimizer-backend.md.
 """
@@ -28,9 +28,11 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from flexd.models import Demand, utcnow
-from flexd.registry import OwnershipError, RegistryFull
-from flexd.transports import FAILED
+from flexd.actions import FAILED, Actions
+from flexd.errors import Refused
+from flexd.models import Demand
+from flexd.plan_check import OFF_BELOW_W
+from flexd.plan_view import overlap_wh
 
 log = logging.getLogger(__name__)
 
@@ -39,8 +41,6 @@ EVCC_SLOT_S = 900
 # evcc calls every 5 minutes, but not at all once the last car is gone and it has no
 # house battery: the demand must age out by itself
 DEMAND_TTL = timedelta(minutes=15)
-# below this a planned power is solver noise (evcc's own threshold is 50 W)
-NOISE_W = 1.0
 # a car whose missing energy moves by more than its charging explains has a new task
 ENERGY_SLACK_WH = 500.0
 
@@ -133,16 +133,6 @@ def car_task(car: Battery, edges: list[datetime], eta_c: float) -> dict | None:
     return {**task, "energy_target_wh": energy} if energy > 0 else None
 
 
-def overlap_wh(steps, a: datetime, b: datetime) -> float:
-    """Energy in [a, b) of (start, end, watts) steps."""
-    total = 0.0
-    for start, end, watts in steps:
-        seconds = (min(b, end) - max(a, start)).total_seconds()
-        if seconds > 0:
-            total += watts * seconds / 3600
-    return total
-
-
 class PlanSeries:
     """EMHASS plan columns, read as energy or state on evcc's slots."""
 
@@ -224,8 +214,9 @@ def grid_wh(
     req: OptimizationInput, series: PlanSeries | None, edges: list[datetime]
 ) -> list[float]:
     """Net import per slot. evcc reads "the car's charge needs no grid" as PV surplus and
-    hands the car to its surplus loop, unless it sees a house battery discharging. Without
-    a battery entry evcc cannot see that, so the discharge is shown as import."""
+    hands the car to its surplus loop, unless it sees a house battery discharging.
+    Without a battery entry evcc cannot see that, so the discharge is shown as
+    import."""
     hidden_battery = not any(b.is_house for b in req.batteries)
     ts = req.time_series
     net = []
@@ -241,11 +232,10 @@ def grid_wh(
 
 
 class EvccOptimizer:
-    def __init__(self, *, registry, view, scheduler, horizon, clock=utcnow):
-        self._registry = registry
-        self._view = view
-        self._scheduler = scheduler
-        self._clock = clock
+    def __init__(self, actions: Actions, *, horizon: timedelta):
+        self._actions, self._clock = actions, actions.clock
+        self._registry, self._view = actions.registry, actions.view
+        self._scheduler = actions.scheduler
         self._horizon = horizon  # what EMHASS plans ahead
         self._solved: dict[str, tuple] = {}  # demand id -> the task its slot answers
         # demand id -> (time, missing Wh) of the last answered call
@@ -296,7 +286,7 @@ class EvccOptimizer:
             if f"{SOURCE}-{i}" in tasks:
                 steps = [s[:3] for s in self._view.intervals(f"{SOURCE}-{i}")]
                 wh = [overlap_wh(steps, *s) for s in slots]
-                floor = [NOISE_W * dt / 3600 for dt in req.time_series.dt]
+                floor = [OFF_BELOW_W * dt / 3600 for dt in req.time_series.dt]
                 wh = [e if e > f else 0.0 for e, f in zip(wh, floor)]
             batteries.append(car_result(b, wh, b.eta_c or req.eta_c))
         net = grid_wh(req, series, edges)
@@ -352,14 +342,8 @@ class EvccOptimizer:
             if d.source == SOURCE and d.id not in keep
         ]
         for demand_id in gone:
-            self._withdraw(demand_id)
-        if gone:
-            self._scheduler.notify_change()
-
-    def _withdraw(self, demand_id: str) -> None:
-        self._solved.pop(demand_id, None)
-        self._registry.delete(demand_id, source=SOURCE)
-        self._scheduler.notify_off(demand_id)
+            self._solved.pop(demand_id, None)
+            self._actions.withdraw(demand_id, SOURCE)
 
     async def _plan(self, tasks: dict[str, dict], now: datetime) -> None:
         """Register the tasks; return only when the adopted plan answers all of them."""
@@ -387,7 +371,7 @@ class EvccOptimizer:
                     round(demand.nominal_power_w),
                     round(demand.p_min_w),
                 )
-        except (OwnershipError, RegistryFull) as exc:
+        except Refused as exc:
             raise NoAnswer(str(exc)) from exc
         answered = (
             wanted == self._solved
@@ -406,23 +390,14 @@ class EvccOptimizer:
         if result == "rejected":
             # one impossible car must not cost the rest of the house its plan
             for demand_id in tasks:
-                self._withdraw(demand_id)
-            self._scheduler.notify_change()
+                self._actions.withdraw(demand_id, SOURCE)
         reason = self._scheduler.last_reason
         raise NoAnswer(f"no EMHASS plan: {result}" + (f" ({reason})" if reason else ""))
 
 
-def create_evcc_router(
-    *, registry, view, scheduler, horizon: timedelta, clock=utcnow
-) -> APIRouter:
+def create_evcc_router(actions: Actions, *, horizon: timedelta) -> APIRouter:
     router = APIRouter()
-    optimizer = EvccOptimizer(
-        registry=registry,
-        view=view,
-        scheduler=scheduler,
-        horizon=horizon,
-        clock=clock,
-    )
+    optimizer = EvccOptimizer(actions, horizon=horizon)
 
     @router.post("/optimize/charge-schedule")
     async def charge_schedule(request: Request):

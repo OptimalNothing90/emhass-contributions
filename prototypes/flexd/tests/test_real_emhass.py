@@ -52,7 +52,7 @@ def test_emhass_hands_flexds_lists_to_the_solver_as_they_are():
         [a_pump()],
         FORECASTS | HEATER | outdoor,
         fixed_loads=1,
-        sequences=[Sequence("washer", (2000.0, 1.0), 4, 12, frozenset({6}))],
+        sequences=[Sequence("washer", (2000.0, 0.0), (4, 7, 8, 9, 10))],
         groups=[PowerGroup("cellar", 3000, frozenset({"washer", "pump-000"}))],
     )
     data, _ = real.run_sync(payload, 30, solve=False)

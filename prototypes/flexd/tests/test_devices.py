@@ -6,12 +6,13 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from flexd.config import DeadlineRule, DeviceDefinition, load_config
-from flexd.devices import DeviceManager, UnknownNeed, WrongState
+from flexd.config import DeadlineRule, DeviceDefinition
+from tests.parts import load_config
+from flexd.devices import DeviceManager
+from flexd.errors import Conflict, Unknown
 from flexd.localtime import (
     NoSuchTime,
     RuleConflict,
@@ -22,9 +23,9 @@ from flexd.localtime import (
 )
 from flexd.needs import Program, State
 from flexd.registry import OwnershipError, Registry, RegistryFull
-from flexd.transports import devices_api
-from flexd.transports.devices_api import create_devices_router
 from tests.conftest import make_demand
+from tests.parts import actions, create_app
+from tests.test_scheduler import FakeDriver, FakeView, make_scheduler
 
 TZ = ZoneInfo("Europe/Berlin")
 MONDAY = datetime(2026, 7, 6, 7, 0, tzinfo=TZ)
@@ -68,6 +69,11 @@ class Home:
         self.devices = DeviceManager(
             self.cfg.devices, tz=self.cfg.timezone, registry=self.registry
         )
+
+    def needs(self, **kw):
+        parts = {"registry": self.registry, "view": None, "scheduler": None}
+        all_of_it = actions(**parts, devices=self.devices, clock=lambda: self.now)
+        return all_of_it.list_needs(**kw)
 
     def at(self, hour, minute=0, day=6):
         self.now = datetime(2026, 7, day, hour, minute, tzinfo=TZ)
@@ -149,8 +155,8 @@ def test_the_need_keeps_the_program_it_was_announced_with(home):
 @pytest.mark.parametrize(
     "request_, error, words",
     [
-        ({"device": "toaster"}, UnknownNeed, "unknown device"),
-        ({"program": "turbo"}, UnknownNeed, "no program 'turbo'"),
+        ({"device": "toaster"}, Unknown, "unknown device"),
+        ({"program": "turbo"}, Unknown, "no program 'turbo'"),
         ({"device": "machine-0"}, ValueError, "no deadline rule"),
         ({"ready_by": "6.30"}, ValueError, "must look like"),
         ({"ready_by": "2026-07-06T15:00:00"}, ValueError, "no timezone"),
@@ -367,10 +373,10 @@ def test_a_device_never_has_two_live_needs(home):
     home.at(16)
     new = home.announce()
     assert old.id != new.id
-    with pytest.raises(WrongState, match=f"{new.id} is the one to set"):
+    with pytest.raises(Conflict, match=f"{new.id} is the one to set"):
         home.devices.set(old.id, start="22:00", now=home.now)
     assert home.running(old.id).id == new.id  # the machine has one run
-    assert len(home.devices.needs(home.now)) == 1
+    assert len(home.needs()) == 1
 
 
 def test_missed_does_not_block_a_need_that_fits(home):
@@ -399,8 +405,8 @@ def test_report_on_a_run_from_last_week(home):
     home.devices.set(need.id, start="10:00", now=home.now)
     home.now += timedelta(days=8)
     home.restart()
-    assert home.devices.needs(home.now, ended=True) == []
-    with pytest.raises(UnknownNeed):
+    assert home.needs(ended=True) == []
+    with pytest.raises(Unknown):
         home.running(need.id)
     assert home.running().id != need.id
 
@@ -418,11 +424,11 @@ def test_what_has_ended_stays_ended(home):
         lambda: home.devices.cancel(need.id, now=home.now),
         lambda: home.devices.set(need.id, start="10:00", now=home.now),
     ):
-        with pytest.raises(WrongState):
+        with pytest.raises(Conflict):
             action()
-    with pytest.raises(UnknownNeed):
+    with pytest.raises(Unknown):
         home.devices.done("dryer", now=home.now)
-    with pytest.raises(UnknownNeed):
+    with pytest.raises(Unknown):
         home.devices.done("nobody", now=home.now)
 
 
@@ -455,9 +461,9 @@ def test_eight_devices_in_all_states_before_and_after_a_restart(home):
         views = [home.view(device) for device in ids]
         assert [v["state"] for v in views] == want
         assert [v["execution_unknown"] for v in views].index(True) == 3
-        live = home.devices.needs(home.now)
+        live = home.needs()
         assert {n["device"] for n in live} == {ids[i] for i in (0, 1, 3, 4, 7)}
-        assert len(home.devices.needs(home.now, ended=True)) == 8
+        assert len(home.needs(ended=True)) == 8
         home.restart()
 
 
@@ -560,10 +566,15 @@ def test_a_skipped_time_is_over_once_the_clock_has_jumped():
 
 
 @pytest.fixture
-def client(home, monkeypatch):
-    monkeypatch.setattr(devices_api, "utcnow", lambda: home.now)
-    app = FastAPI()
-    app.include_router(create_devices_router(home.devices))
+def client(home):
+    view = FakeView()
+    app = create_app(
+        registry=home.registry,
+        view=view,
+        scheduler=make_scheduler(home.registry, FakeDriver(), view),
+        devices=home.devices,
+        clock=lambda: home.now,
+    )
     return TestClient(app)
 
 

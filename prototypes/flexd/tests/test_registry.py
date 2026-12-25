@@ -312,7 +312,7 @@ def test_expired_demands_do_not_count_against_max(tmp_path):
 
 # -- #1 Lows: no write path fsynced before os.replace --
 def test_save_fsyncs_before_replace(tmp_path, monkeypatch):
-    import flexd.registry as mod
+    import flexd.storage as mod
 
     events = []
     real_fsync, real_replace = mod.os.fsync, mod.os.replace
@@ -438,7 +438,7 @@ def test_crash_right_after_delete_leaves_the_clear_job_with_the_removal(tmp_path
 
 
 def test_delete_writes_the_snapshot_exactly_once(tmp_path, monkeypatch):
-    import flexd.registry as mod
+    import flexd.storage as mod
 
     reg = Registry(tmp_path / "demands.json")
     reg.upsert(make_demand())
@@ -487,10 +487,10 @@ def test_clear_delivered_drops_only_the_given_ids_and_persists(tmp_path):
 
 def test_queue_clear_is_idempotent_and_bounded(tmp_path):
     reg = Registry(tmp_path / "demands.json")
-    reg.queue_clear(["a"])
-    reg.queue_clear(["a"])
+    reg._queue_clear(["a"])
+    reg._queue_clear(["a"])
     assert reg.pending_clear_ids() == ["a"]
-    reg.queue_clear([f"g{i}" for i in range(1200)])
+    reg._queue_clear([f"g{i}" for i in range(1200)])
     ids = reg.pending_clear_ids()
     assert len(ids) == 1000 and ids[-1] == "g1199" and "a" not in ids
 
@@ -500,15 +500,6 @@ def test_no_separate_pending_clear_file_is_written(tmp_path):
     reg.upsert(make_demand())
     reg.delete("dishwasher", source="loxone")
     assert not (tmp_path / "pending_clear.json").exists()
-
-
-def test_legacy_pending_clear_file_is_imported_once(tmp_path):
-    legacy = tmp_path / "pending_clear.json"
-    legacy.write_text(json.dumps(["ghost"]), encoding="utf-8")
-    reg = Registry(tmp_path / "demands.json")
-    assert reg.pending_clear_ids() == ["ghost"]
-    assert not legacy.exists()  # folded into the snapshot, file retired
-    assert Registry(tmp_path / "demands.json").pending_clear_ids() == ["ghost"]
 
 
 def test_malformed_pending_clear_list_in_snapshot_starts_empty(tmp_path):

@@ -1,0 +1,31 @@
+"""Machines flexd knows, so that `type: dishwasher` is enough to begin with.
+
+The programs are typical courses of current European machines, rounded: enough to find a
+good hour, not to predict a bill. They are marked as estimates until somebody enters or
+learns the real ones.
+"""
+
+from flexd.needs import Program
+
+
+def _program(name: str, step_min: float, *watts: float) -> Program:
+    return Program(id=name, step_min=step_min, profile_w=watts, origin="typical")
+
+
+# the first program of each is the default
+DEVICE_TYPES: dict[str, list[Program]] = {
+    "dishwasher": [
+        _program("eco", 30, 900, 100, 60, 60, 60, 700, 20, 10),  # 4 h, 0.95 kWh
+        _program("auto", 30, 1300, 150, 100, 800, 20),  # 2.5 h, 1.2 kWh
+        _program("quick", 15, 1900, 400, 1700, 200),  # 1 h, 1.05 kWh
+    ],
+    "washing-machine": [
+        _program("eco", 30, 700, 300, 120, 120, 120, 150, 250),  # 3.5 h, 0.9 kWh
+        _program("cotton", 30, 1500, 300, 120, 120, 250),  # 2.5 h, 1.1 kWh
+        _program("quick", 15, 800, 200, 250),  # 45 min, 0.3 kWh
+    ],
+    "dryer": [  # with a heat pump
+        _program("cupboard", 30, 550, 600, 600, 550, 500, 300),  # 3 h, 1.6 kWh
+        _program("quick", 15, 550, 600, 600, 450),  # 1 h, 0.55 kWh
+    ],
+}

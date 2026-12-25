@@ -1,118 +1,58 @@
-# EMHASS base URL
+# flexd needs very little. Every setting, its default and its environment name:
+# docs/settings.md. Lines that begin with "#" and no space are switched off; remove the
+# "#" to use them. They show examples, not defaults.
+
+# Where EMHASS is. The compose bundle sets this and the tokens from .env.
 emhass_url: http://emhass:5000
-# EMHASS API token: the same value as EMHASS_API_TOKEN on EMHASS (v0.18.10 and later ask
-# for one). The compose bundle passes it as FLEXD_EMHASS_TOKEN from .env, so leave this
-# commented out there. Without a token flexd sends no Authorization header. Quote it.
-# emhass_token: "<your token>"
-# flexd's own API, see docs/exposure.md. Off: everybody who reaches the port may use it.
-# In compose set FLEXD_API_TOKEN in .env instead.
-# api_token: "<at least 16 characters>"   # requests that change something need it
-# api_token_for_reads: true               # reading too
-# allowed_hosts: ["flexd.example.org"]    # names flexd is reached by; local ones need no entry
-# MUST match EMHASS optimization_time_step
-timestep_min: 30
-# prediction horizon in steps
-horizon_steps: 48
-# IANA name; used for standing-demand windows and template deadline rules
+#emhass_token: "<token-of-that-EMHASS>"
+
+# Your clock, for every time of day below.
 timezone: Europe/Berlin
-# registry/ledger/plan storage
-data_dir: /data
-# plan marked stale after N missed cycles
-stale_after_cycles: 2
-# expiry cushion for Simple-API registrations without explicit expiry
-default_ttl_s: 3600
-# registering a NEW id beyond this many active demands is a 409 (bounds the MILP and the registry file)
-max_demands: 32
-# refresh bursts coalesce into one registry write per window; 0 writes on every refresh
-save_debounce_s: 5
-# enabled/host/port/base_topic; username/password optional
+
+# MQTT for Home Assistant, ioBroker and others.
 mqtt:
   enabled: true
   host: mosquitto
-  port: 1883
-  base_topic: flexd
-  # protocol: "5"   # the broker then drops a retained setpoint when its time is over
-# merged into every EMHASS optim call; flexd's own deferrable keys always win on conflict.
-# Read once at boot: use it for scalars that never change. Forecasts and a live soc_init
-# belong in runtime_params_provider below (the provider wins on overlapping keys).
-extra_runtime_params:
-  soc_init: 0.5
-# fresh runtime parameters for every solve: a JSON object of EMHASS runtime params
-# (pv_power_forecast, load_power_forecast, load_cost_forecast, prod_price_forecast,
-# soc_init, ...) plus "generated_at" (ISO 8601 with offset). Exactly one of path / url.
-# Older than max_age_s, missing, unreachable or unparsable: the cycle is skipped and
-# reported as `stale_inputs`, the adopted plan stays; flexd never solves on old data.
-# Every list must have exactly horizon_steps entries (per-load lists: see fixed_loads). "first_step_start"
-# (ISO 8601 with offset) names the grid boundary the document was built for. It must
-# equal step 0 of the solve, so that a mid-slot re-solve cannot read the lists one step
-# shifted; only a document without lists may leave it out. The reason for a stale_inputs cycle is in last_cycle.json.
-# Keys flexd sets itself (deferrable lists, prediction_horizon) are dropped with a warning.
-# An external relay that rebuilds EMHASS payloads today can write this document instead.
-# runtime_params_provider:
-#   path: /data/runtime-params.json      # relative = under data_dir; or: url: http://relay:8080/runtime-params.json
-#   max_age_s: 900
-# sharing EMHASS with loads flexd does not manage (heat pump, hot water): how many there
-# are. They keep the first slots; flexd appends its demands and never publishes a setpoint
-# for them. Describe them with EMHASS's own per-load lists, one entry per fixed load, in
-# extra_runtime_params or, when values change per solve, in the provider document. See
-# "Which EMHASS does flexd talk to" in README.md.
-# fixed_loads: 1
-# also solve while nothing is registered, so that fixed loads and the house battery keep a
-# fresh plan. Off: a cycle without demands is `skipped`.
-# solve_without_demands: true
-# spike, off by default: be the server in evcc's OPTIMIZER_URI and plan its cars with
-# EMHASS. Read docs/roadmap/E2-evcc-optimizer-backend.md first. Precondition: evcc must not
-# be able to command the house battery (GET /api/state shows "controllable": false).
-# evcc_optimizer:
-#   enabled: true
-# recurring daily loads owned by flexd config; daily_energy_wh wins over daily_hours when both given
-# non-modulating loads run in whole timesteps; a remainder of a few minutes counts as delivered
-# window: local time, may pass midnight ("22:00-06:00"); the day is the one it opens on.
-# flexd plans it one cycle before it opens, so that the first slot is not lost. Only steps that lie
-# wholly in the window count: put its edges on the grid of timestep_min.
-# interruptible: false plans the hours as one block and goes on with it once it has begun
-standing_demands:
-  - id: waterheater
-    type: generic
-    nominal_power_w: 3000
-    daily_hours: 5
-    window: "06:00-22:00"
-# trigger templates: appliance recipes with start-time-dependent deadlines. First
-# bracket containing the local trigger time wins; brackets MAY wrap midnight;
-# overlapping brackets are fatal at config load; gaps fall back to
-# default_finish_in_h with a warning log. Re-triggering while an instance is
-# still active is a pure refresh — the deadline is computed once, at first trigger.
-# templates:
-#   - id: dishwasher
-#     type: generic
-#     nominal_power_w: 2000
-#     energy_wh: 1400
-#     interruptible: false
-#     default_finish_in_h: 8
-#     deadline_rules:
-#       - if_started_between: "06:00-12:00"
-#         finish_by: "15:00"
-#       - if_started_between: "20:00-06:00"
-#         not_before: "21:30"
-#         finish_by: "06:30"
-# machines with a program (docs/devices.md): flexd keeps what they need and by when, and
-# the household starts them. A program needs a duration, from a profile or as a number.
-# devices:
-#   - id: dishwasher
-#     programs:
-#       - {id: eco, profile_w: [2100, 600, 100, 100, 100, 100, 2100, 50], step_min: 15}
-#       - {id: quick, energy_wh: 900, duration_min: 60}
-#     deadline_rules:
-#       - {if_started_between: "06:00-12:00", finish_by: "15:00"}
-#       - {if_started_between: "12:00-06:00", finish_by: "06:30", not_before: "21:30"}
-#   - id: dryer
-#     programs: [{energy_wh: 2000, duration_min: 120}]
-#     quiet: ["22:00-06:00"]
-# members (devices or demands) together stay below this in the plan, on the average of a
-# step; no protection for a circuit
-# power_groups:
-#   - {id: cellar, max_power_w: 3500, members: [dishwasher, dryer]}
-# shown start times stay unless others save more than this, in the currency of the prices
-# min_saving: 0.02
-# seconds for one cycle, all its calculations together
-# planning_budget_s: 300
+
+# -- machines ------------------------------------------------------------------------------
+# docs/devices.md. flexd says when to start them, the household starts them. A type brings
+# typical programs; your own ones are better.
+devices:
+  - type: dishwasher
+#  - id: washer
+#    name: Washing machine
+#    programs:
+#      - {id: cotton, profile_w: [1900, 400, 150, 150, 300], step_min: 30}
+#      - {id: quick, energy_wh: 400, duration_min: 45}
+#    quiet: ["22:00-06:00"]             # it must not run then
+#    deadline_rules:                    # instead of the house's rules
+#      - {if_started_between: "06:00-12:00", finish_by: "15:00"}
+#      - {if_started_between: "12:00-06:00", finish_by: "06:30", not_before: "21:30"}
+
+# Loads that together stay below a power in the plan, on the average of a step. This
+# protects no circuit.
+#power_groups:
+#  - {id: cellar, max_power_w: 3500, members: [dishwasher, washer]}
+
+# -- needs that return daily ---------------------------------------------------------------
+# Only steps that lie wholly in the window count. `interruptible: false` plans one block.
+#standing_demands:
+#  - {id: waterheater, nominal_power_w: 3000, daily_hours: 5, window: "06:00-22:00"}
+
+# -- forecasts and the rest of the house ---------------------------------------------------
+# Values for EMHASS that change: a JSON document written by something of yours before each
+# plan. docs/forecasts.md says what it holds.
+#runtime_params_provider:
+#  path: runtime-params.json            # in data_dir; or url: http://relay:8080/params.json
+#  max_age_s: 900
+
+# EMHASS also plans loads without flexd: how many, and what they are, one entry per load
+# (README, "Which EMHASS does flexd talk to"). Values that never change go here too.
+#fixed_loads: 1
+#solve_without_demands: true
+#extra_runtime_params:
+#  nominal_power_of_deferrable_loads: [3000]
+#  operating_hours_of_each_deferrable_load: [4]
+#  treat_deferrable_load_as_semi_cont: [true]
+#  start_timesteps_of_each_deferrable_load: [0]
+#  end_timesteps_of_each_deferrable_load: [0]

@@ -5,30 +5,33 @@ may report on any device: they are the household's, and a machine that runs is r
 whoever says so. `source` records who announced it.
 """
 
+import logging
 import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from flexd.config import DeviceDefinition
-from flexd.localtime import NoSuchTime, match_rule, parse_when, rule_times
+from flexd.config import DeadlineRule, DeviceDefinition, TemplateDefinition
+from flexd.errors import Conflict, Invalid, Unknown
+from flexd.localtime import (
+    RuleConflict,
+    match_rule,
+    next_local,
+    parse_when,
+    rule_times,
+)
 from flexd.models import Demand, parse_generated_at
 from flexd.needs import JUST_NOW, Program, ProgramNeed, State, dated_quiet
+
+log = logging.getLogger(__name__)
 
 MAX_AHEAD = timedelta(days=7)
 # a client may repeat "it runs" a little longer than the program should take
 STILL_THE_SAME = timedelta(minutes=30)
 
 
-class UnknownNeed(KeyError):
-    """No such device, program or need."""
-
-    def __str__(self) -> str:
-        return str(self.args[0])
-
-
-class WrongState(Exception):
-    """The need has ended; what was asked for cannot happen any more."""
+class TemplateRunWithdrawn(Conflict):
+    """The run was withdrawn while it was being triggered again. Trigger once more."""
 
 
 class DeviceManager:
@@ -38,12 +41,17 @@ class DeviceManager:
         *,
         tz: str,
         registry,
+        templates: list[TemplateDefinition] = [],  # noqa: B006 - only read
+        default_ttl_s: int = 3600,
+        deadline_rules: list[DeadlineRule] = [],  # noqa: B006 - only read
         planner=None,
         on_change=None,
     ):
         self._defs = {d.id: d for d in definitions}
         self._tz = ZoneInfo(tz)
         self._registry = registry
+        self._templates, self._ttl_s = {t.id: t for t in templates}, default_ttl_s
+        self._rules = deadline_rules
         self._planner = planner  # flexd.joint; None: no times are suggested
         self._on_change = on_change  # called when there is something new to plan
         # find-then-write must be one step: a button pressed twice is two requests
@@ -83,7 +91,7 @@ class DeviceManager:
                 defn, chosen, source, now, ready_by=finish, not_before=opens
             )
             if need.latest_start is None:
-                raise ValueError(
+                raise Invalid(
                     f"{chosen.id} takes {chosen.duration} and does not fit between "
                     f"not_before {self.iso(opens)} and ready_by {self.iso(finish)}"
                     + (" outside the quiet windows" if need.quiet else "")
@@ -98,7 +106,7 @@ class DeviceManager:
         try:
             return self._defs[device_id]
         except KeyError:
-            raise UnknownNeed(f"unknown device {device_id!r}") from None
+            raise Unknown(f"unknown device {device_id!r}") from None
 
     @staticmethod
     def _program(defn: DeviceDefinition, name: str | None) -> Program:
@@ -106,7 +114,7 @@ class DeviceManager:
         for program in defn.programs:
             if program.id == name:
                 return program
-        raise UnknownNeed(f"device {defn.id} has no program {name!r}")
+        raise Unknown(f"device {defn.id} has no program {name!r}")
 
     def _times(
         self,
@@ -119,9 +127,13 @@ class DeviceManager:
         if ready_by is not None:
             finish = parse_when(ready_by, now, self._tz)
         else:
-            rule = match_rule(defn.deadline_rules, now, self._tz)
+            rule = match_rule(
+                self._rules if defn.deadline_rules is None else defn.deadline_rules,
+                now,
+                self._tz,
+            )
             if rule is None:
-                raise ValueError(
+                raise Invalid(
                     f"device {defn.id} has no deadline rule for this time of day; say "
                     "ready_by"
                 )
@@ -129,7 +141,7 @@ class DeviceManager:
         if not_before is not None:
             opens = parse_when(not_before, now, self._tz)
         if finish > now + MAX_AHEAD:
-            raise ValueError("ready_by is more than 7 days ahead")
+            raise Invalid("ready_by is more than 7 days ahead")
         return opens, finish
 
     def _new(self, defn, program, source, now, *, ready_by, not_before=None, **state):
@@ -144,6 +156,46 @@ class DeviceManager:
             announced_at=now,
             **state,
         )
+
+    # -- templates, the way before devices --------------------------------------------
+    def start_template(self, template_id: str, *, source: str, now: datetime) -> Demand:
+        """A demand with the times its rules give. While its run is still pending, a
+        trigger only keeps it alive: a flapping signal must not move the deadline."""
+        try:
+            defn = self._templates[template_id]
+        except KeyError:
+            raise Unknown(f"unknown template {template_id!r}") from None
+        run = self._registry.get(template_id)
+        if run is not None and min(run.deadline, run.expires_at) > now:
+            try:
+                return self._registry.refresh(template_id, source=source, now=now)
+            except Unknown as exc:
+                raise TemplateRunWithdrawn(
+                    f"template run {template_id!r} was withdrawn while being "
+                    "re-triggered; trigger again to start a new run"
+                ) from exc
+        rule = match_rule(defn.deadline_rules, now, self._tz)
+        opens, deadline = None, now + timedelta(hours=defn.default_finish_in_h)
+        if rule is not None:
+            try:
+                opens, deadline = rule_times(rule, now, self._tz)
+            except RuleConflict as exc:
+                log.warning("template %s: %s; ignored", defn.id, exc)
+                deadline = next_local(rule.finish_by, now, self._tz)
+        demand = Demand(
+            id=template_id,
+            source=source,
+            type=defn.type,
+            energy_target_wh=defn.energy_wh,
+            nominal_power_w=defn.nominal_power_w,
+            interruptible=defn.interruptible,
+            modulating=defn.modulating,
+            window_start=opens,
+            deadline=deadline,
+            expires_at=deadline + timedelta(seconds=self._ttl_s),
+            ttl_s=self._ttl_s,  # what a refresh adds, not the time to the deadline
+        )
+        return self._registry.upsert(demand, now=now)
 
     # -- reports -----------------------------------------------------------------------
     def _newest(
@@ -163,12 +215,12 @@ class DeviceManager:
         for need in self._registry.program_needs(now):
             if need.id == target:
                 return need
-        raise UnknownNeed(f"no need or device {target!r}")
+        raise Unknown(f"no need or device {target!r}")
 
     def _require(self, target: str, now: datetime) -> ProgramNeed:
         need = self._find(target, now)
         if need is None:
-            raise UnknownNeed(f"device {target!r} has announced nothing")
+            raise Unknown(f"device {target!r} has announced nothing")
         return need
 
     def set(self, target: str, *, start: str, now: datetime) -> ProgramNeed:
@@ -176,17 +228,17 @@ class DeviceManager:
         with self._changing(now):
             need = self._require(target, now)
             if need.state not in (State.OPEN, State.SET, State.MISSED):
-                raise WrongState(f"{need.id} is {need.state}; its start cannot be set")
+                raise Conflict(f"{need.id} is {need.state}; its start cannot be set")
             newest = self._newest(need.device, now)
             if newest.id != need.id and newest.is_live:
-                raise WrongState(f"{need.id} has ended; {newest.id} is the one to set")
+                raise Conflict(f"{need.id} has ended; {newest.id} is the one to set")
             at = now if start == "now" else parse_when(start, now, self._tz)
             if at < now - JUST_NOW:
-                raise ValueError(
+                raise Invalid(
                     f"{self.iso(at)} has passed; report the machine as running instead"
                 )
             if at > now + MAX_AHEAD:
-                raise ValueError("start is more than 7 days ahead")
+                raise Invalid("start is more than 7 days ahead")
             return self._registry.update_program_need(
                 need.id,
                 now,
@@ -215,11 +267,9 @@ class DeviceManager:
                     at = parse_generated_at(started_at, field="started_at")
                     at = at.astimezone(UTC)
                 except OverflowError as exc:
-                    raise ValueError(
-                        f"started_at {started_at!r} is out of range"
-                    ) from exc
+                    raise Invalid(f"started_at {started_at!r} is out of range") from exc
                 if at > now + JUST_NOW:
-                    raise ValueError("started_at lies in the future")
+                    raise Invalid("started_at lies in the future")
             need = self._find(target, now)
             if need is not None:
                 # one machine, one run: a report on an old need is about the current one
@@ -231,7 +281,7 @@ class DeviceManager:
                 if over or need.state is State.CANCELLED:
                     target, need = need.device, None  # it has been started again
                 elif at + need.program.duration < need.announced_at:
-                    raise ValueError(
+                    raise Invalid(
                         f"started_at {self.iso(at)} belongs to an earlier run than "
                         f"{need.id}"
                     )
@@ -240,7 +290,7 @@ class DeviceManager:
                 chosen = self._program(defn, program)
                 try:
                     _, finish = self._times(defn, None, None, now)
-                except (NoSuchTime, ValueError):  # nobody said by when
+                except Invalid:  # nobody said by when
                     finish = at + chosen.duration
                 run = {"state": State.RUNNING, "chosen_start": at, "actual_start": at}
                 need = self._new(defn, chosen, source, now, ready_by=finish, **run)
@@ -271,7 +321,7 @@ class DeviceManager:
         with self._changing(now):
             need = self._require(target, now)
             if need.state is State.CANCELLED:
-                raise WrongState(f"{need.id} is cancelled")
+                raise Conflict(f"{need.id} is cancelled")
             if need.state is State.DONE and not need.execution_unknown:
                 return need
             return self._registry.update_program_need(
@@ -288,7 +338,7 @@ class DeviceManager:
             if need.state is State.CANCELLED:
                 return need
             if not need.is_live:
-                raise WrongState(f"{need.id} is {need.state}")
+                raise Conflict(f"{need.id} is {need.state}")
             return self._registry.update_program_need(
                 need.id, now, state=State.CANCELLED, ended_at=now
             )
@@ -314,18 +364,11 @@ class DeviceManager:
         need = self._newest(device_id, now)
         return None if need is None else self.describe(need, now)
 
-    def needs(self, now: datetime, *, ended: bool = False) -> list[dict]:
-        """Every need in the house, both kinds, the earliest deadline first."""
-        house = self._registry.snapshot(now)  # both kinds from one moment
-        energy = [self.describe_demand(d) for d in house.demands]
-        times = self._start_times(house.programs, now)
-        programs = [
-            self.describe(n, now, times) for n in house.programs if ended or n.is_live
-        ]
-        return sorted(
-            energy + programs,
-            key=lambda n: (datetime.fromisoformat(n["ready_by"]), n["id"]),
-        )
+    def describe_all(
+        self, house: list[ProgramNeed], now: datetime, *, ended: bool = False
+    ) -> list[dict]:
+        times = self._start_times(house, now)
+        return [self.describe(n, now, times) for n in house if ended or n.is_live]
 
     def describe(
         self, need: ProgramNeed, now: datetime, times: dict | None = None
@@ -383,23 +426,6 @@ class DeviceManager:
         if need.is_live and need.misses_ready_by:
             return f"ready at {self.iso(need.end)}, after {self.iso(need.ready_by)}"
         return None
-
-    def describe_demand(self, d: Demand) -> dict:
-        return {
-            "id": d.id,
-            "device": None,
-            "source": d.source,
-            "state": State.OPEN,
-            "ready_by": self.iso(d.deadline),
-            "not_before": self.iso(d.window_start),
-            "requirement": {
-                "kind": "energy",
-                "remaining_wh": d.energy_target_wh,
-                "min_w": d.p_min_w,
-                "max_w": d.nominal_power_w,
-                "modulating": d.modulating,
-            },
-        }
 
     def iso(self, at: datetime | None) -> str | None:
         """Dated, with the offset of the household's clock: never a bare time of day."""

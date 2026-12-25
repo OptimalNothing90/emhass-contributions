@@ -45,7 +45,7 @@ class Program(BaseModel):
     energy_wh: float | None = Field(default=None, gt=0, le=MAX_ENERGY_WH)
     duration_min: float | None = Field(default=None, gt=0, le=MAX_DURATION_MIN)
     peak_w: float | None = Field(default=None, gt=0, le=MAX_POWER_W)
-    origin: Literal["manual", "learned"] = "manual"
+    origin: Literal["manual", "learned", "typical"] = "manual"
 
     @model_validator(mode="after")
     def _one_form(self):
@@ -87,8 +87,8 @@ class Program(BaseModel):
 
     def on_grid(self, step: timedelta, offset: timedelta = timedelta(0)) -> list[float]:
         """Mean watts per grid step when the program begins `offset` after the start of the
-        first one. The energy is the program's own; the outer steps may be partly idle. A
-        negative offset leaves out what lies before the first step."""
+        first one. The energy is the program's own; the outer steps may be partly idle.
+        A negative offset leaves out what lies before the first step."""
         powers = self.profile_w or [self.mean_w]
         entry = self.duration / len(powers)
         count = math.ceil((offset + self.duration) / step - 1e-9)
@@ -104,8 +104,8 @@ class Program(BaseModel):
 
     @property
     def is_estimate(self) -> bool:
-        """No profile: cost and power are approximate."""
-        return self.profile_w is None
+        """No profile of this very machine: cost and power are approximate."""
+        return self.profile_w is None or self.origin == "typical"
 
 
 class State(StrEnum):

@@ -1,22 +1,9 @@
-"""Runtime-params provider: fresh EMHASS runtime parameters for every solve.
+"""Fresh runtime parameters for every solve, from a file or a URL (docs/forecasts.md).
 
-`extra_runtime_params` is read once at boot, so forecasts and `soc_init` in it
-are frozen for the life of the process. The provider reads a JSON object of
-runtime parameters plus `generated_at` (ISO 8601 with offset) from a file or
-a URL right before each solve. Anything that makes the document unusable
-(too old, missing, unreachable, not JSON, no usable `generated_at`, a list
-that is not `prediction_horizon` long, a `first_step_start` that is not this
-solve's step 0) raises StaleInputs and the scheduler skips the cycle instead
-of solving on old data. The StaleInputs text is the cycle's reason: it goes
-into last_cycle.json and onto plan/state, so it must stay readable.
-
-Why age alone is not enough (LesIT1, issue #1): forecast lists are positional,
-entry i belongs to step i of the grid the solve anchors on. A relay that
-rebuilds its document once per step is fresh by age for the whole step, but a
-re-solve triggered mid-step (a demand change) anchors on the NEXT boundary
-under ts_round=nearest, so every list would be read one step shifted. The
-`first_step_start` stamp says which boundary the document was built for. It
-must equal the cycle's anchor, and a document with lists must carry it.
+A document that cannot be used raises StaleInputs, and flexd skips the cycle instead of
+solving on old data. Its text is the reason people read. Age alone is not enough: lists
+are positional, and after a change in the middle of a step the next solve begins a step
+later than the document was made for. `first_step_start` tells.
 """
 
 import asyncio
@@ -217,11 +204,7 @@ class RuntimeParamsProvider:
                     if key in PER_BATTERY_SERIES:
                         positional |= self._check_inner(key, value)
                     continue
-            if len(value) != self._horizon_steps:
-                raise StaleInputs(
-                    f"{self.source}: {key} has {len(value)} entries, "
-                    f"prediction_horizon is {self._horizon_steps}"
-                )
+            self._check_length(key, value)
             positional = True
         return positional
 
@@ -232,12 +215,15 @@ class RuntimeParamsProvider:
             if not isinstance(series, list):
                 continue
             found = True
-            if len(series) != self._horizon_steps:
-                raise StaleInputs(
-                    f"{self.source}: {key}[{i}] has {len(series)} entries, "
-                    f"prediction_horizon is {self._horizon_steps}"
-                )
+            self._check_length(f"{key}[{i}]", series)
         return found
+
+    def _check_length(self, name: str, series: list) -> None:
+        if len(series) != self._horizon_steps:
+            raise StaleInputs(
+                f"{self.source}: {name} has {len(series)} entries, "
+                f"prediction_horizon is {self._horizon_steps}"
+            )
 
     def _check_thermal(self, configs: list[dict]) -> bool:
         found = False
@@ -245,10 +231,9 @@ class RuntimeParamsProvider:
             for kind, block in config.items():
                 if not isinstance(block, dict):
                     continue
-                keys = [k for k in THERMAL_SERIES if k in block]
-                where = f"def_load_config[{i}].{kind}"
-                for key in keys:
-                    found |= self._check_inner(f"{where}.{key}", [block[key]])
+                for key in filter(block.__contains__, THERMAL_SERIES):
+                    where = f"def_load_config[{i}].{kind}.{key}"
+                    found |= self._check_inner(where, [block[key]])
         return found
 
     async def _read(self) -> str:

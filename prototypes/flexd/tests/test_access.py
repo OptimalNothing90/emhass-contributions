@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from flexd.access import AccessGuard, is_local, split_host
-from flexd.config import load_config
+from tests.parts import load_config
 
 TOKEN = "a-token-for-the-tests-only"
 FLEXD = Path(__file__).parents[1]

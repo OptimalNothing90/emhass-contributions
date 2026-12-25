@@ -3,10 +3,11 @@
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from flexd.errors import Invalid
 from flexd.models import parse_generated_at
 
 
-class NoSuchTime(ValueError):
+class NoSuchTime(Invalid):
     """The clock change skips this time of day."""
 
 
@@ -14,15 +15,24 @@ def parse_hhmm(value: str) -> tuple[int, int]:
     hour, _, minute = value.partition(":")
     ok = len(value) == 5 and hour.isdecimal() and minute.isdecimal()
     if not ok or int(hour) > 23 or int(minute) > 59:
-        raise ValueError(f"time of day must look like '06:30', got {value!r}")
+        raise Invalid(f"time of day must look like '06:30', got {value!r}")
     return int(hour), int(minute)
 
 
-def parse_window(value: str) -> tuple[str, str]:
+def minute_of_day(hhmm: str) -> int:
+    hour, minute = parse_hhmm(hhmm)
+    return hour * 60 + minute
+
+
+def parse_window(value: str, whole_day: bool = False) -> tuple[str, str]:
+    """("22:00", "06:00") from "22:00-06:00"; equal ends are the whole day or nothing."""
     first, _, last = value.partition("-")
-    parse_hhmm(first), parse_hhmm(last)
-    if first == last:
-        raise ValueError(f"window {value!r} has no length")
+    try:
+        parse_hhmm(first), parse_hhmm(last)
+    except ValueError as exc:
+        raise Invalid(f"window must look like '06:00-22:00', got {value!r}") from exc
+    if first == last and not whole_day:
+        raise Invalid(f"window {value!r} has no length")
     return first, last
 
 
@@ -70,7 +80,7 @@ def parse_when(value: str, now: datetime, tz: ZoneInfo) -> datetime:
         try:
             return parse_generated_at(value, field="time").astimezone(UTC)
         except OverflowError as exc:
-            raise ValueError(f"time {value!r} is out of range") from exc
+            raise Invalid(f"time {value!r} is out of range") from exc
     return next_local(value, now, tz)
 
 
@@ -106,7 +116,8 @@ def latest_start(ready_by: datetime, duration: timedelta, blocks) -> datetime:
     return start
 
 
-# -- the household's rules: announced in this part of the day, ready by that hour --------
+# -- the household's rules: announced in this part of the day, ready by that hour
+# --------
 
 
 def match_rule(rules, now: datetime, tz: ZoneInfo):
@@ -119,7 +130,7 @@ def match_rule(rules, now: datetime, tz: ZoneInfo):
     return None
 
 
-class RuleConflict(ValueError):
+class RuleConflict(Invalid):
     """`not_before` of a rule lies after its finish time."""
 
 

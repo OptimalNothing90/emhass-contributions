@@ -42,3 +42,42 @@ They should find **one** set of actions to call.
 - A test starts flexd with `emhass_url` as the only setting and one device type, and gets a time.
 - A test fails when a setting is missing from the reference or has two defaults.
 - Files written by the version before are read.
+
+## Outcome
+
+2026-12-25, branch `refactor/one-small-flexd`.
+
+- Source: 6,771 lines before, 6656 after, with three device types, a reference of all settings, the questions to EMHASS and
+  a new start when its answer changes among them.
+- `python -m pytest -q`: `870 passed, 1 skipped`; `tests/test_real_emhass.py` with EMHASS's own code `6 passed`.
+  Existing tests changed where they built parts by hand or patched private names; `tests/parts.py` keeps the old way of
+  building them, so what they assert is what they asserted before.
+- `tests/test_start.py`: one address and one device type give a time; the reference is compared with the code; no default
+  stands a second time in the example; files written by commit `573627c` are read.
+- `bash tests/e2e/test_compose_smoke.sh` against `v0.21.0`: `E2E OK`.
+- `simplify` on the whole package with four readers, then a review with `gpt-6.3-astra`: 18 findings, all confirmed, 20 of
+  23 new tests in `tests/test_q1_review.py` failed before the fixes. The ones that would have hurt: a shortened
+  `expires_at` reached MQTT consumers late, `/api/v1/settings` showed keys inside addresses, an MQTT delete left a
+  retained value behind, some valid `flexd.yaml` files were refused.
+- **The simulated evcc run (`tests/e2e/evcc/run.sh run`, about 2.5 h) is still running at the merge.** Its result follows here.
+
+What is where now:
+
+| Question | Place |
+|---|---|
+| What can a client do? | `actions.py`; REST, simple API and MQTT translate, and the words are explained at its top |
+| Why was it refused? | `errors.py`, three kinds with their HTTP status |
+| Which settings exist? | `config.py`, once; `docs/settings.md`, the environment names and `GET /api/v1/settings` come from it |
+| Is this plan the answer? | `plan_check.py` |
+| How is a file written? | `storage.py` |
+
+Decisions:
+
+- Templates stay demands. Turning them into runs of a device would change `on` and `setpoint` for everybody who uses
+  them. They share the rules and the manager with devices and are marked as deprecated.
+- The evcc adapter keeps its own way to register and solve, because evcc waits for the answer to exactly its request. It
+  withdraws through the actions.
+- EMHASS's settings do not name a time zone (it is a secret there). flexd points out when clock times are used without one.
+
+Left as they are: a time zone whose offset is no multiple of the step (Nepal with 30 minutes) rounds differently in
+EMHASS and flexd. The length, rounding and horizon still travel as three values through some constructors.

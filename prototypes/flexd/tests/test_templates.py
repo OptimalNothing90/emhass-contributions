@@ -6,7 +6,7 @@ from flexd.config import TemplateDefinition
 from flexd.localtime import NoSuchTime
 from flexd.models import Demand
 from flexd.registry import Registry
-from flexd.templates import TemplateManager
+from tests.parts import TemplateManager
 
 TPL = TemplateDefinition(
     id="dishwasher",
@@ -270,7 +270,7 @@ class WithdrawnMidRefresh(Registry):
 
 
 def test_withdraw_racing_retrigger_is_not_an_unknown_template(tmp_path):
-    from flexd.templates import TemplateRunWithdrawn
+    from flexd.devices import TemplateRunWithdrawn
 
     reg = WithdrawnMidRefresh(tmp_path / "demands.json")
     mgr = TemplateManager([TPL], tz="UTC", registry=reg, default_ttl_s=3600)

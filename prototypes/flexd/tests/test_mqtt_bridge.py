@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from flexd.transports.mqtt_bridge import MqttBridge
+from tests.parts import MqttBridge
 from tests.conftest import make_demand
 from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
 
@@ -54,7 +54,7 @@ def bridge(registry):
 @pytest.fixture
 def bridge_with_templates(registry):
     from tests.test_templates import TPL
-    from flexd.templates import TemplateManager
+    from tests.parts import TemplateManager
 
     view = FakeView()
     scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
@@ -157,13 +157,13 @@ async def test_standing_delete_requires_config_source(bridge):
     await b.handle_message("flexd/demands/loxone/waterheater/delete", "")
     errors = [t for t, _, _ in pub.published if t.endswith("/error")]
     assert "flexd/demands/loxone/waterheater/error" in errors
-    assert b._standing.done == []
+    assert b._actions._standing.done == []
 
 
 async def test_standing_delete_config_source_marks_done(bridge):
     b, pub, registry = bridge
     await b.handle_message("flexd/demands/config/waterheater/delete", "")
-    assert b._standing.done == ["waterheater"]
+    assert b._actions._standing.done == ["waterheater"]
 
 
 async def test_delete_unknown_is_idempotent_no_error(bridge):
@@ -249,7 +249,7 @@ async def test_standing_set_config_source_is_correction(bridge):
         "flexd/demands/config/waterheater/set",
         demand_json(energy_target_wh=3000, nominal_power_w=3000),
     )
-    assert b._standing.corrections == [("waterheater", 3000, 3000)]
+    assert b._actions._standing.corrections == [("waterheater", 3000, 3000)]
     assert registry.get("waterheater") is None
 
 
@@ -261,7 +261,7 @@ async def test_standing_set_config_zero_power_error_event(bridge):
     )
     errors = [t for t, _, _ in pub.published if t.endswith("/error")]
     assert "flexd/demands/config/waterheater/error" in errors
-    assert b._standing.corrections == []
+    assert b._actions._standing.corrections == []
 
 
 async def test_set_with_infinity_publishes_error_and_registers_nothing(bridge):
@@ -357,7 +357,7 @@ async def test_publish_plan_sends_zero_for_a_demand_re_registered_after_the_solv
 # -- #1 Medium 10: a multi-segment base_topic silently dropped every message --
 @pytest.fixture
 def nested_bridge(registry):
-    from flexd.templates import TemplateManager
+    from tests.parts import TemplateManager
     from tests.test_templates import TPL
 
     view = FakeView()
@@ -439,7 +439,7 @@ async def test_set_with_unknown_key_publishes_error(bridge):
 
 # -- #1 Lows: withdraw racing a template re-trigger ---------------------------------
 async def test_template_retrigger_racing_withdraw_publishes_error_event(tmp_path):
-    from flexd.templates import TemplateManager
+    from tests.parts import TemplateManager
     from tests.test_templates import TPL, WithdrawnMidRefresh
 
     registry = WithdrawnMidRefresh(tmp_path / "d.json")

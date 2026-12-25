@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flexd.plan_view import PlanView
-from flexd.transports import live_demand_view
+from tests.parts import live_demand_view
 from tests.conftest import make_demand
 
 FIX = Path(__file__).parent / "fixtures"

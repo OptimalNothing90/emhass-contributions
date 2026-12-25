@@ -1,40 +1,22 @@
-"""Fold active demands into one EMHASS runtimeparams payload.
+"""Demands and programs as one EMHASS runtimeparams payload.
 
-Key names verified against upstream/src/emhass/utils.py treat_runtimeparams.
-Emits canonical long-name runtime keys (associations.csv col 2); legacy
-aliases are blocked from extra_runtime_params so neither spelling can
-override flexd.
-
-How the Demand fields reach EMHASS: modulating -> treat_deferrable_load_as_semi_cont
-(inverted); p_min_w -> minimum_power_of_deferrable_loads for modulating demands (the
-others draw nominal power or nothing); interruptible=False ->
-set_deferrable_load_single_constant; current_power_w -> def_current_power while the
-window is open. The two keys for p_min_w and interruptible are only sent when a demand
-uses them. flexibility and priority have no counterpart; the model refuses them.
-
-Energy is always expressed as operating_hours_of_each_deferrable_load.
-operating_timesteps_of_each_deferrable_load is NEVER sent: EMHASS (v0.18.6 to v0.21.0,
-optimization.py, "Pad deferrable load lists") zeroes the hours of EVERY
-load as soon as that key is present, so a mixed payload would strip a
-modulating load of its fractional-hour energy (e2e against v0.18.6,
-2026-10-17). Non-modulating loads get hours that are whole multiples of the
-step, which with treat_deferrable_load_as_semi_cont=True is exactly the
-whole-slot energy EMHASS can satisfy. The key stays in
-FLEXD_CANONICAL_KEYS so extra_runtime_params cannot smuggle it in.
-
-Note: extra values are passed by reference into the payload; callers must
-not mutate the returned payload.
+Energy is always sent as operating hours: operating_timesteps_of_each_deferrable_load in a
+request makes EMHASS (v0.18.6 to v0.21.0) set the hours of every load to zero. A load that
+switches gets whole steps. The older names of the keys flexd sets are blocked too, so that
+extra_runtime_params cannot override flexd. Extra values are passed by reference: do not
+change the payload.
 """
 
 import logging
 import math
 from collections.abc import Sequence as Many
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 
 from flexd.fixed_loads import (
     APPENDED,
     CHECKED_ONLY,
+    LEGACY_NAMES,
     PER_LOAD_KEYS,
     fixed_lists,
 )
@@ -59,39 +41,23 @@ FLEXD_CANONICAL_KEYS = {
 }
 
 FLEXD_LEGACY_ALIASES = {
-    # legacy aliases (associations.csv col 1) — blocked so extra can't smuggle either spelling
     "num_def_loads",
-    "P_deferrable_nom",
-    "def_total_hours",
-    "def_start_timestep",
-    "def_end_timestep",
-    "treat_def_as_semi_cont",
+    *(old for old, new in LEGACY_NAMES.items() if new in FLEXD_CANONICAL_KEYS),
 }
 
 
 def grid_anchor(now: datetime, timestep_min: int, ts_round: str) -> datetime:
-    """First optimization step as EMHASS computes it (utils.get_forecast_start):
-    nearest = closest step on the UTC clock, ties to even; first = floor; last = ceil.
-    flexd requires timestep_min to divide 60 and a UTC offset that is a multiple of
-    the step, which makes UTC alignment equal to EMHASS's wall-clock alignment.
-    Known limit: a request that crosses a rounding boundary between flexd's `now`
-    and EMHASS's receipt can still shift one slot; the scheduler fires on the grid."""
-    if ts_round not in ("nearest", "first", "last"):
-        raise ValueError(f"ts_round must be nearest, first or last, got {ts_round!r}")
+    """The first step as EMHASS computes it (utils.get_forecast_start). Steps on the UTC
+    clock equal those on EMHASS's wall clock, because timestep_min divides an hour and
+    UTC offsets are multiples of it."""
     step = timestep_min * 60
-    epoch = int(now.timestamp())  # whole seconds, like upstream's floor("s")
-    q, r = divmod(epoch, step)
-    if ts_round == "first" or r == 0:
-        anchored = q * step
-    elif ts_round == "last":
-        anchored = (q + 1) * step
-    elif r * 2 < step:  # nearest
-        anchored = q * step
-    elif r * 2 > step:
-        anchored = (q + 1) * step
-    else:  # exact tie: to the even multiple, as pandas round() does
-        anchored = (q if q % 2 == 0 else q + 1) * step
-    return datetime.fromtimestamp(anchored, tz=timezone.utc)
+    epoch = int(now.timestamp())  # whole seconds, like EMHASS
+    count = {
+        "first": epoch // step,
+        "last": -(-epoch // step),
+        "nearest": round(epoch / step),  # a tie goes to the even one, as in pandas
+    }[ts_round]
+    return datetime.fromtimestamp(count * step, tz=UTC)
 
 
 def reachable_wh(
@@ -113,17 +79,35 @@ MAX_LOADS = 100
 MAX_LOAD_STEPS = 100_000
 
 
+# EMHASS's windows, masks and limits look at power, so a phase without power could end up
+# in a quiet window. Every step of a program is sent with at least this.
+FLOOR_W = 1.0
+
+
 @dataclass(frozen=True)
 class Sequence:
-    """A program in a request: its powers per step and its window, in steps of the plan.
-    A window of exactly its length holds it in place."""
+    """A program in a request: its powers per step and the steps it may begin at. One
+    step holds it in place."""
 
     id: str  # the device, for the power groups
     powers: tuple[float, ...]
-    start: int
-    end: int
-    blocked: frozenset[int] = frozenset()  # steps of the window it must not touch
+    starts: tuple[int, ...]  # ascending
     reward: float = 0.0  # above 0: may be left out, at the price of this reward
+
+    @property
+    def sent(self) -> list[float]:
+        return [max(FLOOR_W, w) for w in self.powers]
+
+    @property
+    def end(self) -> int:
+        return self.starts[-1] + len(self.powers)
+
+    def mask(self, steps: int) -> list[int] | None:
+        """1 where it may run. None when nothing in its window is forbidden."""
+        free = {k + i for k in self.starts for i in range(len(self.powers))}
+        if len(free) == self.end - self.starts[0]:
+            return None
+        return [int(k in free) for k in range(steps)]
 
 
 @dataclass(frozen=True)
@@ -135,6 +119,14 @@ class PowerGroup:
     max_power_w: float | tuple[float, ...]
     members: frozenset[str]
 
+    def with_floor(self, sequences: Many[Sequence]) -> "PowerGroup":
+        """The watts of FLOOR_W are not real and must not break a tight limit."""
+        extra = FLOOR_W * sum(q.id in self.members for q in sequences)
+        limit = self.max_power_w
+        if isinstance(limit, tuple):
+            return replace(self, max_power_w=tuple(w + extra for w in limit))
+        return replace(self, max_power_w=limit + extra)
+
     def is_exceeded(self, watts: float, step: int = 0) -> bool:
         limit = self.max_power_w
         limit = limit[step] if isinstance(limit, tuple) else limit
@@ -144,7 +136,8 @@ class PowerGroup:
 def pin_fits(pin: float, total: float, least: float, most: float) -> bool:
     """Can a modulating load draw `pin` Wh in step 0 and still reach exactly `total`?
     The rest has to be 0, or at least one step at minimum power, and at most what the
-    other steps hold. Otherwise EMHASS's pin and its energy equality have no solution."""
+    other steps hold. Otherwise EMHASS's pin and its energy equality have no
+    solution."""
     rest = total - pin
     if pin < least:
         return False
@@ -167,9 +160,9 @@ def build_runtimeparams(
 
     With `fixed_loads` the first slots belong to loads flexd does not manage: `extra`
     holds their per-load lists (flexd.fixed_loads; ValueError when they do not fit) and
-    the demands follow behind, then the programs (`sequences`). The mapping names demands
-    only; sequence i is slot fixed_loads + len(demands) + i. Nothing is published for the
-    others.
+    the demands follow behind, then the programs (`sequences`). The mapping names
+    demands only; sequence i is slot fixed_loads + len(demands) + i. Nothing is
+    published for the others.
 
     mapping: demand id -> {slot, clamped, truncated, unschedulable, nominal_power_w,
     anchor, revision}. `anchor` is the ISO instant of step 0 (the same for every
@@ -190,7 +183,7 @@ def build_runtimeparams(
             continue
         payload[key] = value
 
-    # step 0 sits where EMHASS will put it, not at the raw `now` (plan review finding 3)
+    # step 0 sits where EMHASS will put it, not at the raw `now`
     anchor = grid_anchor(now, timestep_min, ts_round)
     step_h = timestep_min / 60
 
@@ -201,12 +194,11 @@ def build_runtimeparams(
     nominal, op_hours, semi_cont, starts, ends, currents = ([], [], [], [], [], [])
     min_power, one_block, running_block = [], [], []
     for slot, d in enumerate(ordered, start=fixed_loads):
-        # END uses floor: never run past the deadline (ceil overshot by up to
-        # one step). START keeps ceil (to_step): never start before window_start.
+        # rounded into the window: never past the deadline, never before it opens
         end_raw = math.floor((d.deadline - anchor).total_seconds() / 60 / timestep_min)
         clamped = end_raw > horizon_steps
-        # A deadline inside the first step leaves no whole slot before it: unschedulable,
-        # not a stretched slot that would run past the deadline (Codex 2026-10-17 f.1).
+        # A deadline inside the first step leaves no whole slot before it:
+        # unschedulable, not a stretched slot that would run past the deadline.
         end_step = min(max(end_raw, 0), horizon_steps)
         start_step = (
             0
@@ -238,26 +230,14 @@ def build_runtimeparams(
                     / d.nominal_power_w
                 )
             elif d.modulating:
-                # continuous power: fractional hours are reachable
-                if not math.isfinite(wanted_h):
-                    hours = math.floor(capacity_h * 100) / 100
-                else:
-                    # cap unconditionally: round(wanted) may exceed a non-2dp capacity
-                    # even when not truncated
-                    hours = min(round(wanted_h, 2), math.floor(capacity_h * 100) / 100)
-                if hours < 0.01:
-                    hours = 0.01  # never round a real demand to zero (silent vanish)
+                # any power: fractions of an hour are reachable, a real demand is never
+                # rounded away
+                most = math.floor(capacity_h * 100) / 100
+                hours = max(0.01, min(round(wanted_h, 2), most))
             else:
-                # semi-continuous: energy is only reachable in whole slots at nominal power.
-                # Round UP (over-deliver by < 1 slot), cap to the window, express the
-                # result as hours (steps * step_h); the module docstring says why the
-                # timesteps key is never sent. Guard the quotient: a subnormal
-                # nominal_power_w makes wanted_h inf (plan review finding 4).
-                if not math.isfinite(wanted_h) or wanted_h / step_h >= capacity_steps:
-                    steps = capacity_steps
-                else:
-                    steps = max(1, math.ceil(wanted_h / step_h - 1e-9))
-                hours = steps * step_h
+                # whole steps at nominal power, rounded up: less than one too many
+                wanted_steps = min(wanted_h / step_h, capacity_steps)
+                hours = max(1, math.ceil(wanted_steps - 1e-9)) * step_h
         nominal.append(d.nominal_power_w)
         op_hours.append(hours)
         semi_cont.append(not d.modulating)
@@ -293,19 +273,18 @@ def build_runtimeparams(
             "anchor": anchor.isoformat(),
             # the registry run this slot was solved for: a demand whose revision is
             # newer is a different run (deleted and registered again during the
-            # solve) and must read as pending until the next adoption (#1 Lows,
-            # Codex 2026-10-17 finding 2)
+            # solve) and must read as pending until the next adoption
             "revision": d.revision,
         }
 
     for seq in sequences:
-        nominal.append(list(seq.powers))
+        nominal.append(seq.sent)
         op_hours.append(len(seq.powers) * step_h)  # not read: the list says it all
         semi_cont.append(True)
         min_power.append(0)
         one_block.append(False)
         running_block.append(False)
-        starts.append(seq.start)
+        starts.append(seq.starts[0])
         ends.append(seq.end)
         currents.append(0)
     count = fixed_loads + len(nominal)
@@ -350,20 +329,17 @@ def build_runtimeparams(
                 )
     _add_sequence_lists(payload, sequences, fixed_loads + len(ordered), horizon_steps)
     slots = [*(d.id for d in ordered), *(q.id for q in sequences)]
-    limits = [
-        {
-            "names": [
-                f"deferrable{k}"
-                for k, member in enumerate(slots, start=fixed_loads)
-                if member in g.members
-            ],
-            "max_power": list(g.max_power_w)
-            if isinstance(g.max_power_w, tuple)
-            else g.max_power_w,
-        }
-        for g in groups
-    ]
-    limits = [g for g in limits if g["names"]]
+    limits = []
+    for group in groups:
+        names = [
+            f"deferrable{k}"
+            for k, member in enumerate(slots, start=fixed_loads)
+            if member in group.members
+        ]
+        if names:
+            limit = group.with_floor(sequences).max_power_w
+            limit = list(limit) if isinstance(limit, tuple) else limit
+            limits.append({"names": names, "max_power": limit})
     if limits:
         own = payload.get("deferrable_load_groups") or []
         payload["deferrable_load_groups"] = [*own, *limits]
@@ -389,11 +365,6 @@ def _add_sequence_lists(
         payload["lp_solver_mip_rel_gap"] = 0
         # "self-consumption" weighs an import a thousand times, more than any reward
         payload["costfun"] = "profit"
-    if any(q.blocked for q in sequences):
-        masks = [
-            [int(k not in q.blocked) for k in range(horizon_steps)]
-            if q.blocked
-            else None
-            for q in sequences
-        ]
+    masks = [q.mask(horizon_steps) for q in sequences]
+    if any(masks):
         append("def_availability", None, masks)

@@ -1,49 +1,77 @@
-"""flexd.yaml loading with FLEXD_* env overrides. Fail loud at boot, never at runtime."""
+"""Every setting of flexd: its name, default, unit and what it is for, once.
+
+A setting comes from its default, flexd.yaml or an environment variable, which wins
+(FLEXD_ and the name in capitals). What flexd and EMHASS must agree on is asked from
+EMHASS when nobody gives it. docs/settings.md is this file, written out:
+`python -m flexd.config`. Mistakes stop flexd at the start, never later.
+"""
 
 import json
 import logging
 import os
 import re
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Any, Literal, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SecretStr,
     field_validator,
     model_validator,
 )
 
 from flexd.access import split_host
+from flexd.device_types import DEVICE_TYPES
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
-from flexd.localtime import parse_window
+from flexd.localtime import minute_of_day, parse_window
 from flexd.models import ID_PATTERN, MAX_POWER_W
 from flexd.needs import Program
 
 log = logging.getLogger(__name__)
 
 MIN_TOKEN_CHARS = 16  # as EMHASS asks for its own
-# a start later than this costs a standing demand time it can feel (standing.py has the
-# same number for the remainder of a slot)
-OFFSET_TOLERANCE_S = 300.0
-_WINDOW_RE = re.compile(r"^(\d{2}:\d{2})-(\d{2}:\d{2})$")
+# a standing demand does not notice when a block starts this much late
+START_TOLERANCE_S = 300.0
+
+
+def setting(default: Any, what: str, unit: str = "", **kw) -> Any:
+    extra = {"unit": unit} if unit else None
+    return Field(default=default, description=what, json_schema_extra=extra, **kw)
+
+
+def secret(value: SecretStr | None) -> str | None:
+    return None if value is None else value.get_secret_value()
+
+
+def _span(v, whole_day: bool = False):
+    """("06:00", "22:00") from "06:00-22:00" or from a list, there also "6:00"."""
+    if isinstance(v, (list, tuple)):
+        v = "-".join(str(t).zfill(5) for t in v)
+    return parse_window(v, whole_day=whole_day) if isinstance(v, str) else v
 
 
 class MqttConfig(BaseModel):
-    enabled: bool = False
-    host: str = "localhost"
-    port: int = 1883
-    base_topic: str = "flexd"
-    username: str | None = None
-    password: str | None = Field(default=None, repr=False)
-    # "5" lets the broker drop a retained setpoint when its time is over; needs a broker
-    # with MQTT 5 (Mosquitto 1.6 or later)
-    protocol: Literal["3.1.1", "5"] = "3.1.1"
+    enabled: bool = setting(False, "Publish the plan and take demands over MQTT")
+    host: str = setting("localhost", "The broker")
+    port: int = setting(1883, "Its port")
+    base_topic: str = setting("flexd", "First part of every topic")
+    username: str | None = setting(
+        None, "User at the broker; `flexd` when only a password is given"
+    )
+    password: SecretStr | None = setting(None, "Password at the broker")
+    protocol: Literal["3.1.1", "5"] = setting(
+        "3.1.1",
+        "`5` lets the broker drop a retained setpoint when its time is over; needs "
+        "Mosquitto 1.6 or later",
+    )
 
     @field_validator("protocol", mode="before")
     @classmethod
@@ -54,7 +82,6 @@ class MqttConfig(BaseModel):
     @classmethod
     def _topic_prefix(cls, v: str) -> str:
         # a prefix the bridge strips verbatim: no empty segments, no wildcards
-        # (#1 Medium 10)
         if not v or v.startswith("/") or v.endswith("/") or "//" in v:
             raise ValueError(
                 f"mqtt.base_topic must be segments without leading, trailing or "
@@ -65,44 +92,33 @@ class MqttConfig(BaseModel):
         return v
 
 
-def _one_block_is_not_modulating(defn):
-    """Same rule as Demand: caught at boot instead of on the first registration."""
-    if defn.modulating and not defn.interruptible:
-        raise ValueError(f"{defn.id}: interruptible: false needs modulating: false")
-    return defn
+class _Load(BaseModel):
+    """What standing demands and templates have in common; see models.Demand."""
 
-
-class StandingDefinition(BaseModel):
     id: str = Field(pattern=ID_PATTERN)
     type: str = "generic"
     nominal_power_w: float = Field(gt=0)
+    interruptible: bool = True
+    modulating: bool = False
+
+    @model_validator(mode="after")
+    def _one_block_is_not_modulating(self):
+        if self.modulating and not self.interruptible:
+            raise ValueError(f"{self.id}: interruptible: false needs modulating: false")
+        return self
+
+
+class StandingDefinition(_Load):
     daily_hours: float | None = Field(default=None, gt=0)
     daily_energy_wh: float | None = Field(default=None, gt=0)
     window: tuple[str, str]
-    interruptible: bool = True
-    modulating: bool = False  # see Demand.modulating
 
-    _block = model_validator(mode="after")(_one_block_is_not_modulating)
-
-    @field_validator("window", mode="before")
-    @classmethod
-    def _parse_window(cls, v):
-        if isinstance(v, str):
-            m = _WINDOW_RE.match(v)
-            if not m:
-                raise ValueError(f"window must look like '06:00-22:00', got {v!r}")
-            start, end = m.group(1), m.group(2)
-            if start == end:
-                raise ValueError(f"window {v!r} has no length")
-            return (start, end)
-        return v
+    _parse_window = field_validator("window", mode="before")(_span)
 
     def whole_steps_h(self, step_min: int) -> float:
         """Hours of the steps that lie wholly in the window; only those can be planned. A
         window past midnight ends on the next day."""
-        opens, closes = (
-            int(h) * 60 + int(m) for h, m in (t.split(":") for t in self.window)
-        )
+        opens, closes = map(minute_of_day, self.window)
         closes += 24 * 60 if closes <= opens else 0
         return (closes // step_min - -(-opens // step_min)) * step_min / 60
 
@@ -119,67 +135,38 @@ class StandingDefinition(BaseModel):
 
 
 class DeadlineRule(BaseModel):
-    if_started_between: tuple[str, str]
+    """Announced in this part of the day, ready by that hour."""
+
+    if_started_between: tuple[str, str]  # may pass midnight
     not_before: str | None = None
     finish_by: str
 
     @field_validator("if_started_between", mode="before")
     @classmethod
     def _parse_bracket(cls, v):
-        # unlike standing windows, brackets MAY wrap midnight (start >= end is legal)
-        if isinstance(v, str):
-            m = _WINDOW_RE.match(v)
-            if not m:
-                raise ValueError(f"bracket must look like '06:00-12:00', got {v!r}")
-            return (m.group(1), m.group(2))
-        return v
+        return _span(v, whole_day=True)
 
 
 def _no_bracket_overlap(rules: list[DeadlineRule]) -> list[DeadlineRule]:
-    def to_min(hhmm: str) -> int:
-        h, m = map(int, hhmm.split(":"))
-        return h * 60 + m
-
-    def minutes(rule) -> set[int]:
-        a, b = (
-            to_min(rule.if_started_between[0]),
-            to_min(rule.if_started_between[1]),
-        )
-        if a < b:
-            return set(range(a, b))
-        return set(range(a, 24 * 60)) | set(range(b))  # wraps midnight
-
     seen: set[int] = set()
     for rule in rules:
-        mins = minutes(rule)
-        if seen & mins:
+        a, b = map(minute_of_day, rule.if_started_between)
+        minutes = {*range(a, b)} if a < b else {*range(a, 24 * 60), *range(b)}
+        if seen & minutes:
             raise ValueError(
                 f"deadline_rules brackets overlap at {rule.if_started_between}"
             )
-        seen |= mins
-    if seen and len(seen) < 24 * 60:
-        log.info(
-            "template deadline_rules leave gaps; triggers there use default_finish_in_h"
-        )
+        seen |= minutes
     return rules
 
 
-class TemplateDefinition(BaseModel):
-    id: str = Field(pattern=ID_PATTERN)
-    type: str = "generic"
-    nominal_power_w: float = Field(gt=0)
+Rules = Annotated[list[DeadlineRule], AfterValidator(_no_bracket_overlap)]
+
+
+class TemplateDefinition(_Load):
     energy_wh: float = Field(gt=0)
-    interruptible: bool = True
-    modulating: bool = False  # see Demand.modulating
     default_finish_in_h: float = Field(default=8, gt=0)
-    deadline_rules: list[DeadlineRule] = []
-
-    _block = model_validator(mode="after")(_one_block_is_not_modulating)
-
-    @field_validator("deadline_rules")
-    @classmethod
-    def _no_overlap(cls, rules):
-        return _no_bracket_overlap(rules)
+    deadline_rules: Rules = []
 
 
 class DeviceDefinition(BaseModel):
@@ -188,13 +175,22 @@ class DeviceDefinition(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    id: str = Field(pattern=ID_PATTERN)
+    type: Literal["dishwasher", "washing-machine", "dryer"] | None = None
+    id: str = Field(pattern=ID_PATTERN)  # the type when not given
     name: str | None = None
-    programs: list[Program] = Field(min_length=1)
+    programs: list[Program] = Field(min_length=1)  # those of the type when not given
     default_program: str | None = None  # the first one when not given
-    # when it has to be ready, by the time of day it is announced
-    deadline_rules: list[DeadlineRule] = []
+    # when it has to be ready; the house's rules when not given, [] for none
+    deadline_rules: Rules | None = None
     quiet: list[str] = []  # daily windows in which it must not run, "22:00-06:00"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_type(cls, data):
+        if not isinstance(data, dict) or data.get("type") not in DEVICE_TYPES:
+            return data
+        kind = data["type"]
+        return {"id": kind, "programs": DEVICE_TYPES[kind]} | data
 
     @field_validator("quiet")
     @classmethod
@@ -205,7 +201,6 @@ class DeviceDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _names(self):
-        _no_bracket_overlap(self.deadline_rules)
         ids = [p.id for p in self.programs]
         if len(set(ids)) != len(ids):
             raise ValueError(f"device {self.id}: program ids must differ, got {ids}")
@@ -231,14 +226,17 @@ class PowerGroupConfig(BaseModel):
 
 
 class RuntimeParamsProviderConfig(BaseModel):
-    """Source of fresh EMHASS runtime parameters, read before every solve (see
-    flexd.runtime_params). Exactly one of `path` / `url`."""
-
-    path: Path | None = None
-    url: str | None = None
-    # the document must be younger than this at solve time; two cycles at the
-    # default timestep is a sane starting point
-    max_age_s: float = Field(default=900.0, gt=0, allow_inf_nan=False)
+    path: Path | None = setting(
+        None, "A file; relative means under `data_dir`. Either this or `url`"
+    )
+    url: str | None = setting(None, "An address to GET it from")
+    max_age_s: float = setting(
+        900.0,
+        "How old the document may be when flexd plans",
+        "s",
+        gt=0,
+        allow_inf_nan=False,
+    )
 
     @model_validator(mode="after")
     def _exactly_one_source(self):
@@ -248,59 +246,107 @@ class RuntimeParamsProviderConfig(BaseModel):
 
 
 class EvccOptimizerConfig(BaseModel):
-    """Answer evcc's optimizer calls (flexd.transports.evcc_optimizer). Spike, off."""
+    enabled: bool = setting(
+        False,
+        "Be the server in evcc's `OPTIMIZER_URI`. Try-out; read "
+        "docs/roadmap/E2-evcc-optimizer-backend.md first",
+    )
 
-    enabled: bool = False
+
+HOUSE_RULES = [
+    DeadlineRule(if_started_between="05:00-14:00", finish_by="18:00"),
+    DeadlineRule(if_started_between="14:00-05:00", finish_by="06:30"),
+]
 
 
 class FlexdConfig(BaseModel):
     # an error about one key must not print the tokens and passwords beside it
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    emhass_url: str = "http://localhost:5000"
-    # EMHASS's API token (EMHASS_API_TOKEN there); None sends no Authorization header
-    emhass_token: SecretStr | None = None
-    # flexd's own API (flexd.access). None: no token is asked for
-    api_token: SecretStr | None = None
-    api_token_for_reads: bool = False  # else only requests that change something
-    # public names flexd is reached by; addresses and local names need no entry
-    allowed_hosts: list[str] = []
-    # must equal EMHASS optimization_time_step; every grid computation divides by it
-    timestep_min: int = Field(default=30, gt=0)
-    horizon_steps: int = 48
-    timezone: str = "UTC"
-    data_dir: Path = Path("/data")
-    stale_after_cycles: int = 2
-    default_ttl_s: int = 3600
-    # registering a new id beyond this is a 409: bounds the MILP and the registry file
-    max_demands: int = Field(default=32, ge=1)
-    # refresh bursts coalesce into one registry write per window (0 = write every time)
-    save_debounce_s: float = Field(default=5.0, ge=0)
-    # must equal EMHASS method_ts_round: flexd anchors its timestep grid on the same rule
-    ts_round: Literal["nearest", "first", "last"] = "nearest"
-    # the timer cycle fires this many seconds after each grid boundary
-    cycle_offset_s: float = Field(default=5.0, ge=0)
+    emhass_url: str = setting("http://localhost:5000", "Where EMHASS answers")
+    emhass_token: SecretStr | None = setting(
+        None, "EMHASS's API token, the value of `EMHASS_API_TOKEN` there"
+    )
+    timezone: str = setting(
+        "UTC", "The house's clock, an IANA name such as `Europe/Berlin`"
+    )
+    # None: what EMHASS says, see agree_with_emhass
+    timestep_min: int | None = setting(
+        None, "Length of a step, `optimization_time_step` in EMHASS", "min", gt=0
+    )
+    ts_round: Literal["nearest", "first", "last"] | None = setting(
+        None, "How a plan's first step is rounded, `method_ts_round` in EMHASS"
+    )
+    horizon_steps: int | None = setting(
+        None, "How far ahead to plan; 24 hours when not given", "steps", gt=0
+    )
+    data_dir: Path = setting(Path("/data"), "Where flexd keeps its files")
+    port: int = setting(8321, "Port of REST and the simple API")
+    log_level: str = setting("INFO", "`DEBUG`, `INFO`, `WARNING` or `ERROR`")
+    api_token: SecretStr | None = setting(
+        None, "Changes over HTTP need this token; at least 16 characters"
+    )
+    api_token_for_reads: bool = setting(False, "Reading needs the token too")
+    allowed_hosts: list[str] = setting(
+        [], "Public names flexd is reached by; addresses and local names need no entry"
+    )
     mqtt: MqttConfig = MqttConfig()
-    # merged into every optim call, below the provider (provider wins); flexd's
-    # own deferrable keys always win over both
-    extra_runtime_params: dict = {}
-    # fresh forecasts / soc_init per solve; None keeps the static dict only
+    deadline_rules: Rules = setting(
+        HOUSE_RULES, "Ready by when, for machines without rules of their own"
+    )
+    min_saving: float = setting(
+        0.02,
+        "Shown start times stay until others save the house more than this",
+        "currency of the prices",
+        ge=0,
+        allow_inf_nan=False,
+    )
+    cycle_offset_s: float = setting(
+        5.0, "flexd plans this long after each step begins", "s", ge=0
+    )
+    planning_budget_s: float = setting(
+        300.0,
+        "What one cycle may take, all its calculations",
+        "s",
+        ge=30,
+        allow_inf_nan=False,
+    )
+    stale_after_cycles: int = setting(
+        2, "A plan may be used for this long when no newer one comes", "steps", ge=0
+    )
+    default_ttl_s: int = setting(
+        3600, "How long a simple-API demand outlives its deadline", "s"
+    )
+    max_demands: int = setting(
+        32, "More needs at a time are refused, so that EMHASS can cope", ge=1
+    )
+    save_debounce_s: float = setting(
+        5.0, "Refreshes within this time share one write to the disk", "s", ge=0
+    )
     runtime_params_provider: RuntimeParamsProviderConfig | None = None
-    # how many loads EMHASS plans without flexd; they keep slots 0..N-1 and their lists
-    # come from extra_runtime_params or the provider document (flexd.fixed_loads)
-    fixed_loads: int = Field(default=0, ge=0)
-    # solve on every cycle even with nothing registered: for the fixed loads and a battery
-    solve_without_demands: bool = False
+    extra_runtime_params: dict = setting(
+        {}, "Sent to EMHASS with every request, for values that never change"
+    )
+    fixed_loads: int = setting(
+        0,
+        "How many loads EMHASS plans without flexd; they keep the first numbers",
+        ge=0,
+    )
+    solve_without_demands: bool = setting(
+        False, "Plan also while nothing is needed, for fixed loads and a battery"
+    )
     evcc_optimizer: EvccOptimizerConfig = EvccOptimizerConfig()
-    standing_demands: list[StandingDefinition] = []
-    templates: list[TemplateDefinition] = []
-    devices: list[DeviceDefinition] = []
-    power_groups: list[PowerGroupConfig] = Field(default=[], max_length=16)  # EMHASS's
-    # shown start times stay until others save the house more than this, in the currency
-    # of the prices
-    min_saving: float = Field(default=0.02, ge=0, allow_inf_nan=False)
-    # the time a cycle with machines in it may take, all its solves together
-    planning_budget_s: float = Field(default=300.0, ge=30, allow_inf_nan=False)
+    devices: list[DeviceDefinition] = setting([], "Machines with a program")
+    # sixteen are what EMHASS takes
+    power_groups: list[PowerGroupConfig] = setting(
+        [], "Loads that together stay below a power", max_length=16
+    )
+    standing_demands: list[StandingDefinition] = setting([], "Needs that return daily")
+    templates: list[TemplateDefinition] = setting(
+        [], "Deprecated: demands started by name; use devices"
+    )
+
+    _origins: dict[str, str] = PrivateAttr(default_factory=dict)
 
     @field_validator("allowed_hosts", mode="before")
     @classmethod
@@ -321,10 +367,10 @@ class FlexdConfig(BaseModel):
 
     @field_validator("timestep_min")
     @classmethod
-    def _divides_the_hour(cls, v: int) -> int:
-        # aggregator.grid_anchor aligns on the UTC clock, which equals EMHASS's wall-clock
-        # alignment only for steps that divide 60
-        if 60 % v:
+    def _divides_the_hour(cls, v: int | None) -> int | None:
+        # aggregator.grid_anchor aligns on the UTC clock, which equals EMHASS's
+        # wall-clock alignment only for steps that divide 60
+        if v is not None and 60 % v:
             raise ValueError(f"timestep_min must divide 60, got {v}")
         return v
 
@@ -338,43 +384,127 @@ class FlexdConfig(BaseModel):
         return v
 
 
+# -- every setting by name -----------------------------------------------------------------
+
+
+def _leaves(model=FlexdConfig, path: tuple[str, ...] = ()) -> Iterator[tuple]:
+    """(path, field) of each setting; the blocks mqtt, evcc_optimizer and
+    runtime_params_provider are entered, lists are one setting."""
+    for name, field in model.model_fields.items():
+        block = next(
+            (
+                t
+                for t in (field.annotation, *get_args(field.annotation))
+                if isinstance(t, type) and issubclass(t, BaseModel)
+            ),
+            None,
+        )
+        if block and field.description is None:
+            yield from _leaves(block, (*path, name))
+        else:
+            yield (*path, name), field
+
+
+def env_name(path: tuple[str, ...]) -> str:
+    return "FLEXD_" + "_".join(path).upper().replace("PARAMS_PROVIDER", "PARAMS")
+
+
+# lists of objects are too much for one variable
 _ENV_MAP = {
-    "FLEXD_EMHASS_URL": ("emhass_url",),
-    "FLEXD_EMHASS_TOKEN": ("emhass_token",),
-    "FLEXD_API_TOKEN": ("api_token",),
-    "FLEXD_API_TOKEN_FOR_READS": ("api_token_for_reads",),
-    "FLEXD_ALLOWED_HOSTS": ("allowed_hosts",),
-    "FLEXD_TIMESTEP_MIN": ("timestep_min",),
-    "FLEXD_HORIZON_STEPS": ("horizon_steps",),
-    "FLEXD_TIMEZONE": ("timezone",),
-    "FLEXD_DATA_DIR": ("data_dir",),
-    "FLEXD_MQTT_ENABLED": ("mqtt", "enabled"),
-    "FLEXD_MQTT_HOST": ("mqtt", "host"),
-    "FLEXD_MQTT_PORT": ("mqtt", "port"),
-    "FLEXD_MQTT_USERNAME": ("mqtt", "username"),
-    "FLEXD_MQTT_PASSWORD": ("mqtt", "password"),
-    "FLEXD_MQTT_BASE_TOPIC": ("mqtt", "base_topic"),
-    "FLEXD_DEFAULT_TTL_S": ("default_ttl_s",),
-    "FLEXD_STALE_AFTER_CYCLES": ("stale_after_cycles",),
-    "FLEXD_CYCLE_OFFSET_S": ("cycle_offset_s",),
-    "FLEXD_EVCC_OPTIMIZER_ENABLED": ("evcc_optimizer", "enabled"),
-    "FLEXD_RUNTIME_PARAMS_PATH": ("runtime_params_provider", "path"),
-    "FLEXD_RUNTIME_PARAMS_URL": ("runtime_params_provider", "url"),
-    "FLEXD_RUNTIME_PARAMS_MAX_AGE_S": ("runtime_params_provider", "max_age_s"),
+    env_name(path): path
+    for path, field in _leaves()
+    if path[-1] == "allowed_hosts" or not isinstance(field.default, (list, dict))
 }
+_PROVIDER = "runtime_params_provider"
 
-_EMPTY_IS_UNSET = {
-    "FLEXD_EMHASS_TOKEN",
-    "FLEXD_API_TOKEN",
-    "FLEXD_API_TOKEN_FOR_READS",
-    "FLEXD_ALLOWED_HOSTS",
-    "FLEXD_MQTT_USERNAME",
-    "FLEXD_MQTT_PASSWORD",
-}
 
-# keys that are mutually exclusive within one node: an env value for one member
-# drops the yaml value of the others, so env can swap the source
-_ENV_EXCLUSIVE = {("runtime_params_provider",): {"path", "url"}}
+def settings(cfg: FlexdConfig) -> list[dict]:
+    """Every setting with its value and where that comes from. Secrets only say whether
+    they are set."""
+    out = []
+    for path, field in _leaves():
+        value: Any = cfg
+        for key in path:
+            value = getattr(value, key, None)
+        name = ".".join(path)
+        out.append(
+            {
+                "name": name,
+                "value": _plain(value),
+                "default": _plain(field.default),
+                "unit": (field.json_schema_extra or {}).get("unit"),
+                "what": field.description,
+                "env": env_name(path) if env_name(path) in _ENV_MAP else None,
+                "origin": cfg._origins.get(name, "default"),
+            }
+        )
+    return out
+
+
+def _plain(value: Any) -> Any:
+    """As JSON can say it, without what may be a secret: tokens, the user and the query of
+    an address, and whatever somebody sends to EMHASS along with a name."""
+    if isinstance(value, SecretStr):
+        return "set"
+    if isinstance(value, dict):
+        return sorted(map(str, value))
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json", exclude_none=True)
+    if isinstance(value, Path):
+        return value.as_posix()
+    if isinstance(value, str) and "://" in value:
+        value = re.sub(r"//[^/@]*@", "//***@", value)
+        return re.sub(r"\?.*", "?***", value)
+    return value
+
+
+def reference() -> str:
+    """docs/settings.md"""
+    lines = [
+        "# Settings",
+        "",
+        "<!-- written by `python -m flexd.config`; change src/flexd/config.py instead -->",
+        "",
+        "flexd needs none of these in a normal house except where EMHASS is, its token and",
+        "your time zone. Put them into `flexd.yaml` or into the environment, which wins.",
+        "`GET /api/v1/settings` shows what a running flexd uses and where it comes from.",
+        "",
+        "| Setting | Default | What it is for | Environment |",
+        "|---|---|---|---|",
+    ]
+    for item in settings(FlexdConfig()):
+        default = item["default"]
+        if item["name"] in ("timestep_min", "ts_round"):
+            shown = "as EMHASS"
+        elif item["name"] == "deadline_rules":
+            shown = "; ".join(
+                f"{'-'.join(r['if_started_between'])} by {r['finish_by']}"
+                for r in default
+            )
+        elif default in (None, [], {}):
+            shown = "-"
+        else:
+            shown = f"`{json.dumps(default) if isinstance(default, bool) else default}`"
+        if default not in (None, [], {}) and item["unit"]:
+            shown += f" {item['unit']}"
+        env = f"`{item['env']}`" if item["env"] else "-"
+        lines.append(f"| `{item['name']}` | {shown} | {item['what']} | {env} |")
+    kinds = ", ".join(f"`{k}`" for k in DEVICE_TYPES)
+    lines += [
+        "",
+        f"Device types with programs of their own: {kinds}. What goes into the lists is in",
+        "[devices](devices.md) and in `flexd.yaml.example`.",
+        "",
+        "`FLEXD_CONFIG` names the file (`/config/flexd.yaml`). Without a file the defaults",
+        "and the environment count.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# -- reading -------------------------------------------------------------------------------
 
 
 def _clean_token(name: str, value) -> str | None:
@@ -420,38 +550,52 @@ def _check_power_groups(cfg: FlexdConfig) -> None:
                 )
 
 
-def load_config(path: Path | str) -> FlexdConfig:
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise SystemExit(f"flexd: config file not found at {path}")
-    raw = yaml.safe_load(text) or {}
+def _read_file(path: Path) -> dict:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise SystemExit(
             f"flexd: config root must be a mapping, got {type(raw).__name__}"
         )
-    for keys in _ENV_EXCLUSIVE.values():
-        clashing = sorted(
-            env
-            for env, keypath in _ENV_MAP.items()
-            if keypath[-1] in keys and os.environ.get(env) is not None
-        )
-        if len(clashing) > 1:
-            raise SystemExit(f"flexd: set only one of {', '.join(clashing)}")
-    for env, keypath in _ENV_MAP.items():
-        val = os.environ.get(env)
-        if val is None:
-            continue
-        if env in _EMPTY_IS_UNSET and not val.strip():
-            continue  # compose passes "" when .env has none; keep the yaml value
-        node = raw
-        for key in keypath[:-1]:
-            node = node.setdefault(key, {})
-        node[keypath[-1]] = val
-        group = _ENV_EXCLUSIVE.get(keypath[:-1], set())
-        if keypath[-1] in group:
-            for sibling in group - {keypath[-1]}:
-                node.pop(sibling, None)
+    return raw
+
+
+def _set_from_env(raw: dict) -> dict[str, str]:
+    """Environment over file. Returns the origin of every setting that is given."""
+    origins = {}
+    for path, _ in _leaves():
+        node: Any = raw
+        for key in path:
+            node = node.get(key) if isinstance(node, dict) else None
+        if node is not None:
+            origins[".".join(path)] = "file"
+    given = {}
+    for env, path in _ENV_MAP.items():
+        value = os.environ.get(env)
+        # compose passes "" for what .env does not have
+        if value is not None and value.strip():
+            given[env] = path
+            node = raw
+            for key in path[:-1]:
+                node = node.setdefault(key, {})
+            node[path[-1]] = value
+            origins[".".join(path)] = "environment"
+    sources = [env for env, path in given.items() if path[-1] in ("path", "url")]
+    if len(sources) > 1:
+        raise SystemExit(f"flexd: set only one of {', '.join(sorted(sources))}")
+    if sources:  # it takes the place of the other one in the file
+        other = "url" if given[sources[0]][-1] == "path" else "path"
+        raw[_PROVIDER].pop(other, None)
+        origins.pop(f"{_PROVIDER}.{other}", None)
+    return origins
+
+
+def load_config(path: Path | str | None) -> FlexdConfig:
+    """`None`: no file. What EMHASS has to say is still missing, see
+    agree_with_emhass."""
+    if path is not None and not Path(path).is_file():
+        raise SystemExit(f"flexd: config file not found at {path}")
+    raw = {} if path is None else _read_file(Path(path))
+    origins = _set_from_env(raw)
     for name in ("emhass_token", "api_token"):
         raw[name] = _clean_token(name, raw.get(name))
     if raw["api_token"] is not None and len(raw["api_token"]) < MIN_TOKEN_CHARS:
@@ -471,33 +615,76 @@ def load_config(path: Path | str) -> FlexdConfig:
         else:  # the document may bring what is missing here; checked per solve
             check_lists(cfg.extra_runtime_params, cfg.fixed_loads)
         log_defaults(cfg.extra_runtime_params, cfg.fixed_loads)
-    seen_ids: set[str] = set()
-    for sd in cfg.standing_demands:
-        if sd.id in seen_ids:
-            raise ValueError(f"duplicate standing demand id {sd.id!r}")
-        seen_ids.add(sd.id)
-    template_ids: set[str] = set()
-    for tpl in cfg.templates:
-        if tpl.id in template_ids:
-            raise ValueError(f"duplicate template id {tpl.id!r}")
-        template_ids.add(tpl.id)
-    standing_ids = {sd.id for sd in cfg.standing_demands}
-    overlap = template_ids & standing_ids
-    if overlap:
-        raise ValueError(
-            f"template ids collide with standing demand ids: {sorted(overlap)}"
-        )
-    device_ids: set[str] = set()
-    for device in cfg.devices:
-        if device.id in device_ids:
-            raise ValueError(f"duplicate device id {device.id!r}")
-        if device.id in standing_ids | template_ids:
-            raise ValueError(
-                f"device id {device.id!r} is also a template or standing demand; the "
-                "machine would be planned twice"
+    _check_names(cfg)
+    cfg._origins = origins
+    return cfg
+
+
+def _check_names(cfg: FlexdConfig) -> None:
+    """One id, one thing: a machine that is also a template would be planned twice."""
+    owner: dict[str, str] = {}
+    for kind, entries in (
+        ("standing demand", cfg.standing_demands),
+        ("template", cfg.templates),
+        ("device", cfg.devices),
+    ):
+        for entry in entries:
+            if owner.get(entry.id) == kind:
+                raise ValueError(f"duplicate {kind} id {entry.id!r}")
+            if entry.id in owner:
+                raise ValueError(
+                    f"{kind} id {entry.id!r} collides with a {owner[entry.id]}; it "
+                    "would be planned twice"
+                )
+            owner[entry.id] = kind
+
+
+FALLBACK = {"timestep_min": 30, "ts_round": "nearest"}  # EMHASS's own defaults
+
+
+def emhass_values(emhass: dict | None) -> dict[str, Any]:
+    """What EMHASS's configuration says about the settings both sides must share, None
+    where it says nothing. ValueError when flexd cannot work with it."""
+    said = {
+        "timestep_min": (emhass or {}).get("optimization_time_step"),
+        "ts_round": (emhass or {}).get("method_ts_round"),
+    }
+    checked = FlexdConfig.model_validate(said)
+    return {name: getattr(checked, name) for name in said}
+
+
+def agree_with_emhass(cfg: FlexdConfig, emhass: dict | None) -> None:
+    """Take from EMHASS's configuration what nobody gave, and name what differs. With a
+    different step or rounding flexd refuses every plan. The rest of the checks that
+    need the length of a step follow here."""
+    theirs = emhass_values(emhass)
+    for name, value in theirs.items():
+        own = getattr(cfg, name)
+        if own is None:
+            setattr(cfg, name, FALLBACK[name] if value is None else value)
+            cfg._origins[name] = "default" if value is None else "EMHASS"
+            if value is None:
+                log.warning(
+                    "EMHASS does not say %s; %s is a guess", name, FALLBACK[name]
+                )
+        elif value not in (None, own):
+            log.error(
+                "%s is %s here and %s in EMHASS: no plan will fit. Remove it from "
+                "flexd's settings, then EMHASS's value counts",
+                name,
+                own,
+                value,
             )
-        device_ids.add(device.id)
+    if cfg.horizon_steps is None:
+        cfg.horizon_steps = 24 * 60 // cfg.timestep_min
+    uses_clock = cfg.devices or cfg.standing_demands or cfg.templates
+    if uses_clock and "timezone" not in cfg._origins:
+        log.warning("timezone is not set: times of day are read as UTC")
     _check_power_groups(cfg)
+    _check_standing(cfg)
+
+
+def _check_standing(cfg: FlexdConfig) -> None:
     for sd in cfg.standing_demands:
         # raises at boot if neither hours nor energy given
         spare_h = sd.whole_steps_h(cfg.timestep_min) - sd.effective_daily_hours
@@ -509,7 +696,7 @@ def load_config(path: Path | str) -> FlexdConfig:
                 sd.effective_daily_hours,
                 *sd.window,
             )
-        elif cfg.cycle_offset_s > OFFSET_TOLERANCE_S and (
+        elif cfg.cycle_offset_s > START_TOLERANCE_S and (
             spare_h * 3600 < cfg.cycle_offset_s
         ):
             log.warning(
@@ -521,4 +708,7 @@ def load_config(path: Path | str) -> FlexdConfig:
                 *sd.window,
                 cfg.cycle_offset_s,
             )
-    return cfg
+
+
+if __name__ == "__main__":
+    print(reference(), end="")

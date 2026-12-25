@@ -694,7 +694,7 @@ async def test_pending_swept_keeps_only_the_last_1000_ids(registry):
         extra_runtime_params={},
         on_cycle_end=failing,
     )
-    registry.queue_clear([f"ghost-{i}" for i in range(1500)])  # outage backlog
+    registry._queue_clear([f"ghost-{i}" for i in range(1500)])  # outage backlog
     await s.run_once(now=NOW)
     assert len(delivered[0]) == 1000
     assert delivered[0][-1] == "old"  # newest kept, oldest dropped
@@ -908,7 +908,7 @@ async def test_demand_re_registered_after_the_solve_is_pending_until_next_adopti
     registry, tmp_path
 ):
     from flexd.plan_view import PlanView
-    from flexd.transports import live_demand_view
+    from tests.parts import live_demand_view
 
     view = PlanView(tmp_path / "adopted_plan.json", stale_after=timedelta(hours=2))
     registry.upsert(
@@ -952,7 +952,7 @@ async def test_first_time_standing_demand_is_served_after_its_first_solve(
     from flexd.config import StandingDefinition
     from flexd.plan_view import PlanView
     from flexd.standing import StandingManager
-    from flexd.transports import live_demand_view
+    from tests.parts import live_demand_view
 
     view = PlanView(tmp_path / "adopted_plan.json", stale_after=timedelta(hours=2))
     standing = StandingManager(
@@ -1263,3 +1263,26 @@ async def test_more_loads_than_emhass_takes_is_a_rejection_with_a_reason(tmp_pat
     assert await scheduler.run_once() == "rejected"
     assert "101 loads" in scheduler.last_reason
     assert driver.calls == []
+
+
+async def test_changes_during_a_long_solve_ask_for_one_more_not_many(registry):
+    release, solves = asyncio.Event(), []
+
+    class Slow(FakeDriver):
+        async def run_cycle(self, payload, last_generated_at=None):
+            solves.append(payload)
+            await release.wait()
+            raise PlanRejected("no matter")
+
+    registry.upsert(make_demand())
+    scheduler = make_scheduler(registry, Slow(), FakeView())
+    scheduler.debounce_s = 0.01
+    running = asyncio.create_task(scheduler.run_once())
+    for _ in range(5):
+        scheduler.notify_change()
+        await asyncio.sleep(0.03)
+    assert len(solves) == 1
+    release.set()
+    await running
+    await asyncio.sleep(0.06)
+    assert len(solves) == 2

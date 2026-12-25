@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from flexd.config import load_config
+from tests.parts import load_config
 
 YAML = """
 emhass_url: http://emhass:5000

@@ -9,7 +9,7 @@ from flexd.config import RuntimeParamsProviderConfig
 from flexd.models import Demand
 from flexd.registry import Registry
 from flexd.runtime_params import RuntimeParamsProvider
-from flexd.transports.rest_api import create_app
+from tests.parts import create_app
 
 NOW_REAL = datetime.now(timezone.utc)
 
@@ -121,7 +121,7 @@ def client_with_templates(registry):
     # the template fixture definition (TPL) colocated with its own tests.
     from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
     from tests.test_templates import TPL
-    from flexd.templates import TemplateManager
+    from tests.parts import TemplateManager
 
     view = FakeView()
     scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)

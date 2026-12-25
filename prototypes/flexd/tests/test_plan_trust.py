@@ -10,15 +10,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from flexd import transports
 from flexd.aggregator import build_runtimeparams, grid_anchor
 from flexd.emhass_driver import PlanRejected
 from flexd.plan_view import PlanView
 from flexd.runtime_params import StaleInputs
-from flexd.transports import mqtt_bridge, rest_api, simple_api
-from flexd.transports.evcc_optimizer import create_evcc_router
-from flexd.transports.mqtt_bridge import MqttBridge
-from flexd.transports.rest_api import create_app
+from flexd.transports import mqtt_bridge
+from tests.parts import create_evcc_router
+from tests.parts import MqttBridge
+from tests.parts import create_app
 from tests.conftest import (
     PROVIDER_FIRST_STEP,
     PROVIDER_GENERATED_AT,
@@ -42,8 +41,7 @@ class House:
 
     def __init__(self, registry, tmp_path, monkeypatch):
         self.now = T0
-        for module in (transports, rest_api, simple_api, mqtt_bridge):
-            monkeypatch.setattr(module, "utcnow", self.clock, raising=False)
+        monkeypatch.setattr(mqtt_bridge, "utcnow", self.clock)
         self.registry = registry
         self.view = PlanView(
             tmp_path / "plan.json", stale_after=2 * STEP, timestep=STEP
@@ -61,6 +59,7 @@ class House:
             view=self.view,
             scheduler=self.scheduler,
             driver=self.driver,
+            clock=self.clock,
         )
         app.include_router(
             create_evcc_router(
@@ -320,8 +319,8 @@ async def test_reconnect_puts_right_what_the_broker_kept(registry, tmp_path):
     registry.delete("dishwasher", source="loxone")  # while the broker was away
     pub = FakePublisher()
     bridge = bridge_for(registry, view, pub)
-    bridge._scheduler.last_result = "rejected"
-    bridge._scheduler.last_reason = "no plan"
+    bridge._actions.scheduler.last_result = "rejected"
+    bridge._actions.scheduler.last_reason = "no plan"
     await bridge.restore()
     last = {t: p for t, p, _ in pub.published}
     assert json.loads(last["flexd/plan/state"])["state"] == "rejected"

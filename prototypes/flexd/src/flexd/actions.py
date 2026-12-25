@@ -1,0 +1,285 @@
+"""Everything a client can do with flexd, once. REST, the simple API, MQTT and evcc turn
+their messages into one of these calls and its answer or errors.Refused back into
+theirs; checks, wording and side effects live here.
+
+Words: a **device** is a machine that runs programs. A **need** is what the house wants
+done by a time: one run of a device, or a **demand**, an amount of energy a client
+sends. The **plan** is EMHASS's answer for all of them. A template is an older way to
+send a demand, a standing demand one that flexd.yaml repeats every day.
+"""
+
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime, timedelta
+
+from pydantic import ValidationError
+
+from flexd.devices import DeviceManager
+from flexd.errors import Conflict, Invalid, Unknown
+from flexd.models import CONFIG, Demand, is_number, utcnow
+from flexd.needs import ProgramNeed, State
+from flexd.plan_view import DemandView
+
+OFF = DemandView(setpoint_w=0.0, on=False, clamped=False)
+# cycle results that leave the adopted plan as it was
+FAILED = ("rejected", "down", "stale_inputs")
+
+
+class Actions:
+    def __init__(
+        self,
+        *,
+        registry,
+        view,
+        scheduler,
+        driver=None,
+        standing=None,
+        devices: DeviceManager | None = None,
+        settings: list[dict] = [],  # noqa: B006 - only read; see config.settings
+        default_ttl_s: int = 3600,
+        clock: Callable[[], datetime] = utcnow,
+    ):
+        self.registry, self.view, self.scheduler = registry, view, scheduler
+        self.devices = devices or DeviceManager([], tz="UTC", registry=registry)
+        self._driver, self._standing = driver, standing
+        self.settings, self._ttl_s, self.clock = settings, default_ttl_s, clock
+
+    # -- energy ----------------------------------------------------------------------
+    def is_standing(self, demand_id: str) -> bool:
+        return self._standing is not None and self._standing.is_standing(demand_id)
+
+    def _saved(self, before: Demand | None, saved: Demand) -> Demand:
+        """Solve again, unless nothing is new and the last cycle went well."""
+        if self.scheduler.last_result != "ok" or not saved.prolongs(before):
+            self.scheduler.notify_change()
+        return saved
+
+    def register(self, demand: Demand) -> Demand:
+        """A new demand, or new values for one this source owns."""
+        if self.is_standing(demand.id):
+            # reserved even while no window is open, or a client could take the id
+            raise Conflict(f"{demand.id} is a standing demand; correct it with PUT")
+        before = self.registry.get(demand.id)
+        return self._saved(before, self.registry.upsert(demand, now=self.clock()))
+
+    def register_in(
+        self,
+        *,
+        deadline_in_h: float,
+        window_start_in_h: float | None = None,
+        **demand,
+    ) -> Demand:
+        """For clients without a calendar: times in hours from now."""
+        now = self.clock()
+        deadline = now + timedelta(hours=deadline_in_h)
+        opens = window_start_in_h
+        try:
+            wanted = Demand(
+                window_start=None if opens is None else now + timedelta(hours=opens),
+                deadline=deadline,
+                expires_at=deadline + timedelta(seconds=self._ttl_s),
+                **demand,
+            )
+        except ValidationError as exc:
+            raise Invalid(str(exc)) from exc
+        return self.register(wanted)
+
+    def list_demands(self) -> list[Demand]:
+        return self.registry.list_active(now=self.clock())
+
+    def correct(
+        self, demand_id: str, source: str, *, remaining_wh: float, power_w: float
+    ) -> float | None:
+        """What a standing demand still needs today, as its meter says. The hours at the
+        definition's power; None when the id is no standing demand."""
+        if not self.is_standing(demand_id):
+            return None
+        self._check_config_owns(demand_id, source)
+        if not (is_number(remaining_wh) and is_number(power_w)) or (
+            remaining_wh < 0 or power_w <= 0
+        ):
+            raise Invalid(
+                "correction requires numeric energy_target_wh >= 0 and "
+                "nominal_power_w > 0"
+            )
+        hours = self._standing.correct(
+            demand_id,
+            remaining_wh=remaining_wh,
+            nominal_power_w=power_w,
+            now=self.clock(),
+        )
+        self.scheduler.notify_change()
+        return hours
+
+    @staticmethod
+    def _check_config_owns(demand_id: str, source: str) -> None:
+        if source != CONFIG:
+            raise Conflict(
+                f"{demand_id} is a standing demand; only source 'config' may correct it "
+                "or mark it done"
+            )
+
+    def refresh(self, demand_id: str, source: str) -> Demand:
+        return self.registry.refresh(demand_id, source=source, now=self.clock())
+
+    def withdraw(self, demand_id: str, source: str, *, tell_mqtt: bool = True) -> None:
+        """Not needed any more; for a standing demand: done for today. `tell_mqtt`: its
+        consumers switch off now and not at the next cycle."""
+        if self.is_standing(demand_id):
+            self._check_config_owns(demand_id, source)
+            self._standing.mark_done(demand_id, now=self.clock())
+        else:
+            self.registry.delete(demand_id, source=source)
+        if tell_mqtt:
+            self.scheduler.notify_off(demand_id)
+        self.scheduler.notify_change()
+
+    def start_template(self, template_id: str, source: str) -> Demand:
+        before = self.registry.get(template_id)
+        run = self.devices.start_template(template_id, source=source, now=self.clock())
+        return self._saved(before, run)
+
+    # -- machines --------------------------------------------------------------------
+    def announce(self, device: str, *, source: str, **wishes) -> tuple[dict, bool]:
+        """(need, is it new)."""
+        now = self.clock()
+        need, new = self.devices.announce(device, source=source, now=now, **wishes)
+        return self.devices.describe(need, now), new
+
+    # `need` is the id of a need, or of a device for its newest one
+
+    def set_start(self, need: str, start: str) -> dict:
+        """The household has taken this time: ISO 8601, HH:MM or "now"."""
+        return self._report(self.devices.set, need, start=start)
+
+    def running(
+        self,
+        need: str,
+        *,
+        source: str,
+        started_at: str | None = None,
+        program: str | None = None,
+    ) -> dict:
+        return self._report(
+            self.devices.running,
+            need,
+            source=source,
+            started_at=started_at,
+            program=program,
+        )
+
+    def done(self, need: str) -> dict:
+        return self._report(self.devices.done, need)
+
+    def cancel(self, need: str) -> dict:
+        return self._report(self.devices.cancel, need)
+
+    def _report(self, action: Callable[..., ProgramNeed], need: str, **details) -> dict:
+        now = self.clock()
+        return self.devices.describe(action(need, now=now, **details), now)
+
+    def list_devices(self) -> list[dict]:
+        return self.devices.devices(self.clock())
+
+    def list_needs(self, ended: bool = False) -> list[dict]:
+        """Every need in the house, energy and programs, the earliest deadline first."""
+        now = self.clock()
+        house = self.registry.snapshot(now)  # both kinds from one moment
+        needs = [self._describe(d) for d in house.demands]
+        needs += self.devices.describe_all(house.programs, now, ended=ended)
+        return sorted(
+            needs, key=lambda n: (datetime.fromisoformat(n["ready_by"]), n["id"])
+        )
+
+    def _describe(self, d: Demand) -> dict:
+        return {
+            "id": d.id,
+            "device": None,
+            "source": d.source,
+            "state": State.OPEN,
+            "ready_by": self.devices.iso(d.deadline),
+            "not_before": self.devices.iso(d.window_start),
+            "requirement": {
+                "kind": "energy",
+                "remaining_wh": d.energy_target_wh,
+                "min_w": d.p_min_w,
+                "max_w": d.nominal_power_w,
+                "modulating": d.modulating,
+            },
+        }
+
+    def newest_need(self, device: str) -> dict | None:
+        return self.devices.newest(device, self.clock())
+
+    # -- the plan --------------------------------------------------------------------
+    def state(self, now: datetime | None = None) -> str:
+        """One word for people and automations: the last cycle's result when it brought no
+        plan, else the age of the adopted plan (`ok`, `stale`, `no-run`). It explains
+        the setpoints and does not gate them: see PlanView.usable for the reason."""
+        last = self.scheduler.last_result
+        if last in (*FAILED, "skipped"):
+            return last
+        return self.view.state(now=now or self.clock())
+
+    def plan(self) -> dict:
+        return {**(self.view.raw_plan or {}), "flexd_meta": {"state": self.state()}}
+
+    def demand_plan(self, demand_id: str) -> dict:
+        """setpoint() in words for clients that read JSON. `pending`: registered and not
+        solved for yet. `valid_until`: the value holds until then if flexd falls
+        silent."""
+        dv, status = self.setpoint(demand_id)
+        if status == "unknown":
+            raise Unknown("unknown demand")
+        return {
+            "setpoint_w": dv.setpoint_w if dv else 0,
+            "on": bool(dv and dv.on),
+            "clamped": bool(dv and dv.clamped),
+            "truncated": bool(dv and dv.truncated),
+            "unschedulable": bool(dv and dv.unschedulable),
+            "state": self.state(),
+            "pending": dv is None,
+            "expired": status == "expired",
+            "valid_until": dv and dv.valid_until,
+        }
+
+    def setpoint(
+        self, demand_id: str, now: datetime | None = None
+    ) -> tuple[DemandView | None, str]:
+        """What the device behind a demand may do now, for every transport the same.
+        The word says why: "unknown", "expired", "pending" (not solved for yet),
+        "outside-window" or "ok".
+
+        The registry has the last word, because the plan may still hold a slot for a
+        demand that was withdrawn, has ended, or was registered again since: the
+        revision names the run it was solved for. The window is checked too, as a slot
+        runs to its end and could outlive the deadline."""
+        now = now or self.clock()
+        demand = self.registry.get(demand_id)
+        if demand is None:
+            return None, "unknown"
+        if demand.expires_at <= now:
+            return OFF, "expired"
+        dv = self.view.demand_view(demand_id, now=now)
+        if (
+            dv is None
+            or (dv.revision is not None and demand.revision > dv.revision)
+            # declared again with other limits since the solve: that value is not for it
+            or dv.setpoint_w > demand.nominal_power_w * 1.01
+            or (demand.modulating and 0 < dv.setpoint_w < demand.p_min_w * 0.99)
+        ):
+            return None, "pending"
+        opens = demand.window_start
+        if (opens is not None and now < opens) or now >= demand.deadline:
+            return OFF, "outside-window"
+        if dv.valid_until is not None:
+            end = min(dv.valid_until, demand.deadline, demand.expires_at)
+            dv = replace(dv, valid_until=end)
+        return dv, "ok"
+
+    async def solve(self) -> str:
+        return await self.scheduler.run_once()
+
+    async def health(self) -> dict:
+        answers = self._driver is None or await self._driver.healthy()
+        return {"status": "ok", "emhass": "ok" if answers else "down"}

@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -16,11 +17,12 @@ import httpx
 from flexd.aggregator import build_runtimeparams, grid_anchor
 from flexd.emhass_driver import PlanRejected
 from flexd.fixed_loads import check_complete
-from flexd.joint import JointPlanner, Proposal, Schedule, check_solution
+from flexd.joint import JointPlanner, Proposal, Schedule
 from flexd.models import utcnow
 from flexd.needs import ProgramNeed
-from flexd.plan_view import PlanStartMoved, verify_plan_structure
+from flexd.plan_check import PlanStartMoved, check_solution, verify_plan_structure
 from flexd.runtime_params import MAX_ERROR_BODY_CHARS, StaleInputs
+from flexd.storage import write_json
 
 log = logging.getLogger(__name__)
 
@@ -54,17 +56,13 @@ class Scheduler:
         self._driver = driver
         self._view = view
         self._standing = standing
-        self._timestep_min = timestep_min
+        self._timestep_min, self._step = timestep_min, timedelta(minutes=timestep_min)
         self._horizon = horizon_steps
         self._extra = extra_runtime_params
         self._provider = runtime_params_provider  # None: static dict only
         self._crumb_path = crumb_path
-        self._on_cycle_end = (
-            on_cycle_end  # async callback(state, swept_ids, reason) for mqtt publish
-        )
-        self._on_demand_off = (
-            on_demand_off  # async callback(demand_id) -> publish OFF now
-        )
+        # for MQTT: async (state, ids whose topics must go, reason) and async (id)
+        self._on_cycle_end, self._on_demand_off = on_cycle_end, on_demand_off
         # injectable wall clock: the plan adoption instant is read here
         self._clock = clock or utcnow
         self._clock_injected = clock is not None
@@ -73,132 +71,109 @@ class Scheduler:
         self._solve_without_demands = solve_without_demands
         self._joint = joint or JointPlanner(
             driver=driver,
-            step=timedelta(minutes=timestep_min),
+            step=self._step,
             horizon_steps=horizon_steps,
         )
         # a whole cycle: dry runs, retries and the live solve
         self._budget_s = planning_budget_s
         # run_forever fires this many seconds after each grid boundary
-        self.cycle_offset_s = float(cycle_offset_s)
+        self.cycle_offset_s = cycle_offset_s
         self.debounce_s = 10.0
-        self._debounce_task: asyncio.Task | None = None
-        self._debounce_sleeping = False
+        self._change_timer: asyncio.TimerHandle | None = None
+        self._tasks: set[asyncio.Task] = set()
         self.last_result: str = "no-run"
         # why the last cycle was stale_inputs or rejected; None on every other result
         self.last_reason: str | None = None
         self._cycle_lock = asyncio.Lock()
-        # Event loop captured for threadsafe notify_change: FastAPI runs sync `def`
-        # handlers in a worker thread, where asyncio.get_event_loop() would fail.
+        # for the REST handlers, which run in threads of their own
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
     async def run_once(self, now: datetime | None = None) -> str:
-        # one cycle at a time: tick, debounce and POST /cycle would otherwise interleave
-        # at the driver await and adopt a plan with the WRONG mapping (solve results are
-        # read back from a shared endpoint)
+        """One cycle. One at a time: EMHASS has a single place for its result."""
         async with self._cycle_lock:
-            pinned = now is not None
+            live = now is None or self._clock_injected
             now = now or self._clock()
-            # sweep removes expired demands and queues their retained-topic clear in
-            # the registry snapshot (one write, #1 Medium 11 / Codex 2026-10-17 f.3)
             self._registry.sweep(now=now)
-            if self._on_cycle_end is None:
-                # nothing to deliver to: drain so the queue is never perpetual
+            if self._on_cycle_end is None:  # nobody to deliver to
                 self._registry.clear_delivered(self._registry.pending_clear_ids())
-            demands = self._demands_at(now)
-            house = self._machines_at(now)
-            self._payload = None
-            reason = None
-            until = time.monotonic() + self._budget_s
-            if not demands and not house and not self._solve_without_demands:
-                result = "skipped"
-            else:
-                try:
-                    for attempt in (1, 2):
-                        try:
-                            plan, mapping, schedule = await self._solve(
-                                demands, house, now, until
-                            )
-                            break
-                        except PlanStartMoved as exc:
-                            # EMHASS rounded its own clock to another step: windows and
-                            # forecasts are off by the difference. Ask again, once.
-                            if attempt == 2:
-                                raise
-                            log.info("%s; solving again", exc)
-                            if self._clock_injected or not pinned:
-                                now = max(now, self._clock())
-                            demands = self._demands_at(now)
-                            house = self._machines_at(now)
-                    # The old plan was served until this instant; credit it up to here,
-                    # then make the new plan effective from here (Codex review finding 4).
-                    # The cycle's `now` stays the payload anchor; the switch instant is the
-                    # real clock when running live (or when a test injects one); a pinned
-                    # `now` without an injected clock stays pinned so deterministic tests
-                    # never see wall-clock dates (plan review finding 6).
-                    if self._clock_injected or not pinned:
-                        switch_at = max(now, self._clock())
-                    else:
-                        switch_at = now
-                    self._check_still_asked(demands, house, switch_at)
-                    if plan is None:
-                        result = "skipped"  # nothing within the horizon yet
-                    else:
-                        self._standing.accrue(
-                            now=switch_at, elapsed_lookup=self._view.on_hours_elapsed
-                        )
-                        self._view.adopt(
-                            plan, mapping, now=switch_at, schedule=schedule.to_json()
-                        )
-                        result = "ok"
-                    self._joint.schedule, self._joint.problem = schedule, None
-                except StaleInputs as exc:
-                    # no solve on old inputs; the adopted plan stays as it is
-                    log.warning("runtime params stale; cycle skipped: %s", exc)
-                    result = "stale_inputs"
-                    reason = str(exc)
-                except PlanRejected as exc:
-                    log.error("plan rejected: %s", exc)
+            self._payload, self._solved_at = None, now
+            try:
+                result, reason = await self._cycle(now, live), None
+            except StaleInputs as exc:
+                result, reason = "stale_inputs", str(exc)
+            except PlanRejected as exc:
+                result, reason = "rejected", str(exc)
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                result, reason = "down", None
+                if 400 <= status < 500:
+                    # it answered and refused the request or its own configuration; the
+                    # body is the end of its log
+                    said = exc.response.text[:MAX_ERROR_BODY_CHARS]
+                    log.error("EMHASS answered HTTP %d: %s", status, said)
                     result = "rejected"
-                    reason = str(exc)
-                except httpx.HTTPStatusError as exc:
-                    if 400 <= exc.response.status_code < 500:
-                        # EMHASS answered and refused the payload or its own configuration
-                        # (e2e v0.18.6 observation 2): that is a rejection, not an outage.
-                        # The body is EMHASS's log tail and says why; keep it bounded.
-                        log.error(
-                            "emhass rejected the optim request (HTTP %d): %s",
-                            exc.response.status_code,
-                            exc.response.text[:MAX_ERROR_BODY_CHARS],
-                        )
-                        result = "rejected"
-                        reason = (
-                            "EMHASS refused the optim request "
-                            f"(HTTP {exc.response.status_code}); flexd's log has its answer"
-                        )
-                    else:
-                        log.error("emhass unreachable: %s", exc)
-                        result = "down"
-                except httpx.HTTPError as exc:
-                    log.error("emhass unreachable: %s", exc)
-                    result = "down"
-            self._write_crumb(now, self._payload, result, reason)
-            self.last_result = result
-            self.last_reason = reason
+                    reason = (
+                        f"EMHASS refused the optim request (HTTP {status}); flexd's log "
+                        "has its answer"
+                    )
+            except httpx.HTTPError as exc:
+                log.error("EMHASS cannot be reached: %s", exc)
+                result, reason = "down", None
             if result not in ("ok", "skipped"):
-                self._joint.problem = reason or "EMHASS cannot be reached"
-            if self._on_cycle_end is not None:
-                to_deliver = self._registry.pending_clear_ids()
-                try:
-                    await self._on_cycle_end(result, to_deliver, reason)
-                    # only what was delivered: an id withdrawn during the await stays;
-                    # the drain is persisted only after the clear succeeded
-                    self._registry.clear_delivered(to_deliver)
-                except Exception:
-                    log.exception("on_cycle_end failed; swept ids kept for redelivery")
+                log.warning("cycle %s: %s", result, reason or "see above")
+                self._joint.failed(reason or "EMHASS cannot be reached")
+            self.last_result, self.last_reason = result, reason
+            self._write_crumb(result, reason)
+            await self._deliver(result, reason)
             return result
+
+    async def _cycle(self, now: datetime, live: bool) -> str:
+        """`live`: the clock goes on while EMHASS solves; a test may pin it."""
+
+        def later() -> datetime:
+            return max(now, self._clock()) if live else now
+
+        until = time.monotonic() + self._budget_s
+        demands, house = self._demands_at(now), self._machines_at(now)
+        if not demands and not house and not self._solve_without_demands:
+            return "skipped"
+        try:
+            solved = await self._solve(demands, house, now, until)
+        except PlanStartMoved as exc:
+            # the request crossed a step: windows and forecasts are off by one. Once more
+            log.info("%s; solving again", exc)
+            self._solved_at = now = later()
+            demands, house = self._demands_at(now), self._machines_at(now)
+            solved = await self._solve(demands, house, now, until)
+        plan, mapping, schedule = solved
+        # the plan before was served until this moment, and is credited until then
+        switch_at = later()
+        self._check_still_asked(demands, house, switch_at)
+        if plan is not None:
+            self._standing.accrue(
+                now=switch_at, elapsed_lookup=self._view.on_hours_elapsed
+            )
+            self._view.adopt(plan, mapping, now=switch_at, schedule=schedule.to_json())
+        self._joint.adopted(schedule)
+        # without a plan nothing lies within the horizon yet
+        return "skipped" if plan is None else "ok"
+
+    async def _deliver(self, result: str, reason: str | None) -> None:
+        if self._on_cycle_end is None:
+            return
+        gone = self._registry.pending_clear_ids()
+        try:
+            await self._on_cycle_end(result, gone, reason)
+            # only what was delivered: another one may be withdrawn meanwhile
+            self._registry.clear_delivered(gone)
+        except Exception:
+            log.exception("on_cycle_end failed; swept ids kept for redelivery")
+
+    def _anchor(self, now: datetime) -> datetime:
+        return grid_anchor(now, self._timestep_min, self._ts_round)
 
     def _machines_at(self, now: datetime) -> list[ProgramNeed]:
         return [n for n in self._registry.program_needs(now) if n.is_live]
@@ -225,8 +200,7 @@ class Scheduler:
         """(plan, mapping, start times), checked against what was submitted. No plan when
         there is nothing to solve. Raises PlanRejected."""
         extra = await self._fresh_extra(now)
-        anchor = grid_anchor(now, self._timestep_min, self._ts_round)
-        step = timedelta(minutes=self._timestep_min)
+        anchor = self._anchor(now)
 
         def build(sequences, groups):
             try:
@@ -256,9 +230,7 @@ class Scheduler:
             if not (demands or proposal.sequences or self._solve_without_demands):
                 return None, {}, proposal.schedule
             try:
-                plan, mapping = await self._solve_live(
-                    build, proposal, step, anchor, until
-                )
+                plan, mapping = await self._solve_live(build, proposal, anchor, until)
                 return plan, mapping, proposal.schedule
             except PlanStartMoved:
                 raise
@@ -269,7 +241,7 @@ class Scheduler:
         raise AssertionError("the planner proposed nothing")
 
     async def _solve_live(
-        self, build, proposal: Proposal, step: timedelta, anchor: datetime, until: float
+        self, build, proposal: Proposal, anchor: datetime, until: float
     ) -> tuple[dict, dict]:
         self._payload, mapping = build(proposal.sequences, proposal.groups)
         try:
@@ -281,15 +253,16 @@ class Scheduler:
             raise PlanRejected(
                 f"EMHASS needs longer than planning_budget_s ({self._budget_s:.0f} s)"
             ) from exc
-        verify_plan_structure(plan, mapping, step, anchor=anchor)
+        verify_plan_structure(plan, mapping, self._step, anchor=anchor)
         if proposal.sequences:
+            programs, groups = proposal.sequences, proposal.groups
             check_solution(
                 plan["plan"],
                 self._payload,
                 mapping,
-                proposal.sequences,
-                proposal.groups,
-                step,
+                programs,
+                groups,
+                self._step,
                 anchor,
             )
         return plan, mapping
@@ -300,7 +273,7 @@ class Scheduler:
         self._standing.materialize(
             now=now,
             elapsed_lookup=self._view.on_hours_elapsed,
-            plan_starts=grid_anchor(now, self._timestep_min, self._ts_round),
+            plan_starts=self._anchor(now),
         )
         return self._registry.list_active(now=now)
 
@@ -311,7 +284,7 @@ class Scheduler:
             extra = self._extra
         else:
             # the same step 0 build_runtimeparams anchors on
-            first_step = grid_anchor(now, self._timestep_min, self._ts_round)
+            first_step = self._anchor(now)
             fresh = await self._provider.fetch(now=now, first_step_start=first_step)
             extra = {**self._extra, **fresh}
         if self._fixed_loads:
@@ -321,117 +294,91 @@ class Scheduler:
                 raise StaleInputs(str(exc)) from exc
         return extra
 
-    def _write_crumb(
-        self, now: datetime, payload: dict | None, result: str, reason: str | None
-    ) -> None:
+    def _write_crumb(self, result: str, reason: str | None) -> None:
+        """last_cycle.json, for whoever looks for a fault."""
         if self._crumb_path is None:
             return
         try:
+            sent = self._payload and json.dumps(self._payload, sort_keys=True)
             crumb = {
-                "at": now.isoformat(),
-                "payload_sha256": None
-                if payload is None
-                else hashlib.sha256(
-                    json.dumps(payload, sort_keys=True, default=str).encode()
-                ).hexdigest(),
+                "at": self._solved_at.isoformat(),
+                "payload_sha256": sent and hashlib.sha256(sent.encode()).hexdigest(),
                 "result": result,
                 "reason": reason,
             }
-            self._crumb_path.write_text(
-                json.dumps(crumb, indent=2, default=str), encoding="utf-8"
-            )
-        except Exception:
-            log.warning("crumb write failed", exc_info=True)
+            write_json(self._crumb_path, crumb)
+        except (OSError, TypeError, ValueError) as exc:
+            log.warning("%s cannot be written: %s", self._crumb_path, exc)
 
-    def notify_change(self) -> None:
-        """Debounced re-solve after a demand mutation. Threadsafe: callable from
-        FastAPI sync handlers running in a worker thread."""
-
-        def _schedule() -> None:
-            # cancel only while sleeping: a debounce already solving must finish (lock serializes anyway)
-            if (
-                self._debounce_task is not None
-                and not self._debounce_task.done()
-                and self._debounce_sleeping
-            ):
-                self._debounce_task.cancel()
-            # mark sleeping at schedule time: the coroutine only runs after the caller
-            # yields, so a back-to-back notify would otherwise miss the cancel window
-            self._debounce_sleeping = True
-            self._debounce_task = asyncio.ensure_future(self._debounced())
-
-        try:
-            asyncio.get_running_loop()  # already on the loop (async handler / tests)
-            _schedule()
-        except RuntimeError:
-            if self._loop is None:
-                log.warning(
-                    "notify_change before loop bound; next tick will pick it up"
-                )
-                return
-            self._loop.call_soon_threadsafe(_schedule)
-
-    def notify_off(self, demand_id: str) -> None:
-        """Publish OFF for a withdrawn/expired demand immediately. Threadsafe like
-        notify_change; a no-op without an MQTT bridge (HTTP consumers are gated by
-        live_demand_view)."""
-        if self._on_demand_off is None:
-            return
-
-        def _schedule() -> None:
-            asyncio.ensure_future(self._off(demand_id))
-
+    # -- asked for from outside ------------------------------------------------------
+    def _on_loop(self, call: Callable[[], object], what: str) -> None:
+        """Run it on the event loop, also from the threads of the REST handlers."""
         try:
             asyncio.get_running_loop()
-            _schedule()
         except RuntimeError:
             if self._loop is None:
-                log.warning(
-                    "notify_off(%s) before loop bound; cycle-end cleanup will cover it",
-                    demand_id,
-                )
-                return
-            self._loop.call_soon_threadsafe(_schedule)
+                log.warning("%s before the start; the next cycle covers it", what)
+            else:
+                self._loop.call_soon_threadsafe(call)
+            return
+        call()
 
-    async def _off(self, demand_id: str) -> None:
-        try:
-            await self._on_demand_off(demand_id)
-        except Exception:
-            log.exception(
-                "publish OFF for %s failed; cycle-end cleanup will cover it", demand_id
-            )
+    def _background(self, work: Coroutine, what: str) -> None:
+        async def logged():
+            try:
+                await work
+            except Exception:
+                log.exception("%s failed; the next cycle covers it", what)
 
-    async def _debounced(self) -> None:
-        try:
-            self._debounce_sleeping = True
-            await asyncio.sleep(self.debounce_s)
-            self._debounce_sleeping = False
-            await self.run_once()
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            log.exception("debounced cycle failed")
+        task = asyncio.ensure_future(logged())
+        self._tasks.add(task)  # the loop itself keeps no reference
+        task.add_done_callback(self._tasks.discard)
 
+    def notify_change(self) -> None:
+        """Something is new: solve again, once for all changes within debounce_s."""
+
+        self._on_loop(self._arm, "a change")
+
+    def _arm(self) -> None:
+        if self._change_timer is not None:
+            self._change_timer.cancel()
+        loop = asyncio.get_running_loop()
+        self._change_timer = loop.call_later(self.debounce_s, self._solve_change)
+
+    def _solve_change(self) -> None:
+        if self._cycle_lock.locked():
+            self._arm()  # one solve after the running one, however many changes come
+        else:
+            self._background(self.run_once(), "solving after a change")
+
+    def notify_off(self, demand_id: str) -> None:
+        """Tell MQTT consumers now that a demand is gone. Nothing without MQTT: the other
+        transports read the registry."""
+        if self._on_demand_off is None:
+            return
+        what = f"switching off {demand_id}"
+        self._on_loop(
+            lambda: self._background(self._on_demand_off(demand_id), what), what
+        )
+
+    # -- the clock -------------------------------------------------------------------
     def next_cycle_delay(self, now: datetime) -> float:
         """Seconds until the next grid boundary plus cycle_offset_s.
 
         Cycles fire just after each boundary instead of every `timestep` seconds
         after the previous run, so the cadence does not drift by the solve duration
-        and nearest/first/last all resolve to the same anchor at cycle time (e2e
-        v0.18.6 observation 3). The boundary whose offset has already passed is
-        skipped in favour of the next one.
+        and nearest/first/last all resolve to the same anchor at cycle time. The
+        boundary whose offset has already passed is skipped in favour of the next one.
         """
-        step = timedelta(minutes=self._timestep_min)
         offset = (
-            timedelta(seconds=self.cycle_offset_s) % step
+            timedelta(seconds=self.cycle_offset_s) % self._step
         )  # beyond a step: the same
         target = grid_anchor(now, self._timestep_min, "first") + offset
         if target <= now:
-            target += step
+            target += self._step
         return (target - now).total_seconds()
 
     async def run_forever(self) -> None:
-        self.bind_loop(asyncio.get_running_loop())
         while True:
             try:
                 await self.run_once()

@@ -5,17 +5,17 @@ own key names and come from extra_runtime_params or, per solve, from the provide
 document. flexd keeps them as slots 0..N-1 and appends its demands behind them.
 
 EMHASS pads a short per-load list with its default and only logs that, so a wrong length
-would plan the house with invented values. Here it is an error. For the same reason every
-request carries every per-load list EMHASS could otherwise take from its saved settings:
-a saved list is numbered for EMHASS's own loads, not for flexd's.
+would plan the house with invented values. Here it is an error. For the same reason
+every request carries every per-load list EMHASS could otherwise take from its saved
+settings: a saved list is numbered for EMHASS's own loads, not for flexd's.
 """
 
 import logging
 
 log = logging.getLogger(__name__)
 
-# What flexd appends per demand to a list it does not compute itself. Values are EMHASS's
-# own neutral defaults (v0.21.0: utils.DEF_LOAD_ARRAY_PARAMS, passing_data.md).
+# What flexd appends per demand to a list it does not compute itself. Values are
+# EMHASS's own neutral defaults (v0.21.0: utils.DEF_LOAD_ARRAY_PARAMS, passing_data.md).
 # These have a counterpart in EMHASS's saved settings and are always sent.
 SAVED = {
     "minimum_power_of_deferrable_loads": 0,
@@ -42,8 +42,8 @@ APPENDED = {
     "def_previous_power": 0,
     "def_previous_power_valid": False,
 }
-# Read by index, thermal loads and names of Home Assistant sensors: the length is checked,
-# nothing is appended (EMHASS numbers the missing sensors itself).
+# Read by index, thermal loads and names of Home Assistant sensors: the length is
+# checked, nothing is appended (EMHASS numbers the missing sensors itself).
 CHECKED_ONLY = {
     "heater_desired_temperatures",
     "heater_start_temperatures",
@@ -61,9 +61,8 @@ REQUIRED = (
     "start_timesteps_of_each_deferrable_load",
     "end_timesteps_of_each_deferrable_load",
 )
-# sent too, but a runtime-only key: absent means "not running", the same as 0
-OPTIONAL = {"def_current_power"}
-PER_LOAD_KEYS = {*APPENDED, *CHECKED_ONLY, *REQUIRED, *OPTIONAL}
+# def_current_power is runtime-only: absent means "not running", the same as 0
+PER_LOAD_KEYS = {*APPENDED, *CHECKED_ONLY, *REQUIRED, "def_current_power"}
 
 _TIMESTEPS = "operating_timesteps_of_each_deferrable_load"
 LEGACY_NAMES = {

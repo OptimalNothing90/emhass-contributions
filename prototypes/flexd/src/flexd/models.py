@@ -17,6 +17,8 @@ from pydantic import (
     model_validator,
 )
 
+from flexd.errors import Invalid
+
 ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 
 # Sanity ceilings, not physics: anything above is a client bug (or an Infinity token
@@ -25,15 +27,23 @@ ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 MAX_POWER_W = 1_000_000.0  # 1 MW
 MAX_ENERGY_WH = 1_000_000_000.0  # 1 GWh
 MAX_TTL_S = 366 * 24 * 3600.0  # one year
+CONFIG = "config"  # the source that owns what flexd.yaml describes
 
 
 def parse_generated_at(value: str, field: str = "generated_at") -> datetime:
     """ISO 8601 with Z or an explicit offset; naive values are rejected because their
     instant is ambiguous. `field` names the key in the error message."""
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise Invalid(f"{field}: {exc}") from exc
     if parsed.utcoffset() is None:
-        raise ValueError(f"{field} {value!r} carries no timezone")
+        raise Invalid(f"{field} {value!r} carries no timezone")
     return parsed
+
+
+def is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def utcnow() -> datetime:
@@ -41,7 +51,7 @@ def utcnow() -> datetime:
 
 
 class Demand(BaseModel):
-    # a typo'd field (p_min_watt) must be a 422, not a silent no-op (#1 Lows). Registry
+    # a typo'd field (p_min_watt) must be a 422, not a silent no-op. Registry
     # files are dumped from this model, so a reload only ever sees known fields.
     model_config = ConfigDict(extra="forbid")
 
@@ -61,8 +71,7 @@ class Demand(BaseModel):
     interruptible: bool = True  # False: planned as one block at nominal power
     # False (default): the device runs at nominal power or not at all -> semi-continuous
     # slot in EMHASS, remaining energy rounded UP to whole timesteps. True: the device
-    # modulates -> continuous power, fractional hours are fine (Codex review finding 1,
-    # #1 Medium 5).
+    # modulates -> continuous power, fractional hours are fine.
     modulating: bool = False
     current_power_w: float = Field(default=0, ge=0, le=MAX_POWER_W, allow_inf_nan=False)
     created_at: datetime = Field(default_factory=utcnow)
@@ -70,8 +79,8 @@ class Demand(BaseModel):
     # Run identity, assigned by the registry from a registry-wide counter: a new
     # registration (first, after delete, after expiry) gets a fresh, higher value; a
     # re-declaration of a live demand keeps it. The aggregated mapping carries the
-    # revision it was solved for, so a slot solved for an older run reads as pending
-    # (Codex review 2026-10-17 finding 2). 0 means "not registered yet".
+    # revision it was solved for, so a slot solved for an older run reads as pending. 0
+    # means "not registered yet".
     revision: int = Field(default=0, ge=0)
     ttl_s: float | None = Field(
         default=None, ge=0, allow_inf_nan=False
@@ -109,7 +118,7 @@ class Demand(BaseModel):
                     "interruptible=false needs modulating=false: EMHASS plans one block "
                     "at nominal power only"
                 )
-            # Client input: no expiry further out than one year (#1 Medium 12). A
+            # Client input: no expiry further out than one year. A
             # registry reload is exempt so nothing already persisted is thrown away.
             now = (info.context or {}).get("now") or utcnow()
             if (self.expires_at - now).total_seconds() > MAX_TTL_S:
@@ -118,12 +127,14 @@ class Demand(BaseModel):
                     "from now"
                 )
         if self.ttl_s is None:
-            # expires_at in the past -> ttl_s 0: born expired, swept next cycle (intended).
-            # Derived ttl is not capped: it must round-trip through the registry file.
+            # expires_at in the past -> ttl_s 0: born expired, swept next cycle
+            # (intended). Derived ttl is not capped: it must round-trip through the
+            # registry file.
             self.ttl_s = max(0.0, (self.expires_at - self.created_at).total_seconds())
         elif not persisted and self.ttl_s > MAX_TTL_S:
-            # Only client input is capped. A registry reload passes context={"persisted": True}
-            # and may carry any ttl_s, including one lifted by refresh() (review finding 2).
+            # Only client input is capped. A registry reload passes
+            # context={"persisted": True} and may carry any ttl_s, including one lifted
+            # by refresh().
             raise ValueError(f"ttl_s must not exceed {MAX_TTL_S:.0f} s (one year)")
         return self
 
@@ -131,3 +142,17 @@ class Demand(BaseModel):
     def power(self) -> tuple:
         """What the device can draw; a plan made for another answer is no plan for it."""
         return self.nominal_power_w, self.p_min_w, self.modulating, self.interruptible
+
+    def prolongs(self, other: "Demand | None") -> bool:
+        """The same demand, at most with more time to live: nothing to plan anew."""
+        return (
+            other is not None
+            and self.expires_at >= other.expires_at
+            and self.wanted == other.wanted
+        )
+
+    @property
+    def wanted(self) -> dict:
+        """What a plan depends on."""
+        kept = {"created_at", "updated_at", "expires_at", "ttl_s", "revision", "type"}
+        return self.model_dump(exclude=kept)

@@ -1,161 +1,150 @@
-"""Plain-value transport for Loxone Virtual I/O. text/plain in, text/plain out, no JSON."""
+"""One plain value per URL, for clients like Loxone that cannot read JSON."""
 
-from datetime import timedelta
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
-from pydantic import ValidationError
 
-from flexd.localtime import NoSuchTime
-from flexd.models import MAX_ENERGY_WH, MAX_POWER_W, Demand, utcnow
-from flexd.registry import OwnershipError, RegistryFull
-from flexd.templates import TemplateRunWithdrawn
-from flexd.transports import live_demand_view, plan_state, reject_standing_squat
+from flexd.actions import Actions
+from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, MAX_TTL_S
 
-MAX_HORIZON_H = 366 * 24.0  # one year; timedelta() must never see an unbounded float
+MAX_HOURS = MAX_TTL_S / 3600
 
 
-def create_simple_router(
-    *,
-    registry,
-    view,
-    scheduler,
-    standing=None,
-    templates=None,
-    default_ttl_s: int = 3600,
-) -> APIRouter:
+def _number(default=None, **bounds):
+    """A bounded, finite query number: "Infinity" and 1e308 pass as floats and break
+    the arithmetic with times."""
+    return Query(default=default, allow_inf_nan=False, **bounds)
+
+
+def create_simple_router(actions: Actions) -> APIRouter:
     router = APIRouter(prefix="/simple", default_response_class=PlainTextResponse)
 
+    @router.get("/status")
+    def status():
+        return actions.state()
+
+    # -- energy ----------------------------------------------------------------------
     @router.post("/demands/register", status_code=201)
     def register(
         source: str = Query(...),
         id: str = Query(...),
-        # allow_inf_nan=False: query-string coercion admits "Infinity" (#1 HIGH 3);
-        # timedelta(hours=inf) would otherwise be a 500 before Demand ever sees it.
-        # Upper bounds: a finite 1e308 overflows timedelta() just the same (Codex
-        # review finding 6); power and energy reuse the model ceilings.
-        power_w: float | None = Query(
-            default=None, gt=0, le=MAX_POWER_W, allow_inf_nan=False
-        ),
-        energy_wh: float | None = Query(
-            default=None, gt=0, le=MAX_ENERGY_WH, allow_inf_nan=False
-        ),
-        hours: float | None = Query(
-            default=None, gt=0, le=MAX_HORIZON_H, allow_inf_nan=False
-        ),
-        deadline_in_h: float = Query(
-            default=8, gt=0, le=MAX_HORIZON_H, allow_inf_nan=False
-        ),
-        window_start_in_h: float | None = Query(
-            default=None, ge=0, le=MAX_HORIZON_H, allow_inf_nan=False
-        ),
-        modulating: bool = Query(default=False),
+        power_w: float | None = _number(gt=0, le=MAX_POWER_W),
+        energy_wh: float | None = _number(gt=0, le=MAX_ENERGY_WH),
+        hours: float | None = _number(gt=0, le=MAX_HOURS),
+        deadline_in_h: float = _number(8, gt=0, le=MAX_HOURS),
+        window_start_in_h: float | None = _number(ge=0, le=MAX_HOURS),
+        modulating: bool = False,
     ):
+        """Either `energy_wh` or `hours`; the energy counts when both are given."""
         if power_w is None:
             raise HTTPException(status_code=400, detail="power_w required")
-        if energy_wh is None:  # spec precedence: energy wins when both given
-            if hours is None:
-                raise HTTPException(
-                    status_code=400, detail="energy_wh or hours required"
-                )
-            energy_wh = hours * power_w
-        reject_standing_squat(standing, id, source)
-        now = utcnow()
-        deadline = now + timedelta(hours=deadline_in_h)
-        try:
-            registry.upsert(
-                Demand(
-                    id=id,
-                    source=source,
-                    energy_target_wh=energy_wh,
-                    nominal_power_w=power_w,
-                    window_start=(now + timedelta(hours=window_start_in_h))
-                    if window_start_in_h is not None
-                    else None,
-                    deadline=deadline,
-                    expires_at=deadline + timedelta(seconds=default_ttl_s),
-                    modulating=modulating,
-                )
-            )
-        except ValidationError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
-        except (OwnershipError, RegistryFull) as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
-        scheduler.notify_change()
+        if energy_wh is None and hours is None:
+            raise HTTPException(status_code=400, detail="energy_wh or hours required")
+        actions.register_in(
+            id=id,
+            source=source,
+            nominal_power_w=power_w,
+            energy_target_wh=hours * power_w if energy_wh is None else energy_wh,
+            deadline_in_h=deadline_in_h,
+            window_start_in_h=window_start_in_h,
+            modulating=modulating,
+        )
         return "1"
+
+    # Reading never answers 404: a Loxone input takes "0" as off whatever its error
+    # settings are. Whether flexd works is what /simple/status says.
 
     @router.get("/demands/{demand_id}/setpoint")
     def setpoint(demand_id: str):
-        """Polling endpoints never 404: a Loxone Virtual Input reads '0' unambiguously
-        as OFF regardless of its error config. Unknown, withdrawn, expired and pending
-        demands are all 'off', gated by the registry, not by the last plan.
-        /simple/status is the health channel."""
-        dv, _ = live_demand_view(registry, view, demand_id, now=utcnow())
+        dv, _ = actions.setpoint(demand_id)
         return str(round(dv.setpoint_w)) if dv else "0"
 
     @router.get("/demands/{demand_id}/on")
     def on(demand_id: str):
-        dv, _ = live_demand_view(registry, view, demand_id, now=utcnow())
-        return "1" if (dv and dv.on) else "0"
+        dv, _ = actions.setpoint(demand_id)
+        return "1" if dv and dv.on else "0"
 
     @router.get("/demands/{demand_id}/valid_for_s")
     def valid_for_s(demand_id: str):
-        """Seconds the on/off value above holds if flexd falls silent; 0 when off."""
-        now = utcnow()
-        dv, _ = live_demand_view(registry, view, demand_id, now=now)
+        """Seconds the on/off value holds if flexd falls silent; 0 when off."""
+        now = actions.clock()
+        dv, _ = actions.setpoint(demand_id, now)
         if not (dv and dv.on and dv.valid_until):
             return "0"
         return str(int((dv.valid_until - now).total_seconds()))
 
     @router.post("/demands/{demand_id}/refresh")
     def refresh(demand_id: str, source: str = Query(...)):
-        try:
-            registry.refresh(demand_id, source=source)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="unknown demand")
-        except OwnershipError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+        actions.refresh(demand_id, source)
         return "1"
 
     @router.post("/demands/{demand_id}/done")
     def done(demand_id: str, source: str = Query(...)):
-        if standing is not None and standing.is_standing(demand_id):
-            if source != "config":
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"{demand_id} is a standing demand; only source 'config' may mark it done",
-                )
-            standing.mark_done(demand_id, now=utcnow())
-            scheduler.notify_off(demand_id)  # MQTT consumers stop now, not next cycle
-            scheduler.notify_change()
-            return "1"
-        try:
-            registry.delete(demand_id, source=source)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="unknown demand")
-        except OwnershipError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
-        scheduler.notify_off(demand_id)
-        scheduler.notify_change()
+        actions.withdraw(demand_id, source)
         return "1"
 
     @router.post("/templates/{template_id}/start", status_code=201)
     def template_start(template_id: str, source: str = Query(...)):
-        if templates is None:
-            raise HTTPException(status_code=404, detail="no templates configured")
-        try:
-            templates.start(template_id, source=source, now=utcnow())
-        except KeyError:
-            raise HTTPException(status_code=404, detail="unknown template")
-        except NoSuchTime as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
-        except (OwnershipError, RegistryFull, TemplateRunWithdrawn) as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
-        scheduler.notify_change()
+        actions.start_template(template_id, source)
         return "1"
 
-    @router.get("/status")
-    def status():
-        return plan_state(view, scheduler, now=utcnow())
+    # -- machines --------------------------------------------------------------------
+    @router.post("/devices/{device}/announce", status_code=201)
+    def announce(
+        device: str,
+        source: str = Query(pattern=ID_PATTERN),
+        program: str | None = None,
+        ready_by: str | None = None,
+        not_before: str | None = None,
+    ):
+        _, new = actions.announce(
+            device,
+            source=source,
+            program=program,
+            ready_by=ready_by,
+            not_before=not_before,
+        )
+        return PlainTextResponse("1", 201 if new else 200)
+
+    @router.post("/devices/{device}/set")
+    def set_start(device: str, start: str):
+        actions.set_start(device, start)
+        return "1"
+
+    @router.post("/devices/{device}/running")
+    def running(device: str, source: str = Query(pattern=ID_PATTERN)):
+        """`late` when it will not be ready in time."""
+        run = actions.running(device, source=source)
+        return "late" if run["misses_ready_by"] else "1"
+
+    @router.post("/devices/{device}/done")
+    def device_done(device: str):
+        actions.done(device)
+        return "1"
+
+    @router.post("/devices/{device}/cancel")
+    def cancel(device: str):
+        actions.cancel(device)
+        return "1"
+
+    @router.get("/devices/{device}/{value}")
+    def value(device: str, value: str):
+        """One value of the newest need. `-` is "none", -1 "no minutes left"."""
+        need = actions.newest_need(device) or {}
+        name = value.removesuffix("_in_min")
+        if name in ("start_at", "ready_at", "latest_start"):
+            at = need.get(name)
+            if name == value:
+                return at or "-"
+            if at is None:
+                return "-1"
+            left = (datetime.fromisoformat(at) - actions.clock()).total_seconds()
+            return str(int(left // 60)) if left >= 0 else "-1"
+        if value == "state":
+            return need.get("state") or "none"
+        if value == "reason":
+            return need.get("reason") or "-"
+        raise HTTPException(404, detail="unknown value")
 
     return router

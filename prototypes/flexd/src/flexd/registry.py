@@ -4,9 +4,7 @@ Two kinds share one file, one lock, one limit and one counter for run identities
 Demand asks for energy, a ProgramNeed for one run of a machine (flexd.needs).
 """
 
-import json
 import logging
-import os
 import threading
 import time
 from collections.abc import Container
@@ -14,32 +12,31 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from flexd.errors import Conflict, Unknown
 from flexd.models import Demand, utcnow
 from flexd.needs import ProgramNeed, State, settle
+from flexd.storage import read_json, write_json
 
 log = logging.getLogger(__name__)
 
 # pending-clear bound: keep the newest across a long broker outage; the oldest were
 # most likely cleared by publish_plan's mapped-but-inactive OFF anyway
 MAX_PENDING_CLEAR = 1000
-LEGACY_PENDING_CLEAR_FILE = "pending_clear.json"
 # ended runs stay this long: a late report can still correct them
 KEEP_ENDED = timedelta(days=7)
-# fields of a Demand that do not change what can be planned
-_NOT_PLANNED = {"created_at", "updated_at", "expires_at", "ttl_s", "revision", "type"}
 
 
-class OwnershipError(Exception):
+class OwnershipError(Conflict):
     """Claimed source does not own this demand id."""
 
 
-class DemandExpired(KeyError):
+class DemandExpired(Unknown):
     """Refresh on a demand whose expires_at has passed: it is gone as far as the API is
     concerned, even if the sweep has not removed it yet. Register again instead."""
 
 
-class RegistryFull(Exception):
-    """Registering a NEW id would exceed max_demands (#1 Medium 12): the MILP and the
+class RegistryFull(Conflict):
+    """Registering a NEW id would exceed max_demands: the MILP and the
     registry file must not grow without limit on a buggy client."""
 
 
@@ -61,7 +58,6 @@ class Registry:
         save_debounce_s: float = 5.0,
     ):
         self._path = Path(path)
-        self._bak = self._path.with_suffix(self._path.suffix + ".bak")
         self._demands: dict[str, Demand] = {}
         self._programs: dict[str, ProgramNeed] = {}
         # Planning generation: a new number whenever what can be planned is not what it
@@ -72,17 +68,18 @@ class Registry:
         self._planned: tuple | None = None  # what the current number stands for
         # ids whose retained MQTT topics still need clearing. Part of the snapshot:
         # delete and sweep write the removal and the clear job in ONE _save, so no
-        # crash can leave a removed demand without its clear job (Codex review
-        # 2026-10-17 finding 3). The scheduler drains it after a delivery succeeded.
+        # crash can leave a removed demand without its clear job. The scheduler drains
+        # it after a delivery succeeded.
         self._pending_clear: list[str] = []
         # next run identity to hand out (see Demand.revision); persisted with the
         # demands so a delete + restart never reissues a revision an adopted
         # mapping may still name
         self._next_revision = 1
-        self._lock = threading.Lock()  # REST threadpool vs event-loop scheduler: _save is read-modify-write on shared files
+        # REST threads and the scheduler both read, change and write
+        self._lock = threading.Lock()
         self._max_demands = max_demands
         # Refresh bursts (a client re-arming every few seconds) must not rewrite the
-        # whole file each time on an SD-card host (#1 Medium 12): a refresh inside the
+        # whole file each time on an SD-card host: a refresh inside the
         # debounce window only marks the state dirty and arms one timer that flushes it.
         # upsert, delete and sweep write immediately and take any pending refresh along.
         self._save_debounce_s = save_debounce_s
@@ -90,131 +87,60 @@ class Registry:
         self._last_save = -float("inf")
         self._flush_timer: threading.Timer | None = None
         self._load()
-        self._import_legacy_pending_clear()
 
     # -- persistence -------------------------------------------------------
     def _load(self) -> None:
-        """Load demands. The file must be JSON with a "demands" list; anything else falls
-        back to .bak (structural damage). Inside a valid list, an invalid entry is logged
-        and skipped so one bad record cannot empty the registry on restart (review 2, 5)."""
-        for candidate in (self._path, self._bak):
-            if not candidate.exists():
-                continue
-            try:
-                raw = json.loads(candidate.read_text(encoding="utf-8"))
-                entries = raw["demands"]
-                if not isinstance(raw, dict) or not isinstance(entries, list):
-                    raise TypeError(
-                        "registry file must be an object with a 'demands' list"
-                    )
-            except Exception:
-                log.warning(
-                    "registry file %s unreadable or malformed, trying fallback",
-                    candidate,
-                )
-                continue
-            loaded: dict[str, Demand] = {}
-            next_revision = raw.get("next_revision")
-            pending = raw.get("pending_clear", [])
-            if not isinstance(pending, list) or not all(
-                isinstance(i, str) for i in pending
-            ):
-                log.warning(
-                    "registry file %s: pending_clear is not a list of ids; dropped "
-                    "(retained topics of ids deleted before may need a manual clear)",
-                    candidate,
-                )
-                pending = []
-            for entry in entries:
-                try:
-                    d = Demand.model_validate(entry, context={"persisted": True})
-                except Exception as exc:
-                    log.error(
-                        "registry entry %r in %s is invalid and was skipped: %s",
-                        entry.get("id") if isinstance(entry, dict) else entry,
-                        candidate,
-                        exc,
-                    )
-                    continue
-                loaded[d.id] = d
-            self._demands = loaded
-            self._pending_clear = pending[-MAX_PENDING_CLEAR:]
-            self._programs = self._load_programs(raw.get("program_needs"), candidate)
-            generation = raw.get("generation")
-            self._generation = generation if isinstance(generation, int) else 0
-            runs = (*loaded.values(), *self._programs.values())
-            highest = max((d.revision for d in runs), default=0)
-            if not isinstance(next_revision, int) or next_revision <= highest:
-                # file written before the counter existed (or tampered): continue
-                # above every revision still on record
-                next_revision = highest + 1
-            self._next_revision = next_revision
-            return
-        log.warning("no readable registry file, starting empty")
-        self._demands = {}
+        if read_json(self._path, self._take) is None:
+            log.warning("no readable registry file, starting empty")
 
-    @staticmethod
-    def _load_programs(entries, candidate: Path) -> dict[str, ProgramNeed]:
-        loaded = {}
+    def _take(self, raw: dict) -> bool:
+        """One invalid entry is skipped and the others are kept; a file that is no
+        registry raises."""
+        if not isinstance(raw["demands"], list):
+            raise TypeError("'demands' is not a list")
+        demands = self._valid(raw["demands"], Demand, context={"persisted": True})
+        programs = self._valid(raw.get("program_needs"), ProgramNeed)
+        self._demands, self._programs = demands, programs
+        pending = raw.get("pending_clear")
+        if not isinstance(pending, list) or not all(
+            isinstance(i, str) for i in pending
+        ):
+            pending = []
+        self._pending_clear = pending[-MAX_PENDING_CLEAR:]
+        generation = raw.get("generation")
+        self._generation = generation if isinstance(generation, int) else 0
+        highest = max(
+            (n.revision for n in (*demands.values(), *programs.values())), default=0
+        )
+        following = raw.get("next_revision")
+        # above every revision on record, also in a file from before the counter
+        self._next_revision = max(
+            following if isinstance(following, int) else 1, highest + 1
+        )
+        return True
+
+    def _valid(self, entries: object, model, **how) -> dict:
+        found = {}
         for entry in entries if isinstance(entries, list) else []:
             try:
-                need = ProgramNeed.model_validate(entry)
+                item = model.model_validate(entry, **how)
             except ValueError as exc:
-                log.error("program need in %s is invalid, skipped: %s", candidate, exc)
+                log.error("entry in %s is invalid, skipped: %s", self._path, exc)
                 continue
-            loaded[need.id] = need
-        return loaded
-
-    def _import_legacy_pending_clear(self) -> None:
-        """Fold a pre-snapshot pending_clear.json (written next to the registry by
-        earlier versions) into the snapshot once, then retire the file."""
-        legacy = self._path.parent / LEGACY_PENDING_CLEAR_FILE
-        if not legacy.exists():
-            return
-        try:
-            ids = json.loads(legacy.read_text(encoding="utf-8"))
-            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
-                raise TypeError("pending-clear file must be a list of ids")
-        except Exception:
-            log.warning(
-                "legacy pending-clear file %s unreadable; ignored (retained topics "
-                "of ids deleted before may need a manual clear)",
-                legacy,
-            )
-            return
-        with self._lock:
-            self._queue_clear(ids)
-            self._save()
-        legacy.unlink()  # the snapshot is durable at this point
-        log.info("imported %d pending-clear ids from %s", len(ids), legacy)
+            found[item.id] = item
+        return found
 
     def _save(self) -> None:
-        # order matters: write the new state to tmp FIRST; only after it exists on disk,
-        # rotate the current file to .bak and swap tmp in. A crash at any point leaves
-        # at least one readable file (tmp write fails -> path+bak untouched; crash between
-        # replaces -> bak holds the previous state and _load falls back to it).
-        payload = json.dumps(
-            {
-                "demands": [d.model_dump(mode="json") for d in self._demands.values()],
-                "program_needs": [
-                    n.model_dump(mode="json") for n in self._programs.values()
-                ],
-                "generation": self._generation,
-                "next_revision": self._next_revision,
-                "pending_clear": self._pending_clear,
-            },
-            indent=2,
-        )
-        tmp = self._path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(
-                fh.fileno()
-            )  # the tmp content must be durable before it is renamed in
-        if self._path.exists():
-            os.replace(self._path, self._bak)
-        os.replace(tmp, self._path)
+        content = {
+            "demands": [d.model_dump(mode="json") for d in self._demands.values()],
+            "program_needs": [
+                n.model_dump(mode="json") for n in self._programs.values()
+            ],
+            "generation": self._generation,
+            "next_revision": self._next_revision,
+            "pending_clear": self._pending_clear,
+        }
+        write_json(self._path, content, backup=True)
         self._dirty = False
         self._last_save = time.monotonic()
         if self._flush_timer is not None:
@@ -246,12 +172,16 @@ class Registry:
     def _check_owner(self, demand_id: str, source: str) -> Demand:
         existing = self._demands.get(demand_id)
         if existing is None:
-            raise KeyError(demand_id)
-        if existing.source != source:
-            raise OwnershipError(
-                f"{demand_id} is owned by {existing.source!r}, not {source!r}"
-            )
+            raise Unknown(f"unknown demand {demand_id!r}")
+        self._check_source(existing, source)
         return existing
+
+    @staticmethod
+    def _check_source(demand: Demand, source: str) -> None:
+        if demand.source != source:
+            raise OwnershipError(
+                f"{demand.id} is owned by {demand.source!r}, not {source!r}"
+            )
 
     # -- API ----------------------------------------------------------------
     def upsert(self, demand: Demand, now: datetime | None = None) -> Demand:
@@ -265,29 +195,27 @@ class Registry:
             if existing is not None and existing.expires_at <= now:
                 # expired but not swept yet: gone as far as the API is concerned (same
                 # rule as refresh). It owns nothing and is not the same run, so another
-                # source may take the id now instead of after the next sweep (#1 Lows).
+                # source may take the id now instead of after the next sweep.
                 existing = None
-            if existing is not None and existing.source != demand.source:
-                raise OwnershipError(
-                    f"{demand.id} is owned by {existing.source!r}, not {demand.source!r}"
-                )
             if existing is None:
                 self._check_room(now)
+            else:
+                self._check_source(existing, demand.source)
             if any(n.id == demand.id for n in self._programs.values()):
                 raise OwnershipError(f"{demand.id} is the id of a machine's run")
-            if existing is not None:
-                # a re-declaration of a live demand (PUT, MQTT set) is the same run:
-                # created_at and revision stay, so the adopted slot keeps serving it.
-                # Only a delete (or expiry) followed by a new register starts a new
-                # run (#1 Lows, Codex 2026-10-17 finding 2).
-                demand.created_at = existing.created_at
-                demand.revision = existing.revision
-            else:
+            if existing is None:
                 demand.revision = self._next_revision
                 self._next_revision += 1
+            else:
+                # declared again: the same run, so the adopted slot keeps serving it
+                demand.created_at = existing.created_at
+                demand.revision = existing.revision
             demand.updated_at = utcnow()
             self._demands[demand.id] = demand
-            self._save()
+            if demand.prolongs(existing):
+                self._save_deferred()  # it only lives longer, like a refresh
+            else:
+                self._save()
             return demand.model_copy()
 
     def get(self, demand_id: str) -> Demand | None:
@@ -312,16 +240,13 @@ class Registry:
     def refresh(
         self, demand_id: str, source: str, now: datetime | None = None
     ) -> Demand:
-        """Keep a demand alive. Never shortens it (a template demand expires at
-        deadline+ttl, and a flapping re-trigger must not pull expiry back to now+ttl
-        and ahead of the deadline, #1 HIGH 2), never revives it: expiry is a business
-        state, not a side effect of sweep timing (Codex review finding 5).
-        `now` is injectable so expiry math is testable under pinned time."""
+        """Keep a demand alive. Never shortens it: a template's demand ends some time
+        after its deadline. Never revives it, swept or not."""
         with self._lock:
             now = now or utcnow()
             d = self._check_owner(demand_id, source)
             if d.expires_at <= now:
-                raise DemandExpired(demand_id)
+                raise DemandExpired(f"demand {demand_id!r} has expired")
             d.expires_at = max(d.expires_at, now + timedelta(seconds=d.ttl_s or 0))
             d.updated_at = now
             self._save_deferred()  # expires_at/updated_at only: coalesce bursts
@@ -330,10 +255,13 @@ class Registry:
     def list_active(self, now: datetime | None = None) -> list[Demand]:
         with self._lock:
             now = now or utcnow()
-            return sorted(
-                (d.model_copy() for d in self._demands.values() if d.expires_at > now),
-                key=lambda d: d.id,
-            )
+            return self._active(now)
+
+    def _active(self, now: datetime) -> list[Demand]:
+        return sorted(
+            (d.model_copy() for d in self._demands.values() if d.expires_at > now),
+            key=lambda d: d.id,
+        )
 
     def sweep(self, now: datetime | None = None) -> list[Demand]:
         with self._lock:
@@ -374,13 +302,10 @@ class Registry:
         Writes no file."""
         with self._lock:
             now = now or utcnow()
-            demands = sorted(
-                (d.model_copy() for d in self._demands.values() if d.expires_at > now),
-                key=lambda d: d.id,
-            )
+            demands = self._active(now)
             programs = self._settled(now)
             planned = (
-                [d.model_dump(exclude=_NOT_PLANNED) for d in demands],
+                [d.wanted for d in demands],
                 [n.planned for n in programs if n.is_live],
             )
             if planned != self._planned:
@@ -441,15 +366,6 @@ class Registry:
     def pending_clear_ids(self) -> list[str]:
         with self._lock:
             return list(self._pending_clear)
-
-    def queue_clear(self, ids) -> None:
-        """Queue ids whose retained topics need clearing (delete and sweep do this
-        themselves; this is for callers that learn of a stale id another way)."""
-        with self._lock:
-            before = list(self._pending_clear)
-            self._queue_clear(ids)
-            if self._pending_clear != before:
-                self._save()
 
     def clear_delivered(self, ids) -> None:
         """Drop exactly these ids (the ones a delivery carried) and persist the drain;

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 
 from flexd.plan_view import DemandView
-from flexd.transports.rest_api import create_app
+from tests.parts import create_app
 from tests.conftest import FakeStandingRegistry, make_demand
 from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
 
@@ -177,7 +177,7 @@ def test_simple_standing_done_foreign_source_409(client):
 
 def test_simple_status_down(registry):
     from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
-    from flexd.transports.rest_api import create_app
+    from tests.parts import create_app
     from fastapi.testclient import TestClient
 
     view = FakeView()
@@ -360,7 +360,7 @@ def test_simple_template_retrigger_racing_withdraw_is_409_not_404(tmp_path):
 
 def test_simple_status_stale_inputs(registry):
     from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
-    from flexd.transports.rest_api import create_app
+    from tests.parts import create_app
     from fastapi.testclient import TestClient
 
     view = FakeView()

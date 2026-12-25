@@ -227,7 +227,7 @@ def _client_with_capacity(tmp_path, max_demands):
     from fastapi.testclient import TestClient
 
     from flexd.registry import Registry
-    from flexd.transports.rest_api import create_app
+    from tests.parts import create_app
     from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
 
     registry = Registry(tmp_path / "demands.json", max_demands=max_demands)
@@ -302,8 +302,8 @@ def test_chunked_body_without_length_is_411(client, registry):
 def _client_with_templates_over(registry):
     from fastapi.testclient import TestClient
 
-    from flexd.templates import TemplateManager
-    from flexd.transports.rest_api import create_app
+    from tests.parts import TemplateManager
+    from tests.parts import create_app
     from tests.conftest import FakeStandingRegistry
     from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
     from tests.test_templates import TPL
@@ -352,7 +352,7 @@ def test_rest_correction_energy_is_scaled_at_the_definition_power(tmp_path, capl
     from flexd.config import StandingDefinition
     from flexd.registry import Registry
     from flexd.standing import StandingManager
-    from flexd.transports.rest_api import create_app
+    from tests.parts import create_app
     from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
 
     reg = Registry(tmp_path / "d.json")
@@ -396,3 +396,25 @@ def test_rest_correction_energy_is_scaled_at_the_definition_power(tmp_path, capl
     (entry,) = ledger.values()
     assert entry["day_target_override_h"] == 1.0
     assert any("2000" in r.message and "3000" in r.message for r in caplog.records)
+
+
+def test_the_same_demand_again_costs_no_solve_and_no_write(tmp_path):
+    from flexd.registry import Registry
+    from tests.parts import actions
+    from tests.test_scheduler import FakeDriver, FakeView, make_scheduler
+
+    registry = Registry(tmp_path / "demands.json")
+    asked, writes = [], []
+    scheduler = make_scheduler(registry, FakeDriver(), FakeView())
+    scheduler.notify_change = lambda: asked.append(1)
+    scheduler.last_result = "ok"
+    flexd = actions(registry=registry, view=FakeView(), scheduler=scheduler)
+    first = make_demand()
+    flexd.register(first)
+    registry._save = lambda: writes.append(1)
+    longer = first.expires_at + timedelta(hours=1)
+    flexd.register(first.model_copy(update={"expires_at": longer}))
+    assert (len(asked), len(writes)) == (1, 0)
+    assert registry.get(first.id).expires_at == longer
+    flexd.register(first.model_copy(update={"energy_target_wh": 900}))
+    assert (len(asked), len(writes)) == (2, 1)

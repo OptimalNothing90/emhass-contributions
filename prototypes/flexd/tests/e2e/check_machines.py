@@ -139,7 +139,7 @@ def day(emhass: str, token: str) -> None:
             f"another schedule {changes} times",
         )
         assert set(started) == set(MACHINES) and changes <= 3
-        for need in house.devices.needs(house.now, ended=True):
+        for need in house.actions.list_needs(ended=True):
             assert not need["misses_ready_by"], need
         assert isinstance(house.solver, Solver) and not house.solver.payloads
 

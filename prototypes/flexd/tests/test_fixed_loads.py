@@ -6,13 +6,13 @@ import pytest
 from pydantic import ValidationError
 
 from flexd.aggregator import build_runtimeparams
-from flexd.config import load_config
-from flexd.plan_view import (
+from tests.parts import load_config
+from flexd.plan_check import (
     PlanStartMoved,
     PlanStructureError,
-    PlanView,
     verify_plan_structure,
 )
+from flexd.plan_view import PlanView
 from flexd.runtime_params import RuntimeParamsProvider, StaleInputs
 from flexd.config import RuntimeParamsProviderConfig
 from tests.conftest import (

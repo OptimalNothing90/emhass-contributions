@@ -1,11 +1,10 @@
 """main.py wiring that is testable without a broker or a server."""
 
-import inspect
-
 import pytest
 
 from flexd import main as flexd_main
-from flexd.main import mqtt_loop
+from flexd.config import MqttConfig
+from flexd.transports.mqtt_bridge import MqttLink
 
 
 class Stop(BaseException):
@@ -27,27 +26,13 @@ async def test_mqtt_loop_survives_any_exception_and_reconnects():
     async def fake_sleep(s):
         sleeps.append(s)
 
-    holder = {"bridge": object()}
+    link = MqttLink(MqttConfig(), None, client_factory=factory, sleep=fake_sleep)
+    link.bridge = object()
     with pytest.raises(Stop):
-        await mqtt_loop(
-            host="broker",
-            port=1883,
-            username=None,
-            password=None,
-            base_topic="flexd",
-            make_bridge=lambda client: object(),
-            bridge_holder=holder,
-            client_factory=factory,
-            retry_s=10.0,
-            sleep=fake_sleep,
-        )
+        await link.run()
     assert len(attempts) == 2
     assert sleeps == [10.0]
-    assert holder["bridge"] is None  # publishers see "no broker" while reconnecting
-
-
-def test_mqtt_loop_is_a_coroutine_function():
-    assert inspect.iscoroutinefunction(mqtt_loop)
+    assert link.bridge is None  # publishers see "no broker" while reconnecting
 
 
 async def test_run_hands_the_configured_token_to_the_driver(tmp_path, monkeypatch):

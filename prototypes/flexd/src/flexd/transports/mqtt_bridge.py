@@ -5,20 +5,30 @@ which the scheduler's at-least-once on_cycle_end delivery requires.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 from datetime import datetime
 
-from fastapi import HTTPException
+import aiomqtt
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
-from flexd.models import Demand, utcnow
-from flexd.registry import OwnershipError, RegistryFull
-from flexd.templates import TemplateRunWithdrawn
-from flexd.transports import live_demand_view, plan_state, reject_standing_squat
+from flexd.actions import Actions
+from flexd.config import MqttConfig, secret
+from flexd.errors import Invalid, Refused, Unknown
+from flexd.models import CONFIG, Demand, utcnow
 
 log = logging.getLogger(__name__)
+
+RETRY_S = 10.0
+
+
+def _json_object(payload: str) -> dict:
+    data = json.loads(payload)
+    if not isinstance(data, dict):
+        raise Invalid("payload must be a JSON object")
+    return data
 
 
 class MqttBridge:
@@ -27,20 +37,13 @@ class MqttBridge:
         *,
         client,
         base_topic: str,
-        registry,
-        view,
-        scheduler,
-        standing=None,
-        templates=None,
+        actions: Actions,
         message_expiry: bool = False,
     ):
         self._client = client
         self._base = base_topic.rstrip("/")
-        self._registry = registry
-        self._view = view
-        self._scheduler = scheduler
-        self._standing = standing
-        self._templates = templates  # template intake
+        self._actions = actions
+        self._registry, self._view = actions.registry, actions.view
         self._expiry = message_expiry  # the connection speaks MQTT 5
         self._sending = asyncio.Lock()
         self._timer: asyncio.Task | None = None
@@ -48,112 +51,61 @@ class MqttBridge:
 
     # -- intake ---------------------------------------------------------------
     async def handle_message(self, topic: str, payload: str) -> None:
-        # Match by stripping the configured base, then split the remainder: a
-        # multi-segment base such as home/flexd must work (#1 Medium 10).
-        prefix = self._base + "/"
-        if not topic.startswith(prefix):
-            log.debug("ignoring non-intake topic %s", topic)
+        """{base}/{demands|templates}/{source}/{id}/{action}. A refusal is answered on
+        .../error."""
+        prefix = self._base + "/"  # may have segments of its own
+        parts = topic.removeprefix(prefix).split("/")
+        action = self._INTAKE.get((parts[0], parts[-1]))
+        if not topic.startswith(prefix) or len(parts) != 4 or action is None:
+            log.debug("ignoring %s", topic)
             return
-        parts = topic[len(prefix) :].split("/")
-        # {base}/templates/{source}/{id}/start
-        if len(parts) == 4 and parts[0] == "templates":
-            _, source, template_id, action = parts
-            if action != "start":
-                log.debug("unknown action %r on %s", action, topic)
-                return
-            try:
-                if self._templates is None:
-                    raise KeyError(template_id)
-                self._templates.start(template_id, source=source, now=utcnow())
-                self._scheduler.notify_change()
-            except (
-                ValueError,
-                KeyError,
-                OwnershipError,
-                RegistryFull,
-                TemplateRunWithdrawn,
-                HTTPException,
-            ) as exc:
-                detail = getattr(exc, "detail", None) or str(exc)
-                await self._client.publish(
-                    f"{self._base}/templates/{source}/{template_id}/error",
-                    json.dumps({"error": detail}),
-                    retain=False,
-                )
-            return
-        # {base}/demands/{source}/{id}/{set|delete|refresh}
-        if len(parts) != 4 or parts[0] != "demands":
-            log.debug("ignoring non-intake topic %s", topic)
-            return
-        _, source, demand_id, action = parts
+        kind, source, name, _ = parts
         try:
-            if action == "refresh":
-                self._registry.refresh(demand_id, source=source)
-            elif action == "set":
-                data = json.loads(payload)
-                if not isinstance(data, dict):
-                    raise ValueError("payload must be a JSON object")
-                if (
-                    self._standing is not None
-                    and self._standing.is_standing(demand_id)
-                    and source == "config"
-                ):
-                    energy = data.get("energy_target_wh")
-                    power = data.get("nominal_power_w")
-                    if (
-                        not isinstance(energy, (int, float))
-                        or not isinstance(power, (int, float))
-                        or power <= 0
-                        or energy < 0
-                    ):
-                        raise ValueError(
-                            "correction requires numeric energy_target_wh >= 0 and nominal_power_w > 0"
-                        )
-                    # energy at the definition's power, not the client's (#1 Lows)
-                    self._standing.correct(
-                        demand_id,
-                        remaining_wh=energy,
-                        nominal_power_w=power,
-                        now=utcnow(),
-                    )
-                    self._scheduler.notify_change()
-                    return
-                reject_standing_squat(self._standing, demand_id, source)
-                data.update({"id": demand_id, "source": source})
-                self._registry.upsert(Demand(**data))
-                self._scheduler.notify_change()
-            elif action == "delete":
-                if self._standing is not None and self._standing.is_standing(demand_id):
-                    if source != "config":
-                        raise OwnershipError(
-                            f"{demand_id} is a standing demand; only source 'config' may mark it done"
-                        )
-                    self._standing.mark_done(demand_id, now=utcnow())
-                else:
-                    try:
-                        self._registry.delete(demand_id, source=source)
-                    except KeyError:
-                        log.debug(
-                            "delete for unknown %s ignored (idempotent redelivery)",
-                            demand_id,
-                        )
-                await self.clear_expired([demand_id])  # explicit OFF before the clear
-                self._scheduler.notify_change()
-            else:
-                log.debug("unknown action %r on %s", action, topic)
-        except (
-            ValueError,
-            KeyError,
-            OwnershipError,
-            RegistryFull,
-            HTTPException,
-        ) as exc:
-            detail = getattr(exc, "detail", None) or str(exc)
+            await action(self, source, name, payload)
+        except (Refused, ValueError) as exc:
             await self._client.publish(
-                f"{self._base}/demands/{source}/{demand_id}/error",
-                json.dumps({"error": detail}),
+                f"{self._base}/{kind}/{source}/{name}/error",
+                json.dumps({"error": str(exc)}),
                 retain=False,
             )
+
+    async def subscribe(self) -> None:
+        for kind, action in self._INTAKE:
+            await self._client.subscribe(f"{self._base}/{kind}/+/+/{action}")
+
+    async def listen(self) -> None:
+        async for message in self._client.messages:
+            payload = message.payload.decode("utf-8", "replace")
+            try:
+                await self.handle_message(str(message.topic), payload)
+            except Exception:
+                log.exception("mqtt message handling failed; continuing")
+
+    async def _set(self, source: str, demand_id: str, payload: str) -> None:
+        data = _json_object(payload)
+        energy, power = data.get("energy_target_wh"), data.get("nominal_power_w")
+        if source == CONFIG and self._actions.is_standing(demand_id):
+            self._actions.correct(demand_id, source, remaining_wh=energy, power_w=power)
+            return
+        self._actions.register(Demand(**(data | {"id": demand_id, "source": source})))
+
+    async def _refresh(self, source: str, demand_id: str, payload: str) -> None:
+        self._actions.refresh(demand_id, source)
+
+    async def _delete(self, source: str, demand_id: str, payload: str) -> None:
+        with contextlib.suppress(Unknown):  # the broker may deliver it twice
+            self._actions.withdraw(demand_id, source, tell_mqtt=False)
+        await self.clear_expired([demand_id])
+
+    async def _start(self, source: str, template_id: str, payload: str) -> None:
+        self._actions.start_template(template_id, source)
+
+    _INTAKE = {
+        ("demands", "set"): _set,
+        ("demands", "refresh"): _refresh,
+        ("demands", "delete"): _delete,
+        ("templates", "start"): _start,
+    }
 
     # -- publish ----------------------------------------------------------------
     async def publish_plan(
@@ -178,8 +130,8 @@ class MqttBridge:
         if (
             state is None or state == "ok"
         ):  # an `ok` ages, the results of a cycle do not
-            state = plan_state(self._view, self._scheduler, now=now)
-            reason = reason or self._scheduler.last_reason
+            state = self._actions.state(now)
+            reason = reason or self._actions.scheduler.last_reason
         self._state = state
         await self._client.publish(
             f"{self._base}/plan/state",
@@ -206,7 +158,7 @@ class MqttBridge:
         for demand in active:
             # same gate as the HTTP reads: a demand registered after the adopted
             # plan was solved is pending (0), not the withdrawn run's slot
-            dv, _ = live_demand_view(self._registry, self._view, demand.id, now=now)
+            dv, _ = self._actions.setpoint(demand.id, now)
             planned = self._view.demand_view(demand.id, now=now)
             changes += [
                 at
@@ -249,7 +201,7 @@ class MqttBridge:
         try:
             async with self._sending:
                 now = utcnow()
-                if plan_state(self._view, self._scheduler, now=now) != self._state:
+                if self._actions.state(now) != self._state:
                     await self._send_state(None, None, now)
                 await self._send_demands()
         except Exception as exc:  # broker gone: the reconnect sends everything again
@@ -273,7 +225,7 @@ class MqttBridge:
     async def _send_off(self, demand_id: str) -> None:
         """Explicit OFF (retained '0'): a consumer that keeps its last value must stop now.
         Clearing a retained topic (empty payload) is not an OFF command for every
-        consumer (plan review finding 1)."""
+        consumer."""
         await self._publish_value(demand_id, "setpoint", "0")
         await self._publish_value(demand_id, "on", "0")
         await self._publish_value(demand_id, "valid_until", "")
@@ -281,7 +233,7 @@ class MqttBridge:
     async def clear_expired(self, expired_ids: list[str]) -> None:
         """OFF first, then clear. An id withdrawn before it was ever mapped gets no
         mapped-but-inactive OFF from publish_plan, and a consumer that keeps its last
-        value must still stop (#1 Medium 11 remainder)."""
+        value must still stop."""
         async with self._sending:
             for demand_id in expired_ids:
                 await self._send_off(demand_id)
@@ -297,3 +249,78 @@ class MqttBridge:
         live = {d.id for d in self._registry.list_active()}
         await self.clear_expired(sorted({*gone, *self._view.mapped_ids()} - live))
         self._registry.clear_delivered(gone)
+
+
+class MqttLink:
+    """The connection to the broker, for as long as flexd runs. Without a broker flexd
+    goes on; the link comes back by itself."""
+
+    def __init__(
+        self,
+        cfg: MqttConfig,
+        actions: Actions,
+        *,
+        client_factory=aiomqtt.Client,
+        sleep=asyncio.sleep,
+    ):
+        self._cfg, self._actions = cfg, actions
+        self._connect, self._sleep = client_factory, sleep
+        self.bridge: MqttBridge | None = None  # None while there is no broker
+
+    async def publish(self, state: str, gone: list[str], reason: str | None) -> None:
+        """The end of a cycle. `gone`: ids whose topics have to be cleared."""
+        if self.bridge is None:
+            if gone:  # failing keeps them queued
+                raise RuntimeError("no broker; the ids are kept for later")
+            return
+        await self.bridge.clear_expired(gone)
+        await self.bridge.publish_plan(state=state, reason=reason)
+
+    async def publish_off(self, demand_id: str) -> None:
+        if self.bridge is None:
+            raise RuntimeError("no broker; the end of the cycle will cover it")
+        await self.bridge.publish_off(demand_id)
+
+    async def run(self) -> None:
+        cfg, password = self._cfg, secret(self._cfg.password)
+        v5 = cfg.protocol == "5"
+        available = f"{cfg.base_topic}/availability"
+        options = {
+            # the bundled broker's name for flexd (mosquitto/acl)
+            "username": cfg.username or ("flexd" if password else None),
+            "password": password,
+            "will": aiomqtt.Will(available, "offline", retain=True),
+        }
+        if v5:
+            options["protocol"] = aiomqtt.ProtocolVersion.V5
+        while True:
+            try:
+                async with self._connect(cfg.host, cfg.port, **options) as client:
+                    bridge = MqttBridge(
+                        client=client,
+                        base_topic=cfg.base_topic,
+                        actions=self._actions,
+                        message_expiry=v5,
+                    )
+                    await bridge.restore()
+                    self.bridge = bridge
+                    await bridge.subscribe()
+                    try:
+                        await client.publish(available, "online", retain=True)
+                        await bridge.listen()
+                    except asyncio.CancelledError:
+                        # flexd is being stopped: after a clean goodbye the broker drops
+                        # the last will, so say it ourselves
+                        with contextlib.suppress(Exception):
+                            async with asyncio.timeout(2):
+                                await client.publish(available, "offline", retain=True)
+                        raise
+            except Exception as exc:  # noqa: BLE001 - must outlive any broker fault
+                self.bridge = None
+                log.warning(
+                    "mqtt failed (%s: %s); retrying in %ss",
+                    type(exc).__name__,
+                    exc,
+                    RETRY_S,
+                )
+                await self._sleep(RETRY_S)

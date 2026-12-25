@@ -1,45 +1,35 @@
 """Standing demands: config definitions materialized into ordinary registry demands.
 
-Day-state (elapsed accrual, corrections, done) lives in a ledger keyed (id, local date on
-which the window opens).
+Day-state (elapsed accrual, corrections, done) lives in a ledger keyed (id, local date
+on which the window opens).
 """
 
 import json
 import logging
-import os
-import tempfile
 import threading
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from flexd.config import StandingDefinition
-from flexd.models import Demand
-from flexd.registry import OwnershipError, Registry, RegistryFull
+from flexd.config import START_TOLERANCE_S, StandingDefinition
+from flexd.errors import Conflict, Unknown
+from flexd.localtime import parse_hhmm
+from flexd.models import CONFIG, Demand
+from flexd.registry import Registry
+from flexd.storage import read_json, write_json
 
 log = logging.getLogger(__name__)
 
-CONFIG_SOURCE = "config"
-
-# Non-modulating standing demands are planned in whole slots (the aggregator rounds
-# the remaining hours UP). The ledger credits what was served, and each contiguous ON
-# block is served from the plan's adoption instant, i.e. cycle_offset_s plus the solve
-# time after the slot boundary. That leaves the day's remaining hours some seconds per
-# block short of a whole slot count, which rounded up became one more full slot every
-# cycle (issue #4). The deficit is absolute time per block, not a share of the slot, so
-# the tolerance is in seconds: a residual below it is dropped, bounded at half a slot
-# so that no grid ever rounds up more than it rounds down.
-SLOT_RESIDUAL_TOLERANCE_S = 300.0
 SOLVE_ALLOWANCE = timedelta(minutes=1)
 # a device the plan had on within this time is running
 RUNS_NOW = timedelta(minutes=1)
 
 
 def _drop_residual_noise(hours: float, slot_h: float) -> float:
-    """Whole slots when the part beyond them is below the tolerance; otherwise the
-    hours unchanged (the aggregator rounds them up to the next slot)."""
+    """Every block starts some seconds after its step. What is missing because of that
+    must not be rounded up to one more whole step."""
     slots, residual = divmod(hours, slot_h)
-    if residual < min(SLOT_RESIDUAL_TOLERANCE_S / 3600, slot_h / 2):
+    if residual < min(START_TOLERANCE_S / 3600, slot_h / 2):
         return slots * slot_h
     return hours
 
@@ -59,53 +49,36 @@ class StandingManager:
         # one step ahead, plus the time a solve may take
         self._lead = timedelta(minutes=timestep_min) + SOLVE_ALLOWANCE
         self._ledger_path = Path(ledger_path)
-        self._bak = self._ledger_path.with_suffix(self._ledger_path.suffix + ".bak")
         self._tz = ZoneInfo(tz)
         self._registry = registry
+        for d in registry.list_active():
+            if d.id in self._defs and d.source != CONFIG:
+                raise ValueError(
+                    f"demand {d.id!r} of {d.source!r} has the id of a standing demand; "
+                    "remove it from demands.json or rename the standing demand"
+                )
         # REST threadpool (correct, mark_done) vs event-loop scheduler (materialize,
-        # accrue): every public method is a read-modify-write on the ledger and its file
-        # (#1 Medium 2). Same discipline as Registry; lock order is standing -> registry,
-        # never the reverse.
+        # accrue): every public method is a read-modify-write on the ledger and its
+        # file. Same discipline as Registry; lock order is standing -> registry, never
+        # the reverse.
         self._lock = threading.Lock()
         self._ledger: dict = self._load_ledger()
+        self._written = json.dumps(self._ledger)
 
     def _load_ledger(self) -> dict:
-        """Ledger, else its .bak, else empty. A torn ledger would otherwise silently zero
-        the day's elapsed hours (over-delivery that day)."""
-        for candidate in (self._ledger_path, self._bak):
-            if not candidate.exists():
-                continue
-            try:
-                raw = json.loads(candidate.read_text(encoding="utf-8"))
-                if not isinstance(raw, dict):
-                    raise TypeError("ledger must be a JSON object")
-                return raw
-            except Exception:
-                log.warning(
-                    "standing ledger %s unreadable or malformed, trying fallback",
-                    candidate,
-                )
-        log.warning("no readable standing ledger, starting with an empty day")
-        return {}
+        def check(raw):
+            if not isinstance(raw, dict):
+                raise TypeError("not a JSON object")
+            return raw
+
+        # an empty one makes the day's devices run their full hours again
+        return read_json(self._ledger_path, check) or {}
 
     def _save_ledger(self) -> None:
-        # tmp first, then rotate the current file to .bak, then swap tmp in: a crash at
-        # any point leaves at least one readable file (see Registry._save). The tmp name
-        # is unique per call so two writers can never share (and tear) one file.
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self._ledger_path.parent, prefix=self._ledger_path.name, suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(json.dumps(self._ledger, indent=2))
-                fh.flush()
-                os.fsync(fh.fileno())
-        except Exception:
-            os.unlink(tmp_name)
-            raise
-        if self._ledger_path.exists():
-            os.replace(self._ledger_path, self._bak)
-        os.replace(tmp_name, self._ledger_path)
+        text = json.dumps(self._ledger)
+        if text != self._written:
+            write_json(self._ledger_path, self._ledger, backup=True)
+            self._written = text
 
     def _windows(
         self, defn: StandingDefinition, now: datetime
@@ -114,7 +87,7 @@ class StandingManager:
         open tomorrow. The key carries the local date of the opening, so a window that
         spans midnight stays one entry."""
         today = now.astimezone(self._tz).date()
-        opens, closes = (time(*map(int, t.split(":"))) for t in defn.window)
+        opens, closes = (time(*parse_hhmm(t)) for t in defn.window)
         out = []
         for shift in (-1, 0, 1):
             day = today + timedelta(days=shift)
@@ -167,7 +140,7 @@ class StandingManager:
                 continue
             entry = self._entry(key)
             if entry["done"] or entry.get("off"):
-                continue  # withdrawn: the plan may still show it, nobody was told to run
+                continue  # withdrawn: the plan may show it, nobody was told to run
             accrual_start = win_start
             if entry["last_accrual"] is not None:
                 last = datetime.fromisoformat(entry["last_accrual"])
@@ -182,7 +155,6 @@ class StandingManager:
                 entry["last_accrual"] = accrual_end.isoformat()
 
     def _prune_ledger(self, now: datetime) -> None:
-        # keyed by day: past days are dead weight; prune so the file can't grow unbounded
         today = now.astimezone(self._tz).date()
         kept = {(today + timedelta(days=d)).isoformat() for d in (-1, 0, 1)}
         self._ledger = {k: v for k, v in self._ledger.items() if k[-10:] in kept}
@@ -191,7 +163,7 @@ class StandingManager:
         """Credit the CURRENT adopted plan's on-hours up to `now` into the ledger.
         Called by the scheduler right before a new plan is adopted, with the real
         adoption instant, so the old plan is accounted until it actually stops being
-        served (Codex review 2026-10-16 finding 4). Never touches the registry."""
+        served. Never touches the registry."""
         with self._lock:
             self._prune_ledger(now)
             for defn in self._defs.values():
@@ -212,7 +184,7 @@ class StandingManager:
     def _demand(self, defn, now, remaining_h, win_start, win_end) -> Demand:
         return Demand(
             id=defn.id,
-            source=CONFIG_SOURCE,
+            source=CONFIG,
             type=defn.type,
             nominal_power_w=defn.nominal_power_w,
             energy_target_wh=remaining_h * defn.nominal_power_w,
@@ -243,22 +215,12 @@ class StandingManager:
     def materialize(
         self, now: datetime, elapsed_lookup, plan_starts: datetime | None = None
     ) -> None:
-        """elapsed_lookup(id, since_utc, until_utc) -> nominal-equivalent on-hours in the
-        CURRENT adopted plan over [since, until). Bounds are live instants (never
-        grid-aligned); the lookup credits partial slots so consecutive cycles
-        partition the day exactly.
+        """At the start of a cycle: count what was served until `now`, then register
+        what is left of each definition. That begins one cycle before its window opens,
+        so that the plan in force at the opening already holds the first step.
 
-        Accrues up to `now`, then (re)registers each standing definition with the
-        remaining energy, inside its window and one cycle before it opens. That earlier
-        registration carries `window_start`: the plan that is in force at the opening
-        then holds the first slot already, and the device does not lose the time until
-        the next adoption (LesIT1, issue #1: 9.67 of 10 h). The ledger counts inside the
-        window only.
-
-        Runs at cycle start, before this cycle's plan is adopted; the demands it writes
-        feed this cycle's payload. Plan energy is an estimate of delivery until a
-        consumption feedback exists.
-        """
+        `elapsed_lookup(id, since, until)` gives the hours at nominal power in the plan
+        in force. A plan is no proof of delivery; nothing measures it yet."""
         with self._lock:
             self._prune_ledger(now)
             for defn in self._defs.values():
@@ -278,10 +240,9 @@ class StandingManager:
                         # a previously-materialized instance must not keep soliciting
                         # energy; the window after this one may still need it
                         if self._registry.get(defn.id) is not None:
-                            self._registry.delete(defn.id, source=CONFIG_SOURCE)
-                except (OwnershipError, RegistryFull) as exc:
+                            self._registry.delete(defn.id, source=CONFIG)
+                except Conflict as exc:
                     log.warning("standing %s skipped this cycle: %s", defn.id, exc)
-                    continue
             self._save_ledger()
 
     def correct(
@@ -292,28 +253,12 @@ class StandingManager:
         remaining_wh: float,
         nominal_power_w: float | None = None,
     ) -> float:
-        """Rebase today's target: override = remaining + elapsed_h (ledger), so the
-        normal `target − elapsed` formula keeps working and survives restarts.
-
-        Clients correct in energy (`remaining_wh`); the hours are taken at the
-        DEFINITION's power, which is the power the remaining energy is materialized
-        at again. Converting at the client's `nominal_power_w` and back at the
-        definition's mis-scaled the correction whenever the two differed (#1 Lows);
-        a difference above 1 % is logged, because the client's idea of the device is
-        off. Returns the remaining hours at definition power.
-
-        For a non-modulating definition the corrected remainder is materialized like
-        any other: below SLOT_RESIDUAL_TOLERANCE_S beyond whole slots it counts as
-        delivered (a whole-slot device cannot run for a few seconds)."""
-        defn = self._defs.get(demand_id)
-        if defn is None:
-            raise KeyError(demand_id)
-        remaining_hours = remaining_wh / defn.nominal_power_w
-        if (
-            nominal_power_w is not None
-            and abs(nominal_power_w - defn.nominal_power_w) / defn.nominal_power_w
-            > 0.01
-        ):
+        """What is left today, as its meter says. Kept as `remaining + elapsed`, so that
+        the usual `target - elapsed` goes on and survives restarts. Returns the hours at
+        the definition's power, the one it is planned with."""
+        defn = self._definition(demand_id)
+        hours = remaining_wh / defn.nominal_power_w
+        if nominal_power_w and abs(nominal_power_w / defn.nominal_power_w - 1) > 0.01:
             log.warning(
                 "standing %s: correction sent with nominal_power_w %s, definition "
                 "has %s; %s Wh is %.3f h at the definition's power",
@@ -321,23 +266,28 @@ class StandingManager:
                 nominal_power_w,
                 defn.nominal_power_w,
                 remaining_wh,
-                remaining_hours,
+                hours,
             )
         with self._lock:
             entry = self._entry_for_client(demand_id, now)
-            entry["day_target_override_h"] = remaining_hours + entry["elapsed_h"]
+            entry["day_target_override_h"] = hours + entry["elapsed_h"]
             self._save_ledger()
-        return remaining_hours
+        return hours
 
     def mark_done(self, demand_id: str, now: datetime) -> None:
-        if demand_id not in self._defs:
-            raise KeyError(demand_id)
+        self._definition(demand_id)
         with self._lock:
             entry = self._entry_for_client(demand_id, now)
             entry["done"] = True
             if self._registry.get(demand_id) is not None:
-                self._registry.delete(demand_id, source=CONFIG_SOURCE)
+                self._registry.delete(demand_id, source=CONFIG)
             self._save_ledger()
+
+    def _definition(self, demand_id: str) -> StandingDefinition:
+        try:
+            return self._defs[demand_id]
+        except KeyError:
+            raise Unknown(f"unknown standing demand {demand_id!r}") from None
 
     def is_standing(self, demand_id: str) -> bool:
         return demand_id in self._defs

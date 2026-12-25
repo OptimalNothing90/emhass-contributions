@@ -121,7 +121,7 @@ def test_more_than_emhass_takes_is_not_sent():
 def test_no_payload_ever_names_operating_timesteps():
     """Its mere presence makes EMHASS set the hours of every load to zero."""
     key = "operating_timesteps_of_each_deferrable_load"
-    for runs in ([], [Sequence("washer", (2000.0, 1.0), 0, 10)]):
+    for runs in ([], [Sequence("washer", (2000.0, 0.0), tuple(range(9)))]):
         assert key not in build([pump()], {key: [4]}, sequences=runs)[0]
 
 
@@ -129,8 +129,8 @@ def test_programs_stand_behind_the_demands():
     payload, mapping = build(
         [pump()],
         sequences=[
-            Sequence("washer", (2000.0, 1.0, 500.0), 0, 10, frozenset({4})),
-            Sequence("dryer", (900.0, 900.0), 6, 8),
+            Sequence("washer", (2000.0, 0.0, 500.0), (0, 1, 5, 6, 7)),
+            Sequence("dryer", (900.0, 900.0), (6,)),
         ],
         groups=[
             PowerGroup("cellar", 2500, frozenset({"washer", "dryer", "pump-000"})),
@@ -148,9 +148,9 @@ def test_programs_stand_behind_the_demands():
     assert payload["deferrable_load_max_cost"] == [0, 0, 0]
     assert payload["set_deferrable_startup_penalty"] == [0, 0, 0]
     assert payload["def_availability"][0] is payload["def_availability"][2] is None
-    assert [k for k, on in enumerate(payload["def_availability"][1]) if not on] == [4]
+    assert payload["def_availability"][1][:10] == [1] * 4 + [0] + [1] * 5
     names = ["deferrable0", "deferrable1", "deferrable2"]
-    assert payload["deferrable_load_groups"] == [{"names": names, "max_power": 2500}]
+    assert payload["deferrable_load_groups"] == [{"names": names, "max_power": 2502}]
     assert "lp_solver_mip_rel_gap" not in payload
 
 

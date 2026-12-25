@@ -196,7 +196,7 @@ def test_single_record_uses_configured_timestep(tmp_path):
 
 # -- #1 Lows: the adopted-plan write fsyncs before the swap (it has no .bak) --
 def test_adopt_fsyncs_before_replace(tmp_path, monkeypatch):
-    import flexd.plan_view as mod
+    import flexd.storage as mod
 
     events = []
     real_fsync, real_replace = mod.os.fsync, mod.os.replace
@@ -269,21 +269,13 @@ def test_plan_ends_with_its_time_limit(tmp_path):
 
 
 # -- #1 Lows: REST threads could pair a new plan with the old mapping for one poll ----
-def test_snapshot_returns_the_adopted_triple(tmp_path):
-    v = make_view(tmp_path)
-    assert v.snapshot() == (None, {}, None)
-    v.adopt(PLAN, MAPPING, now=T0)
-    plan, mapping, adopted_at = v.snapshot()
-    assert plan is PLAN and mapping is MAPPING and adopted_at == T0
-
-
 def test_readers_never_see_plan_and_mapping_from_different_adoptions(
     tmp_path, monkeypatch
 ):
     import sys
     import threading
 
-    import flexd.plan_view as mod
+    import flexd.storage as mod
 
     # durability is covered elsewhere; here the adopt loop must not starve on fsync
     monkeypatch.setattr(mod.os, "fsync", lambda fd: None)
@@ -310,7 +302,8 @@ def test_readers_never_see_plan_and_mapping_from_different_adoptions(
     def reader():
         while not stop.is_set():
             reads[0] += 1
-            plan, mapping, _ = v.snapshot()
+            snap = v._adopted
+            plan, mapping = snap.plan, snap.mapping
             if int(plan["generated_at"]) != mapping["x"]["tag"]:
                 mismatches.append(
                     ("snapshot", plan["generated_at"], mapping["x"]["tag"])

@@ -330,7 +330,7 @@ def test_grid_anchor_matches_emhass_rounding(ts_round, now_min, expected_anchor_
 
 
 def test_grid_anchor_rejects_unknown_mode():
-    with pytest.raises(ValueError):
+    with pytest.raises(KeyError):
         grid_anchor(NOW, 30, "round")
 
 

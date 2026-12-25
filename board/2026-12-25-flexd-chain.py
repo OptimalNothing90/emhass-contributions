@@ -43,6 +43,12 @@ NOTES = {
         "Tested with EMHASS's own solver and in a compose run that takes three machines "
         "through a day against v0.21.0."
     ),
+    "Q1": (
+        "flexd says everything once: one module of actions behind every way in, one "
+        "description per setting with a generated reference, and almost nothing to "
+        "set. `type: dishwasher` is enough for a machine; step length and rounding "
+        "come from EMHASS. Smaller than before, routes, topics and files unchanged."
+    ),
     "F5": (
         "flexd can be opened to the home network: one switch per port, an optional API "
         "token, foreign web pages and unknown host names refused, and a bundled broker "
