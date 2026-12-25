@@ -19,8 +19,8 @@ person), `parked`, `done`.
 | [E1](E1-ev-model-choice.md) | Measure both EV models and choose one | this | none | none | done (2026-12-22, [audit](../../audits/2026-12-22-ev-model-choice.md)) |
 | [S1](S1-skills-v0210.md) | Public skills match v0.21.0 | this | none | none | done (2026-12-25, `2c7a276`) |
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | done (2026-12-25, `96117ec`) |
-| [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | active (2026-12-25, `fix/flexd-static-loads`) |
-| [F6](F6-flexd-plan-trust.md) | flexd uses only the plan it asked for | this | F4 | none | blocked |
+| [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | done (2026-12-25, `f8ef240`) |
+| [F6](F6-flexd-plan-trust.md) | flexd uses only the plan it asked for | this | F4 | none | active (2026-12-25, `fix/flexd-plan-trust`) |
 | [A1](A1-appliance-registry.md) | A registry for any number of appliances, with a good start time for each | this | F4, F6 | none | blocked |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | ready |
