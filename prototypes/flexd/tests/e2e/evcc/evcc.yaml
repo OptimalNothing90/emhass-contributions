@@ -1,0 +1,70 @@
+# Simulated evcc for the optimizer-backend run. All devices are read from sim.py.
+interval: 10s
+log: info
+levels:
+  site: debug
+  lp-1: debug
+
+site:
+  title: Simulation
+  meters:
+    grid: grid
+    pv: [pv]
+    battery: [battery]
+
+meters:
+  - name: grid
+    type: custom
+    power: {source: http, uri: "http://sim:9000/state", jq: .grid_w}
+  - name: pv
+    type: custom
+    power: {source: http, uri: "http://sim:9000/state", jq: .pv_w}
+  # read-only on purpose: no batterymode, so evcc reports controllable false
+  - name: battery
+    type: custom
+    power: {source: http, uri: "http://sim:9000/state", jq: .batt_w}
+    soc: {source: http, uri: "http://sim:9000/state", jq: .batt_soc}
+    capacity: 10
+  - name: wallbox-meter
+    type: custom
+    power: {source: http, uri: "http://sim:9000/state", jq: .car_w}
+
+chargers:
+  - name: wallbox
+    type: custom
+    status: {source: http, uri: "http://sim:9000/state", jq: .status}
+    enabled: {source: http, uri: "http://sim:9000/state", jq: .enabled}
+    enable: {source: http, uri: "http://sim:9000/set?enable=${enable}"}
+    maxcurrent: {source: http, uri: "http://sim:9000/set?current=${maxcurrent}"}
+
+vehicles:
+  - name: car
+    title: Car
+    type: custom
+    capacity: 60
+    soc: {source: http, uri: "http://sim:9000/state", jq: .car_soc}
+  - name: nosoc
+    title: Car without SoC
+    type: template
+    template: offline
+    capacity: 60
+
+loadpoints:
+  - title: Carport
+    charger: wallbox
+    meter: wallbox-meter
+    vehicle: car
+    mode: smart
+    phases: 3
+    soc: {poll: {mode: always, interval: 1m}, estimate: false}
+
+tariffs:
+  currency: EUR
+  grid:
+    type: custom
+    tariff: priceforecast
+    interval: 5m
+    forecast: {source: http, uri: "http://sim:9000/tariff"}
+  feedin:
+    type: fixed
+    price: 0.08

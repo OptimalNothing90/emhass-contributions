@@ -1,0 +1,35 @@
+# evcc (simulated devices) with flexd or a recorder as its optimizer. No real hardware, no
+# sponsor token. Usage: tests/e2e/evcc/run.sh record | run
+services:
+  sim:
+    image: python:3.12-slim
+    command: python -u /sim/sim.py --flexd "${SIM_FLEXD:-}" --cheap "${SIM_CHEAP:-2,3,6,7,20-40}" --evcc-cheap "${SIM_EVCC_CHEAP:-}"
+    volumes:
+      - ./sim.py:/sim/sim.py:ro
+      - ${SIM_OUT:-./out}:/out
+    ports: ["127.0.0.1:19000:9000"]
+
+  evcc:
+    image: evcc/evcc:nightly.20261222-6565718  # contains evcc-io/evcc#37274
+    command: evcc --config /evcc.yaml --disable-auth --disable-onboarding
+    environment:
+      OPTIMIZER_URI: ${OPTIMIZER_URI:-http://sim:9000/record}
+      EVCC_DISABLE_EEBUS: "true"
+      EVCC_DISABLE_OCPP: "true"
+      EVCC_DISABLE_SEMP: "true"
+    volumes:
+      - ./evcc.yaml:/evcc.yaml:ro
+      - evcc-db:/root/.evcc
+    ports: ["127.0.0.1:17070:7070"]
+    depends_on: [sim]
+
+  seed:
+    image: python:3.12-slim
+    profiles: ["seed"]
+    command: python /seed.py /root/.evcc/evcc.db
+    volumes:
+      - ./seed.py:/seed.py:ro
+      - evcc-db:/root/.evcc
+
+volumes:
+  evcc-db:

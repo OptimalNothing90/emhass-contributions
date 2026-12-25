@@ -176,6 +176,10 @@ class PlanView:
         return "ok"
 
     @property
+    def timestep(self) -> timedelta:
+        return self._timestep
+
+    @property
     def raw_plan(self) -> dict | None:
         snap = self._adopted
         return snap.plan if snap else None

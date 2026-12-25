@@ -39,6 +39,7 @@ class Scheduler:
         clock=None,
         ts_round: str = "nearest",
         cycle_offset_s: float = 5.0,
+        map_min_power: bool = False,
     ):
         self._registry = registry
         self._driver = driver
@@ -59,6 +60,7 @@ class Scheduler:
         self._clock = clock or utcnow
         self._clock_injected = clock is not None
         self._ts_round = ts_round  # grid anchor rule, must equal EMHASS method_ts_round
+        self._map_min_power = map_min_power  # see aggregator.build_runtimeparams
         # run_forever fires this many seconds after each grid boundary
         self.cycle_offset_s = float(cycle_offset_s)
         self.debounce_s = 10.0
@@ -107,6 +109,7 @@ class Scheduler:
                         timestep_min=self._timestep_min,
                         horizon_steps=self._horizon,
                         ts_round=self._ts_round,
+                        map_min_power=self._map_min_power,
                     )
                     plan = await self._driver.run_cycle(
                         payload,

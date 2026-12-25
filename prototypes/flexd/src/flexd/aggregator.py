@@ -6,9 +6,9 @@ aliases are blocked from extra_runtime_params so neither spelling can
 override flexd.
 
 Deliberately-unmapped Demand fields (not expressible in the MVP
-runtimeparams mapping): interruptible, priority, p_min_w, flexibility.
-Phase-2 candidates: p_min_w -> min_power_of_deferrable_loads,
-interruptible=False -> set_deferrable_load_single_constant.
+runtimeparams mapping): interruptible, priority, flexibility. p_min_w is sent only
+with map_min_power (on together with the evcc optimizer endpoint) and only for
+modulating demands. Phase-2 candidate: interruptible=False -> set_deferrable_load_single_constant.
 modulating -> treat_deferrable_load_as_semi_cont (inverted).
 
 Energy is always expressed as operating_hours_of_each_deferrable_load.
@@ -82,6 +82,20 @@ def grid_anchor(now: datetime, timestep_min: int, ts_round: str) -> datetime:
     return datetime.fromtimestamp(anchored, tz=timezone.utc)
 
 
+def reachable_wh(
+    wanted: float, p_min: float, p_max: float, step_h: float, steps: int
+) -> float:
+    """`wanted`, moved to what a load drawing either nothing or p_min..p_max can take
+    in at most `steps` steps. EMHASS treats the energy as an equality, so an unreachable
+    amount (less than one step at p_min, or more than the window holds) makes the plan
+    for the whole house infeasible (audits/2026-12-22-ev-model-choice.md, d and h).
+    Rounds up: a rest rounded away would leave the goal unmet, while a consumer that
+    reports its remaining energy stops by itself when it is done."""
+    wanted = min(wanted, steps * p_max * step_h)
+    k = max(1, math.ceil(wanted / (p_max * step_h) - 1e-9))
+    return max(wanted, k * p_min * step_h)
+
+
 def build_runtimeparams(
     demands: list[Demand],
     *,
@@ -90,6 +104,7 @@ def build_runtimeparams(
     timestep_min: int,
     horizon_steps: int,
     ts_round: str = "nearest",
+    map_min_power: bool = False,
 ) -> tuple[dict, dict]:
     """Returns (payload, mapping).
 
@@ -117,6 +132,7 @@ def build_runtimeparams(
 
     mapping: dict = {}
     nominal, op_hours, semi_cont, starts, ends, currents = ([], [], [], [], [], [])
+    min_power = []
     for slot, d in enumerate(ordered):
         # END uses floor: never run past the deadline (ceil overshot by up to
         # one step). START keeps ceil (to_step): never start before window_start.
@@ -142,7 +158,19 @@ def build_runtimeparams(
             capacity_h = capacity_steps * step_h
             wanted_h = d.energy_target_wh / d.nominal_power_w  # inf for subnormal power
             truncated = wanted_h > capacity_h
-            if d.modulating:
+            if map_min_power and d.modulating and d.p_min_w > 0:
+                # not rounded to 2 digits: that could fall below one step at p_min_w
+                hours = (
+                    reachable_wh(
+                        d.energy_target_wh,
+                        d.p_min_w,
+                        d.nominal_power_w,
+                        step_h,
+                        capacity_steps,
+                    )
+                    / d.nominal_power_w
+                )
+            elif d.modulating:
                 # continuous power: fractional hours are reachable
                 if not math.isfinite(wanted_h):
                     hours = math.floor(capacity_h * 100) / 100
@@ -166,6 +194,7 @@ def build_runtimeparams(
         nominal.append(d.nominal_power_w)
         op_hours.append(hours)
         semi_cont.append(not d.modulating)
+        min_power.append(d.p_min_w if d.modulating else 0)
         starts.append(start_step)
         ends.append(end_step)
         # a deactivated load must be allowed to turn off — pinning it would conflict
@@ -198,4 +227,6 @@ def build_runtimeparams(
             "prediction_horizon": horizon_steps,
         }
     )
+    if map_min_power:
+        payload["minimum_power_of_deferrable_loads"] = min_power
     return payload, mapping

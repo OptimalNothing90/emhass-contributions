@@ -150,6 +150,12 @@ class RuntimeParamsProviderConfig(BaseModel):
         return self
 
 
+class EvccOptimizerConfig(BaseModel):
+    """Answer evcc's optimizer calls (flexd.transports.evcc_optimizer). Spike, off."""
+
+    enabled: bool = False
+
+
 class FlexdConfig(BaseModel):
     emhass_url: str = "http://localhost:5000"
     # EMHASS's API token (EMHASS_API_TOKEN there); None sends no Authorization header
@@ -175,6 +181,7 @@ class FlexdConfig(BaseModel):
     extra_runtime_params: dict = {}
     # fresh forecasts / soc_init per solve; None keeps the static dict only
     runtime_params_provider: RuntimeParamsProviderConfig | None = None
+    evcc_optimizer: EvccOptimizerConfig = EvccOptimizerConfig()
     standing_demands: list[StandingDefinition] = []
     templates: list[TemplateDefinition] = []
 
@@ -213,6 +220,7 @@ _ENV_MAP = {
     "FLEXD_DEFAULT_TTL_S": ("default_ttl_s",),
     "FLEXD_STALE_AFTER_CYCLES": ("stale_after_cycles",),
     "FLEXD_CYCLE_OFFSET_S": ("cycle_offset_s",),
+    "FLEXD_EVCC_OPTIMIZER_ENABLED": ("evcc_optimizer", "enabled"),
     "FLEXD_RUNTIME_PARAMS_PATH": ("runtime_params_provider", "path"),
     "FLEXD_RUNTIME_PARAMS_URL": ("runtime_params_provider", "url"),
     "FLEXD_RUNTIME_PARAMS_MAX_AGE_S": ("runtime_params_provider", "max_age_s"),

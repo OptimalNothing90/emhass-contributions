@@ -23,6 +23,7 @@ from flexd.runtime_params import RuntimeParamsProvider
 from flexd.scheduler import Scheduler
 from flexd.standing import StandingManager
 from flexd.templates import TemplateManager
+from flexd.transports.evcc_optimizer import create_evcc_router
 from flexd.transports.mqtt_bridge import MqttBridge
 from flexd.transports.rest_api import create_app
 
@@ -179,6 +180,7 @@ async def run() -> None:
         crumb_path=cfg.data_dir / "last_cycle.json",
         ts_round=cfg.ts_round,
         cycle_offset_s=cfg.cycle_offset_s,
+        map_min_power=cfg.evcc_optimizer.enabled,
         # without a broker there is nothing to deliver to — avoid a perpetual redelivery queue
         on_cycle_end=on_cycle_end if cfg.mqtt.enabled else None,
         on_demand_off=_publish_off if cfg.mqtt.enabled else None,
@@ -196,6 +198,16 @@ async def run() -> None:
         templates=templates,
         default_ttl_s=cfg.default_ttl_s,
     )
+    if cfg.evcc_optimizer.enabled:
+        log.info("evcc optimizer endpoint on: POST /optimize/charge-schedule")
+        app.include_router(
+            create_evcc_router(
+                registry=registry,
+                view=view,
+                scheduler=scheduler,
+                horizon=timedelta(minutes=cfg.timestep_min * cfg.horizon_steps),
+            )
+        )
     server = uvicorn.Server(
         uvicorn.Config(
             app,

@@ -1,0 +1,10 @@
+# flexd for the simulated evcc run: 15-minute steps like evcc's slots, inputs from sim.py
+emhass_url: http://emhass:5000
+timestep_min: 15
+horizon_steps: 48
+timezone: Europe/Berlin
+data_dir: /data
+ts_round: nearest
+runtime_params_provider:
+  url: http://sim:9000/params
+  max_age_s: 60
