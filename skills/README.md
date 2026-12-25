@@ -1,7 +1,7 @@
 # emhass-skills — Claude Code plugin for EMHASS
 
 Public, stack-agnostic skills for anyone running [EMHASS](https://github.com/davidusb-geek/emhass)
-(v0.18.x) or contributing to it. No Home Assistant integration, no vendor API and no
+(v0.21.0) or contributing to it. No Home Assistant integration, no vendor API and no
 personal tooling is required: every helper reads EMHASS's own files and read-only JSON
 endpoints.
 
@@ -9,7 +9,7 @@ endpoints.
 |---|---|---|
 | `emhass-config-validate` | "is my config.json / runtimeparams correct?" before saving or deploying | `validate_config.py` |
 | `emhass-plan-explain` | "why does my dishwasher not run tonight?", "why is the battery charging from the grid?" | `explain_plan.py` |
-| `emhass-anomaly` | a run failed: Infeasible, relaxed, NaN forecast, sensor not found, Solcast 402/429, 400 on runtimeparams, websocket, cache misses | `scan_logs.py` |
+| `emhass-anomaly` | a run failed: Infeasible, relaxed, NaN forecast, sensor not found, Solcast 402/429, 400 on runtimeparams, 401/403/429/503 from EMHASS, websocket, cache misses | `scan_logs.py` |
 | `emhass-pr-readiness` | before `gh pr create` against `davidusb-geek/emhass` | `pr_readiness.sh`, `check_param_definitions.py` |
 
 Each skill is a folder with a `SKILL.md` (when to use it, how to read the output) and
@@ -52,18 +52,19 @@ They are plain CLIs:
 
 ```bash
 python skills/emhass-config-validate/scripts/validate_config.py config.json --runtime runtimeparams.json
-python skills/emhass-plan-explain/scripts/explain_plan.py http://emhass-host:5000/api/v1/plan --config config.json
+python skills/emhass-plan-explain/scripts/explain_plan.py http://emhass-host:5000/api/v1/plan --config config.json   # token: env EMHASS_API_TOKEN
 python skills/emhass-anomaly/scripts/scan_logs.py /path/to/action_logs.txt
 bash   skills/emhass-pr-readiness/scripts/pr_readiness.sh   # inside an EMHASS fork checkout
 ```
 
 ## EMHASS version
 
-The bundled schema copies and the log signatures are taken from EMHASS **v0.18.6**
-(`src/emhass/static/data/param_definitions.json`, `runtime_params.json`,
-`src/emhass/data/config_defaults.json`, `associations.csv`). For another version pass
-`--schema-dir` to the validator with that version's files; newer log messages show up
-as `unclassified_error` in the scanner.
+The default schema copies, the validator's limits and the log signatures are taken from
+EMHASS **v0.21.0** (`src/emhass/static/data/param_definitions.json`, `runtime_params.json`,
+`src/emhass/data/config_defaults.json`, `associations.csv`). Older bundled schemas
+(`emhass-config-validate/schema/`) are selected with `--emhass-version <x.y.z>`. For any other version pass
+`--schema-dir` with that version's files. The log scanner knows only v0.21.0 messages;
+others show up as `unclassified_error`.
 
 ## Development
 
@@ -72,6 +73,9 @@ python -m venv skills/.venv
 skills/.venv/Scripts/python.exe -m pip install pytest pyyaml ruff   # Windows; use bin/python elsewhere
 skills/.venv/Scripts/python.exe -m pytest skills/tests -q
 ```
+
+One test checks every log pattern against the EMHASS source; it is skipped unless the
+`upstream/` submodule is checked out (`git submodule update --init upstream`).
 
 CI: `.github/workflows/skills-tests.yml`. Scripts are linted with the repo's ruff
 pre-commit hook. Never commit private hosts, tokens or home-automation specifics;

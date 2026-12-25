@@ -275,7 +275,7 @@ def test_last_run_is_merged(explain_plan_mod):
         "action": "naive-mpc-optim",
         "stage_times": {"optim_solve": 1.2, "publish": 0.1},
         "duration_total_seconds": 2.5,
-        "emhass_version": "0.18.6",
+        "emhass_version": "0.21.0",
         "schema_version": "1.0",
         "infeasible": False,
         "error_message": None,

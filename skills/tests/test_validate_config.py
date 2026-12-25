@@ -647,11 +647,13 @@ def test_bundled_defaults_are_clean_via_cli():
     assert "unknown key" not in proc.stdout
 
 
-def test_old_schema_stays_selectable(tmp_path):
-    old = SCRIPT.parent.parent / "schema" / "v0.18.6" / "config_defaults.json"
-    proc = _run_cli(old, "--emhass-version", "0.18.6")
+def test_old_schema_stays_selectable(validate_config_mod):
+    old, default = validate_config_mod.BUNDLED_VERSIONS
+    assert default == validate_config_mod.DEFAULT_VERSION
+    defaults = validate_config_mod.SCHEMA_ROOT / f"v{old}" / "config_defaults.json"
+    proc = _run_cli(defaults, "--emhass-version", old)
     assert proc.returncode == 0, proc.stdout
-    assert "v0.18.6" in proc.stdout
+    assert f"v{old}" in proc.stdout
 
 
 @pytest.mark.parametrize(

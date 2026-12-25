@@ -38,7 +38,7 @@ It prints `[OK] / [WARN] / [FAIL]` lines and exits 1 on any FAIL:
 
 ## 2. Judgement checklist (you)
 
-Quote from upstream `AGENTS.md` at v0.18.6, section 5, verbatim:
+Quote from upstream `AGENTS.md` at v0.21.0, section 5, verbatim:
 
 > **Add parameter:** four-step workflow in `docs/develop.md` (`associations.csv` +
 > `config_defaults.json` + `param_definitions.json` + cache-key check, optional
@@ -48,7 +48,8 @@ Quote from upstream `AGENTS.md` at v0.18.6, section 5, verbatim:
 > change changes the key. Skip step → breaks something.
 
 > **Change default value (existing param):** `src/emhass/static/data/param_definitions.json`
-> first — source of truth. Align `src/emhass/data/config_defaults.json` to match.
+> first — source of truth. Align `src/emhass/data/config_defaults.json` to match. See
+> `docs/develop.md` § Changing default values.
 
 - [ ] **Issue first?** Visible behaviour change, magic constant, sign convention, or
       >3 lines in `optimization.py` / `retrieve_hass.py` / `forecast.py` → open an issue
@@ -59,7 +60,8 @@ Quote from upstream `AGENTS.md` at v0.18.6, section 5, verbatim:
       web_server splits on the first space and compares to `ERROR`).
 - [ ] **Opt-result columns and units unchanged**; new columns only additive.
 - [ ] **Zero-config default still works**: `docker compose up` + config page loads, a
-      `dayahead-optim` on defaults returns Optimal.
+      `dayahead-optim` on defaults returns Optimal (send the API token,
+      `EMHASS_API_TOKEN`; required since v0.21.0).
 - [ ] **Scope corridors**: no Home Assistant / Node-RED / EVCC / OCPP specific code in
       core (#789), no new filesystem/shell/DB endpoints without maintainer sign-off (#808),
       no new dependency without an issue.

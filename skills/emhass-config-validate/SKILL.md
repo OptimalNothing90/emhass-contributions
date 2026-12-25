@@ -1,25 +1,26 @@
 ---
 name: emhass-config-validate
-description: Use when an EMHASS user asks to check, validate, lint or review their config.json / config.yaml / runtimeparams before saving, pushing or deploying; when EMHASS logs "unknown parameter", padded arrays, "not a fraction", infeasible right after a config change; or before answering "is my EMHASS config correct". Stack-agnostic, works on any EMHASS v0.18.x install.
+description: Use when an EMHASS user asks to check, validate, lint or review their config.json / config.yaml / runtimeparams before saving, pushing or deploying; when EMHASS logs "unknown parameter", padded arrays, "not a fraction", infeasible right after a config change; or before answering "is my EMHASS config correct". Stack-agnostic; checks against EMHASS v0.21.0 unless told otherwise.
 ---
 
 # EMHASS config validation
 
 Run the bundled validator instead of eyeballing the file. It checks every key
 against EMHASS's own `param_definitions.json`, `runtime_params.json`,
-`config_defaults.json` and `associations.csv` (v0.18.6 copies ship with the skill).
+`config_defaults.json` and `associations.csv` (v0.21.0 copies ship with the skill, older ones can be selected).
 
 ## Run
 
 ```bash
-python ${CLAUDE_SKILL_DIR}/scripts/validate_config.py <config.json|config.yaml> [--runtime runtimeparams.json] [--schema-dir <dir>] [--quiet]
+python ${CLAUDE_SKILL_DIR}/scripts/validate_config.py <config.json|config.yaml> [--runtime runtimeparams.json] [--emhass-version <x.y.z> | --schema-dir <dir>] [--quiet]
 ```
 
 - `config` = the file EMHASS reads: `config.json` (add-on / web UI save) or a legacy
   sectioned `config_emhass.yaml` (auto-flattened, legacy names mapped).
 - `--runtime` = the JSON body you POST to `/action/<name>` (prediction_horizon,
   soc_init, forecasts, per-load overrides).
-- `--schema-dir` = only for another EMHASS version. Export the four files from the
+- `--emhass-version` = pick another bundled schema; an unknown value lists the choices.
+- `--schema-dir` = only for a version that is not bundled. Export the four files from the
   installed package (`src/emhass/static/data/param_definitions.json`,
   `runtime_params.json`, `src/emhass/data/config_defaults.json`, `associations.csv`)
   into one directory and point here.
@@ -41,7 +42,9 @@ One finding per line: `SEVERITY key: message`, sorted ERROR, WARN, INFO. Last li
 Checks performed: unknown / misspelled / legacy keys (with closest match), type per
 `input` kind, `select_options`, per-load array length vs `number_of_deferrable_loads`,
 per-battery list length vs `number_of_batteries` (scalars broadcast), SOC fractions in
-[0, 1] and min ≤ target ≤ max, hybrid inverter with `inverter_ac_output_max` /
+[0, 1] and min ≤ target ≤ max, EMHASS's range limits (v0.21.0), per-inverter settings
+when `number_of_inverters` > 1 (caps as lists, `battery_inverter_index`,
+`pv_plant_inverter_index`), hybrid inverter with `inverter_ac_output_max` /
 `inverter_ac_input_max` = 0 (issue #875 trap: everything pinned to 0 W), semi-continuous
 loads whose `operating_hours` are not whole timesteps, operating hours longer than the
 horizon, end timestep before start, `optimization_time_step` not dividing an hour,
@@ -58,7 +61,7 @@ runtime forecasts with NaN/null, `prediction_horizon` < 5.
 3. Then WARNs on other keys that change behaviour.
 4. Do not restate INFO lines unless the user asks why a value "does nothing".
 5. If `unknown key` fires on a key the user insists exists: ask which EMHASS version runs,
-   then re-run with `--schema-dir` pointing at that version's files. Never edit the
+   then re-run with `--emhass-version`, or `--schema-dir` pointing at that version's files. Never edit the
    bundled schema.
 6. The validator does not know the user's sensors, tariff or hardware. "No errors" means
    the file is schema-valid, not that the plant model is right.

@@ -4,13 +4,13 @@
 Checks every key against EMHASS's own machine-readable schema files
 (param_definitions.json, runtime_params.json, config_defaults.json,
 associations.csv). Stdlib only; YAML configs need PyYAML, JSON needs nothing.
-Copies of the v0.21.0 and v0.18.6 schema files
-ship next to this script under ../schema; v0.21.0 is used unless --emhass-version
+Schema copies ship next to this script under
+../schema, one directory per EMHASS release; v0.21.0 is used unless --emhass-version
 or --schema-dir says otherwise.
 
 Usage:
     validate_config.py <config.json|config.yaml> [--runtime runtimeparams.json]
-                       [--emhass-version 0.21.0|0.18.6 | --schema-dir <dir>] [--quiet]
+                       [--emhass-version <x.y.z> | --schema-dir <dir>] [--quiet]
 
 Output: one finding per line, "<SEVERITY>  <key>: <message>", sorted by severity
 (ERROR, WARN, INFO). Exit code 0 = no errors, 1 = at least one ERROR,
@@ -33,7 +33,12 @@ SEVERITY_ORDER = {"ERROR": 0, "WARN": 1, "INFO": 2}
 # Bundled schema copies, one directory per EMHASS release.
 SCHEMA_ROOT = Path(__file__).resolve().parent.parent / "schema"
 DEFAULT_VERSION = "0.21.0"
-BUNDLED_VERSIONS = ("0.21.0", "0.18.6")
+BUNDLED_VERSIONS = tuple(
+    sorted(
+        (d.name[1:] for d in SCHEMA_ROOT.glob("v*")),
+        key=lambda v: tuple(int(part) for part in v.split(".")),
+    )
+)
 BUNDLED_SCHEMA_DIR = SCHEMA_ROOT / f"v{DEFAULT_VERSION}"
 
 # Upstream constants (src/emhass/utils.py @ v0.21.0). Kept verbatim so the

@@ -1,6 +1,6 @@
 {
   "name": "emhass-skills",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Claude Code skills for EMHASS users and contributors: validate config.json and runtime params against EMHASS's own schema, explain the optimizer's plan in plain language, classify failures in action_logs.txt, and run the pre-PR checklist for upstream davidusb-geek/emhass.",
   "author": {
     "name": "OptimalNothing90",
