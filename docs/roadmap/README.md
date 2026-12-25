@@ -19,14 +19,14 @@ person), `parked`, `done`.
 | [E1](E1-ev-model-choice.md) | Measure both EV models and choose one | this | none | none | done (2026-12-22, [audit](../../audits/2026-12-22-ev-model-choice.md)) |
 | [S1](S1-skills-v0210.md) | Public skills match v0.21.0 | this | none | none | done (2026-12-25, `2c7a276`) |
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | done (2026-12-25, `96117ec`) |
-| [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | blocked |
+| [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | ready |
 | [F6](F6-flexd-plan-trust.md) | flexd uses only the plan it asked for | this | F4 | none | blocked |
 | [A1](A1-appliance-registry.md) | A registry for any number of appliances, with a good start time for each | this | F4, F6 | none | blocked |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
-| [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | blocked |
+| [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | ready |
 | [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A1 | owner | blocked |
 | [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | blocked |
-| [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | active (2026-12-22, `spike/evcc-optimizer-backend`) |
+| [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | done (2026-12-25, verdict: build it, [audit](../../audits/2026-12-22-evcc-optimizer-backend.md)) |
 | [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1510) |
 | [U2](U2-openapi-action-bodies.md) | `/action/*` bodies in `openapi.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1511) |
 | [U3](U3-llms-full.md) | `llms-full.txt` carries the machine-readable contracts | fork | davidusb-geek/emhass#1510 merged | post | blocked |
@@ -34,7 +34,7 @@ person), `parked`, `done`.
 | [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | ready |
 | [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | ready |
 | [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | A1 | none | blocked |
-| [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked |
+| [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 F4, F6 and F5 are conditions for E2 on real hardware. Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can
 run beside them.
@@ -89,13 +89,13 @@ Decision of 2026-12-22, replacing section 3 and 4 of
 - **Working today: EMHASS plans, evcc executes** (Topology A). The Node-RED recipe is upstream
   (`docs/cookbook/ev_evcc_nodered_mqtt.md`). The glue has to rebuild the vehicle side itself:
   window, target, minimum current, phases, stale SoC.
-- **Reopened: EMHASS as evcc's optimizer backend** (Topology B). Both conditions that the July
-  plan set for this have been met. evcc's optimizer steers loadpoints since 0.318.0, and the
-  sponsor check for self-hosted backends is gone on evcc master. evcc sends the vehicle state
-  already normalised and executes the answer itself, which removes most of that glue. E2 tests it.
+- **Next: EMHASS as evcc's optimizer backend** (Topology B). E2 showed it in simulation on 2026-12-25: evcc
+  sends the vehicle state already normalised, executes EMHASS's plan itself and falls back to its own planner
+  when flexd is gone. The adapter is in flexd, off by default. Its conditions for real hardware are in the
+  Outcome of [E2](E2-evcc-optimizer-backend.md). Until then Topology A is the documented way.
 - **The rule that stays: one controller for the house battery.** evcc's level `full` also covers
   the battery. evcc skips a battery whose meter has no control capability, so a read-only battery
-  meter in evcc is the precondition for E2 on real hardware.
+  meter in evcc is the precondition for this on real hardware.
 - **EMHASS core gets no coupling code** (upstream issue #789). Adapters live in flexd.
 
 - **Appliances:** flexd is the registry. Any number of machines announce a need with a hard finish time, all

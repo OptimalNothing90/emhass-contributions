@@ -1,0 +1,41 @@
+[lp-1  ] DEBUG 2026/12/25 12:00:47 optimizer: stop, following measured pv surplus
+[lp-1  ] DEBUG 2026/12/25 12:15:07 optimizer: charge (11040W), max current
+[lp-1  ] DEBUG 2026/12/25 12:15:07 charger enable
+[lp-1  ] DEBUG 2026/12/25 12:15:17 optimizer: charge (11040W), max current
+[lp-1  ] DEBUG 2026/12/25 12:21:27 plan: avoid re-start within 15m0s, continuing until 2026-12-25 12:21:28 +0100 CET
+[lp-1  ] DEBUG 2026/12/25 12:21:27 optimizer: charge (11040W), max current
+[lp-1  ] DEBUG 2026/12/25 12:30:07 optimizer: stop, following measured pv surplus
+[lp-1  ] DEBUG 2026/12/25 12:30:07 charger disable
+[lp-1  ] DEBUG 2026/12/25 12:30:17 optimizer: stop, following measured pv surplus
+[lp-1  ] DEBUG 2026/12/25 12:45:07 optimizer: charge (11040W), max current
+[lp-1  ] DEBUG 2026/12/25 12:45:07 charger enable
+[lp-1  ] DEBUG 2026/12/25 12:45:17 optimizer: charge (11040W), max current
+[lp-1  ] DEBUG 2026/12/25 12:57:37 plan: avoid re-start within 15m0s, continuing until 2026-12-25 12:57:38 +0100 CET
+[lp-1  ] DEBUG 2026/12/25 12:57:37 optimizer: charge (11040W), max current
+[lp-1  ] DEBUG 2026/12/25 13:00:07 optimizer: stop, following measured pv surplus
+[lp-1  ] DEBUG 2026/12/25 13:00:07 charger disable
+[lp-1  ] DEBUG 2026/12/25 13:00:17 optimizer: stop, following measured pv surplus
+[site  ] ERROR 2026/12/25 13:02:51 optimizer: Post "http://flexd:8321/optimize/charge-schedule": dial tcp: lookup flexd on 127.0.0.11:53: no such host
+[lp-1  ] DEBUG 2026/12/25 13:02:57 optimizer: stop, following measured pv surplus
+[site  ] ERROR 2026/12/25 13:08:01 optimizer: Post "http://flexd:8321/optimize/charge-schedule": dial tcp: lookup flexd on 127.0.0.11:53: no such host
+[lp-1  ] DEBUG 2026/12/25 13:08:07 optimizer: stop, following measured pv surplus
+[site  ] ERROR 2026/12/25 13:13:11 optimizer: Post "http://flexd:8321/optimize/charge-schedule": dial tcp: lookup flexd on 127.0.0.11:53: no such host
+[lp-1  ] DEBUG 2026/12/25 13:13:17 optimizer: stop, following measured pv surplus
+[lp-1  ] DEBUG 2026/12/25 13:15:07 optimizer: charge (11040W), max current
+[lp-1  ] DEBUG 2026/12/25 13:15:07 charger enable
+[lp-1  ] DEBUG 2026/12/25 13:15:17 optimizer: charge (11040W), max current
+[site  ] ERROR 2026/12/25 13:18:21 optimizer: Post "http://flexd:8321/optimize/charge-schedule": dial tcp: lookup flexd on 127.0.0.11:53: no such host
+[lp-1  ] DEBUG 2026/12/25 13:18:27 optimizer: charge (11040W), max current
+[site  ] ERROR 2026/12/25 13:23:31 optimizer: Post "http://flexd:8321/optimize/charge-schedule": dial tcp: lookup flexd on 127.0.0.11:53: no such host
+[lp-1  ] DEBUG 2026/12/25 13:23:37 optimizer: charge (11040W), max current
+[site  ] ERROR 2026/12/25 13:28:41 optimizer: Post "http://flexd:8321/optimize/charge-schedule": dial tcp: lookup flexd on 127.0.0.11:53: no such host
+[lp-1  ] DEBUG 2026/12/25 13:28:47 optimizer: charge (11040W), max current
+[site  ] DEBUG 2026/12/25 13:30:07 optimizer: cached result expired
+[lp-1  ] DEBUG 2026/12/25 13:30:07 plan: continuing for remaining 13m44s
+[site  ] ERROR 2026/12/25 13:33:51 optimizer: Post "http://flexd:8321/optimize/charge-schedule": dial tcp: lookup flexd on 127.0.0.11:53: no such host
+[lp-1  ] DEBUG 2026/12/25 13:33:57 plan: continuing for remaining 9m41s
+[site  ] ERROR 2026/12/25 13:39:01 optimizer: Post "http://flexd:8321/optimize/charge-schedule": dial tcp: lookup flexd on 127.0.0.11:53: no such host
+[lp-1  ] DEBUG 2026/12/25 13:39:07 plan: continuing for remaining 4m12s
+[lp-1  ] DEBUG 2026/12/25 13:43:07 !! plan: required duration 0
+[lp-1  ] DEBUG 2026/12/25 13:43:07 charger disable
+[site  ] ERROR 2026/12/25 13:44:11 optimizer: Post "http://flexd:8321/optimize/charge-schedule": dial tcp: lookup flexd on 127.0.0.11:53: no such host
