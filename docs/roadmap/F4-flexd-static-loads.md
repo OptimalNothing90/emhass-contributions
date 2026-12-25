@@ -48,3 +48,34 @@ pump, hot water and battery) does not hold.
   payload when nothing is configured.
 - The compose smoke test has a phase with one thermal load in `def_load_config` and one demand. Both
   get a plan, and flexd publishes only the demand.
+
+## Outcome
+
+2026-12-25, branch `fix/flexd-static-loads`.
+
+- `python -m pytest -q`: `516 passed, 1 warning`. `tests/test_fixed_loads.py` covers slot numbers with two
+  fixed loads and two demands, wrong lengths, zero demands with and without the setting, and the unchanged
+  payload when nothing is configured. Its first test shows the problem: with one thermal load and one
+  demand EMHASS was told of one load, and the heater's model sat on the demand's slot.
+- `bash tests/e2e/test_compose_smoke.sh` against `ghcr.io/davidusb-geek/emhass:v0.21.0`: `E2E OK`, with
+  `PASS (thermal+demand) loads in the plan ['P_deferrable0', 'P_deferrable1']`,
+  `the heater runs {'P_deferrable0': 19.6..., 'P_deferrable1': 2.0}` (kWh) and over MQTT only
+  `flexd/plan/demands/e2e-dishwasher/on=0 flexd/plan/demands/e2e-dishwasher/setpoint=0`. Two more phases
+  solve without a demand: the heater alone, and a battery with no load at all.
+- Codex review with `gpt-6.2-sol`: ten findings. Fixed: a topology or per-load list saved in EMHASS reaching
+  a demand, sensor name lists, dates in the YAML, gaps in the smoke test, two sentences in the docs.
+  Series inside a list are checked in F6. Left as it is: more than 100 loads, which EMHASS refuses with
+  its own reason.
+
+Decisions:
+
+- One number, `fixed_loads`, and EMHASS's own key names. The lists come through the two doors flexd already
+  has: `extra_runtime_params` for what never changes and the provider document for what does. A second
+  description of the same loads would have to be translated and could drift.
+- While it is set, flexd describes every load in every request. EMHASS's saved per-load lists are numbered
+  for its own loads and would otherwise land on a demand. flexd logs which lists it fills with defaults.
+- Five lists are required, because leaving them out would silently replace the heat pump's settings.
+- A saved `heat_topology` is switched off in flexd's requests; one in flexd's own inputs is refused.
+- `solve_without_demands` is a statement of the user. flexd does not know whether EMHASS has a battery.
+
+Not run: a real EMHASS configuration with `thermal_battery`, shared tanks or load groups.

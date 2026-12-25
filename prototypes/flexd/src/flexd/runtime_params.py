@@ -27,6 +27,7 @@ import httpx
 
 from flexd.aggregator import FLEXD_CANONICAL_KEYS, FLEXD_LEGACY_ALIASES
 from flexd.config import RuntimeParamsProviderConfig
+from flexd.fixed_loads import GROUPS, PER_LOAD_KEYS, check_lists
 from flexd.models import parse_generated_at
 
 # bounds the whole fetch, not httpx's per-read timeout: a trickling server must
@@ -64,13 +65,21 @@ class StaleInputs(Exception):
 
 
 class RuntimeParamsProvider:
-    def __init__(self, cfg: RuntimeParamsProviderConfig, *, horizon_steps: int):
+    def __init__(
+        self,
+        cfg: RuntimeParamsProviderConfig,
+        *,
+        horizon_steps: int,
+        fixed_loads: int = 0,
+    ):
         self._path = cfg.path
         self._url = cfg.url
         self.max_age_s = cfg.max_age_s
         self.source = str(cfg.path if cfg.path is not None else cfg.url)
         # what flexd sends as prediction_horizon; every forecast list must match it
         self._horizon_steps = horizon_steps
+        # per-load lists are as long as this instead (flexd.fixed_loads)
+        self._fixed_loads = fixed_loads
 
     async def fetch(self, *, now: datetime, first_step_start: datetime) -> dict:
         """Return the runtime parameters (metadata keys removed) or raise StaleInputs.
@@ -138,8 +147,16 @@ class RuntimeParamsProvider:
         """Every top-level list is positional over the horizon: a wrong length would
         reach EMHASS as a short or shifted forecast, so it is stale, not a warning.
         Lists that are not per-step (per-plant PV settings) belong in the static
-        extra_runtime_params, which is not checked."""
+        extra_runtime_params, which is not checked. With fixed_loads the per-load
+        lists have one entry per fixed load."""
+        if self._fixed_loads:
+            try:
+                check_lists(doc, self._fixed_loads)
+            except ValueError as exc:
+                raise StaleInputs(f"{self.source}: {exc}") from exc
         for key, value in doc.items():
+            if self._fixed_loads and (key in PER_LOAD_KEYS or key == GROUPS):
+                continue
             if not isinstance(value, list) or key in _FLEXD_OWNED_KEYS:
                 continue
             if len(value) != self._horizon_steps:

@@ -3,11 +3,14 @@
 # EMHASS config, register one non-modulating and one modulating demand, trigger a cycle
 # and assert the solver-level contract (tests/e2e/check_plan.py). EMHASS runs with its API
 # token check on; a second phase gives flexd a wrong token and expects the token reason.
+# The last phases share EMHASS with a thermal load flexd does not manage (fixed_loads),
+# with and without a demand, and with a battery only (tests/e2e/check_fixed.py).
 # Requires docker compose; not part of pytest CI (manual + release gate).
 # KEEP=1 leaves the bundle running for manual inspection.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-COMPOSE=(docker compose -f docker-compose.yml -f tests/e2e/compose.e2e.yml)
+export FLEXD_MQTT_HOST_PORT="${FLEXD_MQTT_HOST_PORT:-0}" # any free port
+COMPOSE=(docker compose --profile mqtt -f docker-compose.yml -f tests/e2e/compose.e2e.yml)
 TOKEN="flexd-e2e-only-3f9c1b7a52d84e60"  # same value as in compose.e2e.yml
 WRONG_TOKEN="flexd-e2e-wrong-81d20c6f47ab"
 "${COMPOSE[@]}" up -d --build
@@ -118,5 +121,51 @@ echo "wrong token: $(echo "$crumb" | grep '"reason"')"
   exit 1
 }
 assert_not_logged "$WRONG_TOKEN"
+
+# shared instance: flexd recreated with another config, the registry volume stays
+shared_phase() { # config, phase for check_fixed.py
+  E2E_FLEXD_CONFIG="$1" "${COMPOSE[@]}" up -d --no-deps flexd
+  FLEXD="http://$(published flexd 8321)"
+  wait_for_flexd
+  solve_and_check "$2"
+}
+solve_and_check() {
+  sleep 1.5 # the plan timestamp has whole seconds; flexd may just have solved at start
+  cycle_body="$(curl -fsS -X POST "$FLEXD"/api/v1/cycle)"
+  echo "$cycle_body" | grep -q '"result":"ok"' || {
+    echo "FAIL: $1: cycle did not adopt a plan — $cycle_body" >&2
+    "${COMPOSE[@]}" logs --no-log-prefix --tail 40 emhass flexd >&2 || true
+    exit 1
+  }
+  python tests/e2e/check_fixed.py "$FLEXD" "$1"
+}
+mqtt_read() { # payloads of one topic
+  "${COMPOSE[@]}" exec -T mosquitto sh -c "mosquitto_sub -t '$1' -W 2 || true" 2>/dev/null
+}
+withdraw() { curl -fsS -X DELETE "$FLEXD/api/v1/demands/$1?source=e2e"; }
+
+withdraw e2e-heatpump
+shared_phase flexd.fixed.yaml thermal+demand
+# setpoint topics exist for the demand only, never for the heater's slot
+for i in $(seq 1 10); do # the cycle may have run before flexd reached the broker
+  mqtt_setpoint="$(mqtt_read 'flexd/plan/demands/e2e-dishwasher/setpoint')"
+  [ -n "$mqtt_setpoint" ] && break
+  solve_and_check thermal+demand
+done
+rest_setpoint="$(curl -fsS "$FLEXD"/simple/demands/e2e-dishwasher/setpoint)"
+[ "$mqtt_setpoint" = "$rest_setpoint" ] || {
+  echo "FAIL: MQTT publishes $mqtt_setpoint W for the demand, REST says $rest_setpoint W" >&2
+  exit 1
+}
+topics="$("${COMPOSE[@]}" exec -T mosquitto \
+  sh -c 'mosquitto_sub -t "flexd/plan/demands/#" -W 3 -F "%t=%p" || true' | sort)"
+echo "published: $(echo $topics)"
+[ "$(echo "$topics" | grep -v '=$' | cut -d= -f1 | cut -d/ -f4 | sort -u)" = "e2e-dishwasher" ] || {
+  echo "FAIL: setpoints for something else than the demand" >&2
+  exit 1
+}
+withdraw e2e-dishwasher
+solve_and_check thermal
+shared_phase flexd.battery.yaml battery
 
 echo "E2E OK"

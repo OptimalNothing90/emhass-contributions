@@ -135,7 +135,9 @@ async def run() -> None:
     provider = None
     if cfg.runtime_params_provider is not None:
         provider = RuntimeParamsProvider(
-            cfg.runtime_params_provider, horizon_steps=cfg.horizon_steps
+            cfg.runtime_params_provider,
+            horizon_steps=cfg.horizon_steps,
+            fixed_loads=cfg.fixed_loads,
         )
         log.info(
             "runtime params provider: %s (max_age_s=%s)",
@@ -181,6 +183,8 @@ async def run() -> None:
         ts_round=cfg.ts_round,
         cycle_offset_s=cfg.cycle_offset_s,
         map_min_power=cfg.evcc_optimizer.enabled,
+        fixed_loads=cfg.fixed_loads,
+        solve_without_demands=cfg.solve_without_demands,
         # without a broker there is nothing to deliver to — avoid a perpetual redelivery queue
         on_cycle_end=on_cycle_end if cfg.mqtt.enabled else None,
         on_demand_off=_publish_off if cfg.mqtt.enabled else None,

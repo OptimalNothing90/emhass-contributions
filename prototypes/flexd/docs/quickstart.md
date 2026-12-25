@@ -59,7 +59,7 @@ Open `flexd.yaml` and work through it top to bottom:
   `naive-mpc-optim` accepts — plus a `generated_at` timestamp (ISO 8601 with offset). flexd
   reads the document before every solve and merges it over `extra_runtime_params` (the provider
   wins). Keys flexd sets itself (the deferrable lists, `prediction_horizon`) are dropped with a
-  warning. If the document is older than `max_age_s` (default 900 s), missing, unreachable or
+  warning, unless `fixed_loads` says that the per-load lists describe loads of yours. If the document is older than `max_age_s` (default 900 s), missing, unreachable or
   not parsable, the cycle is skipped and reported as `stale_inputs` (in `last_cycle.json`, on
   `flexd/plan/state` and from `/simple/status`); the previously adopted plan stays in place and nothing is published
   as fresh. flexd never solves on old data. An external relay that today rebuilds the whole
@@ -68,7 +68,8 @@ Open `flexd.yaml` and work through it top to bottom:
   Env overrides: `FLEXD_RUNTIME_PARAMS_PATH`, `FLEXD_RUNTIME_PARAMS_URL`,
   `FLEXD_RUNTIME_PARAMS_MAX_AGE_S`. A relative `path` is taken under `data_dir`.
   Two more checks protect the positional lists, and both report as `stale_inputs` too:
-  - **Every list must be exactly `horizon_steps` long.** The forecast lists are positional
+  - **Every list must be exactly `horizon_steps` long** (with `fixed_loads`, the per-load lists have
+    one entry per fixed load instead). The forecast lists are positional
     (entry *i* is step *i*), and EMHASS is handed `prediction_horizon = horizon_steps`. A
     shorter or longer list is refused before anything reaches EMHASS, with the key and both
     lengths in the reason. Scalars and nested objects are not checked. A runtime list that is
@@ -93,6 +94,8 @@ Open `flexd.yaml` and work through it top to bottom:
   HTTP status with up to 500 characters of the response body) is written to `last_cycle.json`
   (`reason`) and published on `flexd/plan/state` (`reason`); `/simple/status` stays a bare
   status word.
+- `fixed_loads` / `solve_without_demands` — only when EMHASS also plans loads flexd does not
+  manage, or a house battery that needs a plan while nothing is registered. See [Which EMHASS does flexd talk to](../README.md#which-emhass-does-flexd-talk-to).
 - `standing_demands:` / `templates:` — both optional and commented out by default. They cover
   recurring daily loads (water heater) and event-triggered appliances (dishwasher) respectively.
   Skip these for the first run; see the [Home Assistant guide](clients/home-assistant.md) for a
@@ -220,6 +223,9 @@ into `.env` as `EMHASS_API_TOKEN`, or into `flexd.yaml` as `emhass_token`. An ol
 with `EMHASS_API_AUTH_DISABLED=true`, needs no token. flexd reads every plan schema `1.x`; another
 major version is rejected with the version in the reason. The `emhass` service in `docker-compose.yml` is only there for
 convenience — nothing in flexd requires it specifically.
+
+If that instance already plans a heat pump or another load, set `fixed_loads` first, and let flexd be
+the only caller: [Which EMHASS does flexd talk to](../README.md#which-emhass-does-flexd-talk-to).
 
 ## 7. Where flexd keeps its state
 

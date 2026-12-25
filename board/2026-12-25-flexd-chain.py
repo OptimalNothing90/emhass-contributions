@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""2026-12-25: roadmap packages F4, F6, A1, F2 and F5, one note each on FLEXD-1.
+
+Usage: python board/2026-12-25-flexd-chain.py F4
+FLEXD-1 keeps its column until the chain is done. Idempotent: marker-guarded append.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from lib import append_to_body_idempotent, find_item, load_items, save_items
+
+NOTES = {
+    "F4": (
+        "flexd can share an EMHASS with loads it does not manage. `fixed_loads` keeps a "
+        "heat pump or hot water in the first slots, `solve_without_demands` keeps them and "
+        "a battery planned while nothing is registered. Off by default. Compose E2E green "
+        "against v0.21.0 with a thermal load and a demand."
+    ),
+}
+
+
+def main(package: str) -> int:
+    data = load_items()
+    it = find_item(data, "FLEXD-1")
+    marker = f"## {package} done 2026-12-25"
+    changed, body = append_to_body_idempotent(
+        it["draft_id"], marker, f"\n\n{marker}\n{NOTES[package]}\n"
+    )
+    it["body"] = body
+    save_items(data)
+    print(f"FLEXD-1 {package}: {'appended' if changed else 'already present'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1]))

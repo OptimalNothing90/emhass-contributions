@@ -29,6 +29,12 @@ import logging
 import math
 from datetime import datetime, timezone
 
+from flexd.fixed_loads import (
+    APPENDED,
+    CHECKED_ONLY,
+    PER_LOAD_KEYS,
+    fixed_lists,
+)
 from flexd.models import Demand
 
 log = logging.getLogger(__name__)
@@ -105,8 +111,13 @@ def build_runtimeparams(
     horizon_steps: int,
     ts_round: str = "nearest",
     map_min_power: bool = False,
+    fixed_loads: int = 0,
 ) -> tuple[dict, dict]:
     """Returns (payload, mapping).
+
+    With `fixed_loads` the first slots belong to loads flexd does not manage: `extra`
+    holds their per-load lists (flexd.fixed_loads; ValueError when they do not fit) and
+    the demands follow behind. The mapping never names a fixed slot.
 
     mapping: demand id -> {slot, clamped, truncated, unschedulable, nominal_power_w,
     anchor, revision}. `anchor` is the ISO instant of step 0 (the same for every
@@ -114,6 +125,10 @@ def build_runtimeparams(
     """
     ordered = sorted(demands, key=lambda d: d.id)
     payload: dict = {}
+    fixed: dict = {}
+    if fixed_loads:
+        fixed = fixed_lists(extra, fixed_loads, min_power=map_min_power)
+        extra = {k: v for k, v in extra.items() if k not in PER_LOAD_KEYS}
     for key, value in extra.items():
         if key in FLEXD_CANONICAL_KEYS:
             log.warning("runtime param %r conflicts with flexd; flexd wins", key)
@@ -133,7 +148,7 @@ def build_runtimeparams(
     mapping: dict = {}
     nominal, op_hours, semi_cont, starts, ends, currents = ([], [], [], [], [], [])
     min_power = []
-    for slot, d in enumerate(ordered):
+    for slot, d in enumerate(ordered, start=fixed_loads):
         # END uses floor: never run past the deadline (ceil overshot by up to
         # one step). START keeps ceil (to_step): never start before window_start.
         end_raw = math.floor((d.deadline - anchor).total_seconds() / 60 / timestep_min)
@@ -217,7 +232,7 @@ def build_runtimeparams(
 
     payload.update(
         {
-            "number_of_deferrable_loads": len(ordered),
+            "number_of_deferrable_loads": fixed_loads + len(ordered),
             "nominal_power_of_deferrable_loads": nominal,
             "operating_hours_of_each_deferrable_load": op_hours,
             "treat_deferrable_load_as_semi_cont": semi_cont,
@@ -229,4 +244,14 @@ def build_runtimeparams(
     )
     if map_min_power:
         payload["minimum_power_of_deferrable_loads"] = min_power
+    if fixed_loads:
+        # a topology saved in EMHASS would replace all loads or add its own behind them
+        payload["heat_topology"] = {}
+        for key, value in fixed.items():
+            if key in CHECKED_ONLY:
+                payload[key] = value
+            else:
+                payload[key] = value + payload.get(
+                    key, [APPENDED.get(key)] * len(ordered)
+                )
     return payload, mapping

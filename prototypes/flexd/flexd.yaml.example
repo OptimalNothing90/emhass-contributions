@@ -36,7 +36,7 @@ extra_runtime_params:
 # soc_init, ...) plus "generated_at" (ISO 8601 with offset). Exactly one of path / url.
 # Older than max_age_s, missing, unreachable or unparsable: the cycle is skipped and
 # reported as `stale_inputs`, the adopted plan stays; flexd never solves on old data.
-# Every list must have exactly horizon_steps entries. An optional "first_step_start"
+# Every list must have exactly horizon_steps entries (per-load lists: see fixed_loads). An optional "first_step_start"
 # (ISO 8601 with offset) names the grid boundary the document was built for; when
 # present it must equal step 0 of the solve, so a mid-slot re-solve cannot read the
 # lists one step shifted. The reason for a stale_inputs cycle is in last_cycle.json.
@@ -45,6 +45,15 @@ extra_runtime_params:
 # runtime_params_provider:
 #   path: /data/runtime-params.json      # relative = under data_dir; or: url: http://relay:8080/runtime-params.json
 #   max_age_s: 900
+# sharing EMHASS with loads flexd does not manage (heat pump, hot water): how many there
+# are. They keep the first slots; flexd appends its demands and never publishes a setpoint
+# for them. Describe them with EMHASS's own per-load lists, one entry per fixed load, in
+# extra_runtime_params or, when values change per solve, in the provider document. See
+# "Which EMHASS does flexd talk to" in README.md.
+# fixed_loads: 1
+# also solve while nothing is registered, so that fixed loads and the house battery keep a
+# fresh plan. Off: a cycle without demands is `skipped`.
+# solve_without_demands: true
 # spike, off by default: be the server in evcc's OPTIMIZER_URI and plan its cars with
 # EMHASS. Read docs/roadmap/E2-evcc-optimizer-backend.md first. Precondition: evcc must not
 # be able to command the house battery (GET /api/state shows "controllable": false).
