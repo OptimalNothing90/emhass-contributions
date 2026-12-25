@@ -198,6 +198,10 @@ Behaviour that changes for existing installations:
 - Machines: `after` lets the dryer wait for the washer, `one_at_a_time` keeps the members of a power group apart, and
   MQTT knows machines ([guide](docs/devices.md)). A need also has `after` and `waits_for`. `done` after the time was up
   now counts as the end.
+- Questions that change nothing: `POST /api/v1/what-if` with the body of a demand, and
+  `GET /api/v1/devices/<id>/choices` for other starts of a machine ([examples](docs/clients/agents.md)).
+- `def_availability` in static or fetched runtime parameters counts for fixed loads only; which demand has which
+  position is flexd's business.
 - A demand can carry `course_w`, the watts it draws whatever anybody plans, in equal parts from `window_start` to
   `deadline`. `steady: true` is for a client that asks only every few minutes: a new plan does not change the step
   that begins, unless there is no other way. flexd uses both for evcc.

@@ -46,6 +46,10 @@ class Snapshot:
     demands: list[Demand]
     programs: list[ProgramNeed]
 
+    @property
+    def live(self) -> list[ProgramNeed]:
+        return [n for n in self.programs if n.is_live]
+
 
 class Registry:
     """Returned objects are defensive copies; mutating them never changes registry state."""
@@ -188,7 +192,31 @@ class Registry:
                 f"{demand.id} is owned by {demand.source!r}, not {source!r}"
             )
 
+    def _admit(self, demand: Demand, now: datetime) -> Demand | None:
+        """The run this one goes on with, None for a new one. Refuses what may not be
+        registered."""
+        existing = self._demands.get(demand.id)
+        if existing is not None and existing.expires_at <= now:
+            # expired but not swept yet: gone as far as the API is concerned (same rule
+            # as refresh). It owns nothing and is not the same run, so another source may
+            # take the id now instead of after the next sweep.
+            existing = None
+        if existing is None:
+            self._check_room(now)
+        else:
+            self._check_source(existing, demand.source)
+        if any(n.id == demand.id for n in self._programs.values()):
+            raise OwnershipError(f"{demand.id} is the id of a machine's run")
+        return existing
+
     # -- API ----------------------------------------------------------------
+    def as_if_registered(self, demand: Demand, now: datetime) -> Demand:
+        """What upsert() would make of it, or its refusal. Stores nothing."""
+        with self._lock:
+            existing = self._admit(demand, now)
+        run = {} if existing is None else {"revision": existing.revision}
+        return demand.model_copy(update=run)
+
     def upsert(self, demand: Demand, now: datetime | None = None) -> Demand:
         """Register or re-declare. `now` is injectable like refresh/list_active/sweep:
         expiry of the existing entry is judged against it, so pinned-time callers
@@ -196,18 +224,7 @@ class Registry:
         with self._lock:
             demand = demand.model_copy()
             now = now or utcnow()
-            existing = self._demands.get(demand.id)
-            if existing is not None and existing.expires_at <= now:
-                # expired but not swept yet: gone as far as the API is concerned (same
-                # rule as refresh). It owns nothing and is not the same run, so another
-                # source may take the id now instead of after the next sweep.
-                existing = None
-            if existing is None:
-                self._check_room(now)
-            else:
-                self._check_source(existing, demand.source)
-            if any(n.id == demand.id for n in self._programs.values()):
-                raise OwnershipError(f"{demand.id} is the id of a machine's run")
+            existing = self._admit(demand, now)
             if existing is None:
                 demand.revision = self._next_revision
                 self._next_revision += 1

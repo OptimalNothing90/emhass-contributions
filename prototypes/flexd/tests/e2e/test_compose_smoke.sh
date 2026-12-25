@@ -102,6 +102,16 @@ status_body="$(curl -fsS "$FLEXD"/simple/status)"
   exit 1
 }
 
+# a question about a demand nobody registers: it gets slots and leaves nothing behind
+in_h() { python -c "from datetime import *; print((datetime.now(UTC)+timedelta(hours=$1)).isoformat())"; }
+curl -fsS -X POST "$FLEXD"/api/v1/what-if -H "Content-Type: application/json" -d "{
+  \"id\": \"e2e-car\", \"source\": \"e2e\", \"energy_target_wh\": 6000, \"nominal_power_w\": 7400,
+  \"modulating\": true, \"deadline\": \"$(in_h 8)\", \"expires_at\": \"$(in_h 9)\"}" | python -c 'import json, sys
+answer = json.load(sys.stdin)
+print("what if:", answer)
+assert answer["fits"] and answer["slots"] and answer["extra_cost"] is not None'
+curl -fsS "$FLEXD"/api/v1/demands | grep -q e2e-car && { echo "FAIL: the question was registered" >&2; exit 1; }
+
 # a machine beside them; it must not change what the demands get
 curl -fsS -X POST "$FLEXD/simple/devices/washer/announce?source=e2e&ready_by=$(date -u -d '+5 hours' +%Y-%m-%dT%H:%M:%SZ)" >/dev/null
 curl -fsS -X POST "$FLEXD"/api/v1/cycle >/dev/null

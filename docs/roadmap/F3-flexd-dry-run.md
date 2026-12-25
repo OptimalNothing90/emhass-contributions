@@ -37,3 +37,29 @@ listed this as blocked; it is unblocked.
 - A test proves that registry, ledger and plan files are byte-identical before and after a what-if.
 - The compose E2E contains a what-if call that returns slots for a demand that was never registered.
 - `python -m pytest -q` passes in `prototypes/flexd`.
+
+## Outcome
+
+2026-12-25, branch `feat/flexd-what-if`.
+
+- `POST /api/v1/what-if` takes the body of a registration and refuses what a registration would refuse. The answer: does it
+  fit, its slots, the extra cost, and everything that would move, machines that lose their place included.
+- `GET /api/v1/devices/{device}/choices`: up to three other starts and now, each with its extra cost and what would move,
+  all rules kept. The candidates come from the approximate costs `explain` already had, the numbers from dry runs.
+- Two MCP tools, `what_if` and `choices`; ten tools take 1,750 tokens. Example with request and answer in
+  [`docs/clients/agents.md`](../../prototypes/flexd/docs/clients/agents.md).
+- Questions queue, a cycle gets in between two dry runs of a question, and after a minute the answer is `503`.
+- A `429` from EMHASS is retried once for live solves too. `def_availability` and `first_time_step_*` are flexd's; with
+  `fixed_loads` the first one is taken over for those. The length checks of the other lists came with F4.
+
+Checks:
+
+- `tests/test_what_if.py::test_a_question_leaves_no_trace`: every file, the plan, the schedule and the registry are the same
+  before and after.
+- `python -m pytest -q`: `1061 passed, 21 skipped`.
+- `bash tests/e2e/test_compose_smoke.sh` against `v0.21.0`: slots for a car that was never registered, `E2E OK`.
+- `simplify` with four readers, which halved the dry runs. Review with `gpt-6.3-astra`: 12 findings on this package. Fixed:
+  choices that broke a rule, a fixed course longer than the plan called fitting, a question planned with the house as it was
+  before it waited. Left as they are: standing demands count as of the last plan; reading the registry, for a question as
+  for any other reader, can count its generation up.
+- Source: +483/-90 lines. No new setting.

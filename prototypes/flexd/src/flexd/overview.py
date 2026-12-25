@@ -49,20 +49,30 @@ def problem(state: str, scheduler) -> dict | None:
     return {"code": state, "text": text, "fix": fix, "details": reason}
 
 
-def blocks(steps, start: datetime, end: datetime) -> list[tuple]:
+def blocks(
+    steps, start: datetime, end: datetime, *, same_power: bool = False
+) -> list[tuple]:
     """The steps (start, end, watts) with power inside [start, end). Adjacent ones are
-    joined, with their mean power."""
+    joined, with their mean power; with `same_power` only those of equal power."""
     out: list[tuple] = []
     for a, b, watts in steps:
         a, b = max(a, start), min(b, end)
         if watts < OFF_BELOW_W or a >= b:
             continue
-        if out and out[-1][1] == a:
+        joins = bool(out) and out[-1][1] == a
+        if joins and not (same_power and abs(out[-1][2] - watts) >= 1):
             first, _, before = out.pop()
             watts = (before * (a - first) + watts * (b - a)) / (b - first)
             a = first
         out.append((a, b, watts))
     return out
+
+
+def shown_blocks(steps, start: datetime, end: datetime, iso, **how) -> list[dict]:
+    return [
+        {"start": iso(a), "end": iso(b), "mean_w": round(watts)}
+        for a, b, watts in blocks(steps, start, end, **how)
+    ]
 
 
 def timeline(
@@ -75,10 +85,7 @@ def timeline(
     rows = []
 
     def add(kind: str, id: str, name: str, steps, **more) -> None:
-        found = [
-            {"start": iso(a), "end": iso(b), "mean_w": round(watts)}
-            for a, b, watts in blocks(steps, now, end)
-        ]
+        found = shown_blocks(steps, now, end, iso)
         rows.append({"kind": kind, "id": id, "name": name, **more, "blocks": found})
 
     for need in needs:

@@ -20,6 +20,7 @@ What this module sees to:
   that does. The need with the least room is not the culprit by itself.
 """
 
+import copy
 import heapq
 import logging
 import math
@@ -95,6 +96,8 @@ class Proposal:
     schedule: Schedule
     sequences: list[Sequence]
     groups: list[PowerGroup]
+    # (records, mapping) of the dry run with these starts, if there was one
+    answer: tuple[list[dict], dict] | None = None
 
 
 @dataclass(frozen=True)
@@ -137,6 +140,10 @@ class JointPlanner:
         self.problem: str | None = None
         # what went wrong when the last round got no answer for the open needs
         self.unanswered: Exception | None = None
+
+    def for_a_question(self) -> "JointPlanner":
+        """The same planner, to try something out: what it learns stays with it."""
+        return copy.copy(self)
 
     def check_fits(self, name: str, device: DeviceDefinition) -> None:
         """Invalid when a power limit would never let it run."""
@@ -259,11 +266,13 @@ class JointPlanner:
         anchor: datetime,
         build: Callable[[list[Sequence], list[PowerGroup]], tuple[dict, dict]],
         until: float,
+        solve_anyway: bool = False,
     ) -> list[Proposal]:
         """What to solve for the live needs in `house`, best first. A second proposal
         stands behind starts that were kept without a dry run to confirm them. `build`
         makes the payload with this round's demands and forecasts. `until` is the
-        time.monotonic() at which the dry runs have to be over.
+        time.monotonic() at which the dry runs have to be over. `solve_anyway`: also when
+        there is no start to find, so that the first proposal has its answer.
 
         Raises NoSolution when the house has no plan whatever the open needs do,
         PlanStartMoved, and the httpx errors of an EMHASS that is not there."""
@@ -298,6 +307,8 @@ class JointPlanner:
         )
         self.unanswered = None
         chosen, why, confirmed = await self._choose(round_, todo, house)
+        if solve_anyway and not todo:
+            await round_.solve([])
         places = {p.need.id: p for p in todo}
         around = {n.id: n.start for n in fixed}
         starts = {
@@ -305,7 +316,8 @@ class JointPlanner:
         }
         held = [places[i].at(k).program for i, k in chosen.items()]
         schedule = Schedule(starts, around, reasons | why)
-        proposals = [Proposal(schedule, committed + held, groups)]
+        answer = round_.answers.get(frozenset(chosen.items()))
+        proposals = [Proposal(schedule, committed + held, groups, answer)]
         if held and not confirmed:
             why = why | dict.fromkeys(chosen, "its last start does not fit any more")
             schedule = Schedule({}, around, reasons | why)
@@ -520,6 +532,7 @@ class _Round:
         self._now, self._good_enough = now, good_enough
         self._build, self._until = build, until
         self.committed, self.groups = committed, groups
+        self.answers: dict[frozenset, tuple[list[dict], dict]] = {}
 
     def build(self, sequences: list[Sequence]) -> tuple[dict, dict]:
         return self._build(sequences, self.groups)
@@ -699,6 +712,7 @@ class _Round:
         chosen = {
             p.need.id: found[p.need.device] for p in places if p.need.device in found
         }
+        self.answers[frozenset(chosen.items())] = records, mapping
         return chosen, grid_cost(records, self._step)
 
 

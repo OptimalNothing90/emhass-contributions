@@ -115,7 +115,7 @@ def check_solution(
     if status not in SOUND | DEGRADED:
         answer = NoSolution if status == "Infeasible" else PlanRejected
         raise answer(f"EMHASS has no plan (optim_status {status or 'missing'})")
-    if sequences and len(records) != payload["prediction_horizon"]:
+    if len(records) != payload["prediction_horizon"]:
         raise PlanRejected(
             f"EMHASS planned {len(records)} of {payload['prediction_horizon']} steps; "
             "its forecasts are shorter than horizon_steps"

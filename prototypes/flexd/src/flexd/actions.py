@@ -10,20 +10,26 @@ send a demand, a standing demand one that flexd.yaml repeats every day.
 
 import asyncio
 import contextlib
+import itertools
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+import httpx
 from pydantic import ValidationError
 
+from flexd import what_if
 from flexd.device_types import DEVICE_TYPES
-from flexd.devices import DeviceManager
-from flexd.errors import Conflict, Invalid, Unknown
+from flexd.devices import DeviceManager, in_short
+from flexd.emhass_driver import NoSolution, PlanRejected
+from flexd.errors import Conflict, Invalid, NoAnswer, Unknown
 from flexd.explain import reasons, run_costs
 from flexd.models import CONFIG, Demand, is_number, utcnow
 from flexd.needs import PLANNING, ProgramNeed, State
 from flexd.overview import problem, timeline
 from flexd.plan_view import DemandView
+from flexd.runtime_params import StaleInputs
+from flexd.scheduler import Imagined
 
 OFF = DemandView(setpoint_w=0.0, on=False, clamped=False)
 # cycle results that leave the adopted plan as it was
@@ -61,13 +67,16 @@ class Actions:
             self.scheduler.notify_change()
         return saved
 
+    def _check_id(self, demand_id: str) -> None:
+        if self.is_standing(demand_id):
+            # reserved even while no window is open, or a client could take the id
+            raise Conflict(f"{demand_id} is a standing demand; correct it with PUT")
+        if self.devices.knows(demand_id):
+            raise Conflict(f"{demand_id} is a device; announce it instead")
+
     def register(self, demand: Demand) -> Demand:
         """A new demand, or new values for one this source owns."""
-        if self.is_standing(demand.id):
-            # reserved even while no window is open, or a client could take the id
-            raise Conflict(f"{demand.id} is a standing demand; correct it with PUT")
-        if self.devices.knows(demand.id):
-            raise Conflict(f"{demand.id} is a device; announce it instead")
+        self._check_id(demand.id)
         before = self.registry.get(demand.id)
         return self._saved(before, self.registry.upsert(demand, now=self.clock()))
 
@@ -196,26 +205,143 @@ class Actions:
         now = self.clock()
         return self.devices.describe(self.devices.find(need, now), now)
 
+    def _costs(self, need: ProgramNeed, shown: str | None, now: datetime) -> dict:
+        if need.state not in (State.OPEN, State.SET) or not self.view.usable(now):
+            return {}
+        return run_costs(
+            need,
+            start=self.scheduler.planner.schedule.start_of(need.id),
+            shown=shown,
+            records=self.view.records(),
+            step=self.view.timestep,
+            now=now,
+        )
+
     def explain(self, need: str) -> dict:
         """Why a need has the time it has, and what other starts would cost."""
         now = self.clock()
         found = self.devices.find(need, now)
         answer = self.devices.describe(found, now)
-        costs = {}
-        if found.state in (State.OPEN, State.SET) and self.view.usable(now):
-            costs = run_costs(
-                found,
-                start=self.scheduler.planner.schedule.start_of(found.id),
-                shown=answer["start_at"],
-                records=self.view.records(),
-                step=self.view.timestep,
-                now=now,
-            )
+        costs = self._costs(found, answer["start_at"], now)
         if "by_start" in costs:
             hours = costs["by_start"].items()
             costs["by_start"] = {self.devices.iso(t): cost for t, cost in hours}
         limits = self.scheduler.planner.limits_of(found.device)
         return answer | {"costs": costs, "because": reasons(answer, costs, limits)}
+
+    # -- questions: nothing is changed or written ------------------------------------
+    async def _imagine(self, ask) -> list[Imagined | NoSolution]:
+        try:
+            return await self.scheduler.imagine(ask)
+        except (StaleInputs, PlanRejected) as exc:
+            raise NoAnswer(str(exc)) from exc
+        except TimeoutError as exc:
+            raise NoAnswer("EMHASS is busy or takes too long; ask again") from exc
+        except httpx.HTTPError as exc:
+            raise NoAnswer(f"EMHASS gives no answer ({type(exc).__name__})") from exc
+
+    async def what_if(self, demand: Demand) -> dict:
+        """The plan if this demand were registered, or registered anew: its slots, what
+        the house would pay more, and what would move. Refused like a registration."""
+        self._check_id(demand.id)
+        live: list[ProgramNeed] = []
+
+        def ask(now: datetime) -> list:
+            if min(demand.expires_at, demand.deadline) <= now:
+                raise Invalid("its deadline or expires_at has passed")
+            new = self.registry.as_if_registered(demand, now)
+            house = self.registry.snapshot(now)
+            live.extend(house.live)
+            others = [d for d in house.demands if d.id != demand.id]
+            return [(house.demands, house.live), ([*others, new], house.live)]
+
+        before, after = await self._imagine(ask)
+        return what_if.with_demand(demand, before, after, live, self.devices.iso)
+
+    async def what_if_energy(
+        self,
+        *,
+        energy_wh: float,
+        power_w: float,
+        ready_by: str,
+        not_before: str | None = None,
+        instead_of: str | None = None,
+    ) -> dict:
+        """what_if() for somebody who speaks of kWh and a time: any power up to `power_w`.
+        `instead_of`: the id of a demand this would take the place of."""
+        there = {d.id: d for d in self.registry.list_active(now=self.clock())}
+        if instead_of is not None and instead_of not in there:
+            raise Unknown(f"unknown demand {instead_of!r}")
+        name = instead_of or next(
+            i for n in itertools.count(1) if (i := f"what-if-{n}") not in there
+        )
+        opens, due = self.devices.times(ready_by, not_before, self.clock())
+        try:
+            demand = Demand(
+                id=name,
+                source=there[name].source if instead_of else "what-if",
+                energy_target_wh=energy_wh,
+                nominal_power_w=power_w,
+                window_start=opens,
+                deadline=due,
+                expires_at=due,
+                modulating=True,
+            )
+        except ValidationError as exc:
+            raise Invalid(in_short(exc)) from exc
+        return await self.what_if(demand)
+
+    async def choices(self, need: str) -> dict:
+        """A few other starts for a machine that waits, `now` among them, and what each
+        would cost more than the suggested one, with everything else planned around it
+        and every rule kept."""
+        iso, shown, starts = self.devices.iso, None, []
+        others_live: list[ProgramNeed] = []
+
+        def ask(now: datetime) -> list:
+            nonlocal shown, starts, found
+            found = self.devices.find(need, now)
+            if found.state is not State.OPEN:
+                raise Conflict(
+                    f"{found.id} is {found.state}; there is nothing to choose"
+                )
+            shown = self.devices.describe(found, now)["start_at"]
+            taken = shown and datetime.fromisoformat(shown)
+            costs = self._costs(found, shown, now).get("by_start", {})
+            starts = what_if.other_starts(costs, taken, now)
+            house = self.registry.snapshot(now)
+            others_live.extend(n for n in house.live if n.id != found.id)
+
+            def only_at(at: datetime) -> list[ProgramNeed]:
+                due = at + found.program.duration
+                this = found.model_copy(update={"not_before": at, "ready_by": due})
+                return [this if n.id == found.id else n for n in house.live]
+
+            base = only_at(taken) if taken and found.may_start(taken) else house.live
+            allowed = [only_at(at) for at in starts if found.may_start(at)]
+            return [(house.demands, h) for h in (base, *allowed)]
+
+        found = self.devices.find(need, self.clock())
+        before, *plans = await self._imagine(ask)
+        others, answers = [], iter(plans)
+        for at in starts:
+            entry = {"start": iso(at), "ready": iso(at + found.program.duration)}
+            plan = next(answers) if found.may_start(at) else None
+            if plan is None:
+                why = "it may not run then, or would be ready too late"
+            elif isinstance(plan, NoSolution):
+                why = str(plan)
+            else:
+                why = plan.schedule.reasons.get(found.id)
+            if why:
+                entry |= {"fits": False, "reason": why}
+            else:
+                cost = what_if.extra_cost(before, plan)
+                entry |= {"fits": True, "extra_cost": cost}
+                if cost is not None:
+                    entry["moved"] = what_if.moved(before, plan, others_live, iso)
+            others.append(entry)
+        return {"device": found.device, "suggested": shown, "others": others}
 
     def announce(self, device: str, *, source: str, **wishes) -> tuple[dict, bool]:
         """(need, is it new)."""

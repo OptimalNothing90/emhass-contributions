@@ -52,7 +52,7 @@ def _as_json(device: DeviceDefinition) -> dict:
     return device.model_dump(mode="json", exclude_none=True)
 
 
-def _in_short(exc: ValidationError) -> str:
+def in_short(exc: ValidationError) -> str:
     """Where and what, without repeating the input."""
     return "; ".join(
         f"{'.'.join(map(str, e['loc'])) or 'device'}: {e['msg']}" for e in exc.errors()
@@ -133,7 +133,7 @@ class DeviceManager:
                 try:
                     device = DeviceDefinition.model_validate(entry)
                 except ValidationError as exc:
-                    log.error("saved device skipped: %s", _in_short(exc))
+                    log.error("saved device skipped: %s", in_short(exc))
                     continue
                 if device.id in found:
                     raise ValueError(f"device {device.id} is in it twice")
@@ -192,7 +192,7 @@ class DeviceManager:
             try:
                 defn = DeviceDefinition.model_validate(definition | {"id": device_id})
             except ValidationError as exc:
-                raise Invalid(_in_short(exc)) from exc
+                raise Invalid(in_short(exc)) from exc
             runs = {n.id for n in self._registry.program_needs(now)}
             if (
                 device_id in self._reserved
@@ -281,7 +281,7 @@ class DeviceManager:
                     **chain,
                 )
             except ValidationError as exc:
-                raise Invalid(_in_short(exc)) from exc
+                raise Invalid(in_short(exc)) from exc
             if need.latest_start is None:
                 raise Invalid(
                     f"{chosen.id} takes {chosen.duration} and does not fit between "
@@ -329,23 +329,26 @@ class DeviceManager:
         not_before: str | None,
         now: datetime,
     ) -> tuple[datetime | None, datetime]:
-        opens = None
         if ready_by is not None:
-            finish = parse_when(ready_by, now, self._tz)
-        else:
-            rule = match_rule(
-                self._rules if defn.deadline_rules is None else defn.deadline_rules,
-                now,
-                self._tz,
+            return self.times(ready_by, not_before, now)
+        rules = self._rules if defn.deadline_rules is None else defn.deadline_rules
+        rule = match_rule(rules, now, self._tz)
+        if rule is None:
+            raise Invalid(
+                f"device {defn.id} has no deadline rule for this time of day; say "
+                "ready_by"
             )
-            if rule is None:
-                raise Invalid(
-                    f"device {defn.id} has no deadline rule for this time of day; say "
-                    "ready_by"
-                )
-            opens, finish = rule_times(rule, now, self._tz)
+        opens, finish = rule_times(rule, now, self._tz)
         if not_before is not None:
             opens = parse_when(not_before, now, self._tz)
+        return opens, finish
+
+    def times(
+        self, ready_by: str, not_before: str | None, now: datetime
+    ) -> tuple[datetime | None, datetime]:
+        """(not_before, ready_by) as instants, on the household's clock."""
+        opens = parse_when(not_before, now, self._tz) if not_before else None
+        finish = parse_when(ready_by, now, self._tz)
         if finish > now + MAX_AHEAD:
             raise Invalid("ready_by is more than 7 days ahead")
         return opens, finish

@@ -39,6 +39,9 @@ FLEXD_CANONICAL_KEYS = {
     # a shortened first step moves every boundary after it off flexd's grid
     "first_time_step_effective_time",
     "first_time_step_elapsed_import",
+    # by position, and which demand has which is flexd's business (of fixed loads it is
+    # taken over: flexd.fixed_loads)
+    "def_availability",
 }
 
 FLEXD_LEGACY_ALIASES = {

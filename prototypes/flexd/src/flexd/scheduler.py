@@ -9,15 +9,17 @@ import json
 import logging
 import time
 from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import httpx
 
 from flexd.aggregator import build_runtimeparams, grid_anchor
-from flexd.emhass_driver import PlanRejected
+from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.fixed_loads import check_complete
-from flexd.joint import JointPlanner, Proposal, Schedule
+from flexd.joint import JointPlanner, Proposal, Schedule, grid_cost
 from flexd.models import Demand, utcnow
 from flexd.needs import ProgramNeed
 from flexd.plan_check import PlanStartMoved, check_solution, verify_plan_structure
@@ -28,6 +30,39 @@ log = logging.getLogger(__name__)
 
 TOGETHER_S = 0.5  # two machines announced one after the other share a solve
 LIVE_SHARE = 1 / 3  # of a cycle's time that dry runs must leave
+# for all plans one question needs, waiting for a cycle included
+QUESTION_BUDGET_S = 60.0
+
+
+class Solved(NamedTuple):
+    """What the live solve brought; no plan when there is nothing to solve."""
+
+    plan: dict | None
+    mapping: dict
+    schedule: Schedule
+
+
+@dataclass(frozen=True)
+class Imagined:
+    """A plan nobody adopted."""
+
+    records: list[dict]
+    mapping: dict
+    schedule: Schedule
+    step: timedelta
+
+    @property
+    def cost(self) -> float:
+        return grid_cost(self.records, self.step)
+
+    def steps(self, demand_id: str) -> list[tuple[datetime, datetime, float]]:
+        """(start, end, watts) of a demand."""
+        column = f"P_deferrable{self.mapping[demand_id]['slot']}"
+        starts = [datetime.fromisoformat(r["timestamp"]) for r in self.records]
+        return [
+            (at, at + self.step, rec[column])
+            for at, rec in zip(starts, self.records, strict=True)
+        ]
 
 
 class Outdated(PlanRejected):
@@ -93,6 +128,7 @@ class Scheduler:
         self.last_at: datetime | None = None
         self.last_error: PlanRejected | None = None  # tells the kinds of rejected apart
         self._cycle_lock = asyncio.Lock()
+        self._question_lock = asyncio.Lock()
         # for the REST handlers, which run in threads of their own
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -155,16 +191,20 @@ class Scheduler:
 
         until = time.monotonic() + self._budget_s
         demands, house = self._demands_at(now), self._machines_at(now)
+
+        async def solve(demands: list[Demand]) -> Solved:
+            return await self._solve(demands, house, now, until)
+
         if not demands and not house and not self._solve_without_demands:
             return "skipped"
         try:
-            solved = await self._solve_calmly(demands, house, now, until)
+            solved = await self._calmly(solve, demands, house, now)
         except PlanStartMoved as exc:
             # the request crossed a step: windows and forecasts are off by one. Once more
             log.info("%s; solving again", exc)
             self._solved_at = now = later()
             demands, house = self._demands_at(now), self._machines_at(now)
-            solved = await self._solve_calmly(demands, house, now, until)
+            solved = await self._calmly(solve, demands, house, now)
         plan, mapping, schedule = solved
         # the plan before was served until this moment, and is credited until then
         switch_at = later()
@@ -193,7 +233,7 @@ class Scheduler:
         return grid_anchor(now, self._timestep_min, self._ts_round)
 
     def _machines_at(self, now: datetime) -> list[ProgramNeed]:
-        return [n for n in self._registry.program_needs(now) if n.is_live]
+        return self._registry.snapshot(now).live
 
     def _check_still_asked(self, demands: list, house: list, now: datetime) -> None:
         """Drop a result for a house that is not this one any more: a machine changed, or
@@ -211,23 +251,21 @@ class Scheduler:
                 "planning again"
             )
 
-    async def _solve_calmly(
-        self, demands: list[Demand], house: list, now: datetime, until: float
-    ) -> tuple[dict | None, dict, Schedule]:
-        """_solve() with the beginning step of steady demands as announced, unless that
-        costs the house its plan or a machine its place."""
+    async def _calmly(self, solve, demands: list[Demand], house: list, now: datetime):
+        """solve(demands) with the beginning step of steady demands as announced, unless
+        that costs the house its plan or a machine its place."""
         held = [self._as_announced(d, now) for d in demands]
         if held != demands:
             ahead = self._anchor(now) + self._horizon * self._step
             try:
-                solved = await self._solve(held, house, now, until)
-                if not self._left_out(solved[2], house, ahead):
+                solved = await solve(held)
+                if not self._left_out(solved.schedule, house, ahead):
                     return solved
             except PlanStartMoved:
                 raise
             except PlanRejected as exc:
                 log.info("solving without what was announced: %s", exc)
-        return await self._solve(demands, house, now, until)
+        return await solve(demands)
 
     @staticmethod
     def _left_out(schedule: Schedule, house: list, ahead: datetime) -> bool:
@@ -259,13 +297,8 @@ class Scheduler:
                 return d.model_copy(update={"window_start": opens})
         return d
 
-    async def _solve(
-        self, demands: list, house: list, now: datetime, until: float
-    ) -> tuple[dict | None, dict, Schedule]:
-        """(plan, mapping, start times), checked against what was submitted. No plan when
-        there is nothing to solve. Raises PlanRejected."""
-        extra = await self._fresh_extra(now)
-        anchor = self._anchor(now)
+    def _builder(self, demands: list[Demand], now: datetime, extra: dict):
+        """(sequences, groups) -> (payload, mapping) for these demands and forecasts."""
 
         def build(sequences, groups):
             try:
@@ -283,6 +316,53 @@ class Scheduler:
             except ValueError as exc:  # more than EMHASS takes in one request
                 raise PlanRejected(str(exc)) from exc
 
+        return build
+
+    async def imagine(
+        self, ask: Callable[[datetime], list[tuple[list[Demand], list[ProgramNeed]]]]
+    ) -> list["Imagined | NoSolution"]:
+        """What EMHASS would plan for each of the houses `ask` names, all with the same
+        clock and forecasts. Nothing is adopted or written. One question at a time; a
+        cycle gets in between two of its houses, because EMHASS has room for one dry run.
+        TimeoutError when the answer, waiting included, takes too long."""
+        async with asyncio.timeout(QUESTION_BUDGET_S), self._question_lock:
+            until, planner = time.monotonic() + QUESTION_BUDGET_S, None
+            found: list[Imagined | NoSolution] = []
+            houses: list | None = None
+            while houses is None or houses:
+                async with self._cycle_lock:
+                    if houses is None:  # not before it is its turn
+                        now = self._clock()
+                        houses, extra = ask(now), await self._fresh_extra(now)
+                        planner = self.planner.for_a_question()
+                    demands, house = houses.pop(0)
+
+                    async def solve(demands: list[Demand], house=house) -> Imagined:
+                        best, *_ = await planner.plan(
+                            house,
+                            now=now,
+                            anchor=self._anchor(now),
+                            build=self._builder(demands, now, extra),
+                            until=until,
+                            solve_anyway=True,
+                        )
+                        if planner.unanswered is not None:
+                            raise planner.unanswered
+                        return Imagined(*best.answer, best.schedule, self._step)
+
+                    try:
+                        found.append(await self._calmly(solve, demands, house, now))
+                    except NoSolution as exc:
+                        found.append(exc)
+            return found
+
+    async def _solve(
+        self, demands: list, house: list, now: datetime, until: float
+    ) -> Solved:
+        """(plan, mapping, start times), checked against what was submitted. No plan when
+        there is nothing to solve. Raises PlanRejected."""
+        extra = await self._fresh_extra(now)
+        anchor, build = self._anchor(now), self._builder(demands, now, extra)
         proposals = await self.planner.plan(
             house,
             now=now,
@@ -293,10 +373,10 @@ class Scheduler:
         )
         for number, proposal in enumerate(proposals, start=1):
             if not (demands or proposal.sequences or self._solve_without_demands):
-                return None, {}, proposal.schedule
+                return Solved(None, {}, proposal.schedule)
             try:
                 plan, mapping = await self._solve_live(build, proposal, anchor, until)
-                return plan, mapping, proposal.schedule
+                return Solved(plan, mapping, proposal.schedule)
             except PlanStartMoved:
                 raise
             except PlanRejected as exc:

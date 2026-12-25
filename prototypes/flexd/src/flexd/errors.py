@@ -18,6 +18,12 @@ class Unknown(Refused, KeyError):
         return str(self.args[0])
 
 
+class NoAnswer(Refused):
+    """EMHASS or the forecasts are not there; the same question may work later."""
+
+    status = 503
+
+
 class Conflict(Refused):
     """It makes sense, but not now or not for this client."""
 

@@ -70,6 +70,19 @@ def _instant(value: object) -> datetime | None:
         return None
 
 
+async def _post(client: httpx.AsyncClient, url: str, body: dict) -> httpx.Response:
+    """Once more after a while when EMHASS is busy with another run."""
+    resp = await client.post(url, json=body)
+    if resp.status_code != 429:
+        return resp
+    try:
+        pause = float(resp.headers.get("Retry-After", 1))
+    except ValueError:
+        pause = 1.0
+    await asyncio.sleep(min(max(pause, 0.0), MAX_RETRY_AFTER_S))
+    return await client.post(url, json=body)
+
+
 class EmhassDriver:
     def __init__(self, base_url: str, *, token: str | None = None):
         self._base = base_url.rstrip("/")
@@ -143,9 +156,8 @@ class EmhassDriver:
             run_before = await self._get(client, "last-run")
             plan_before = await self._get(client, "plan")
             for attempt in (1, 2):
-                resp = await client.post(
-                    f"{self._base}/action/{ACTION}", json=runtimeparams
-                )
+                url = f"{self._base}/action/{ACTION}"
+                resp = await _post(client, url, runtimeparams)
                 self._check_token_accepted(resp)
                 run = await self._get(client, "last-run")
                 if resp.status_code == 400 and run != run_before:
@@ -195,14 +207,7 @@ class EmhassDriver:
                 timeout=httpx.Timeout(timeout_s, connect=10.0), headers=self._headers
             ) as client,
         ):
-            resp = await client.post(url, json=runtimeparams)
-            if resp.status_code == 429:  # one dry run at a time on an EMHASS
-                try:
-                    pause = float(resp.headers.get("Retry-After", 1))
-                except ValueError:
-                    pause = 1.0
-                await asyncio.sleep(min(max(pause, 0.0), MAX_RETRY_AFTER_S))
-                resp = await client.post(url, json=runtimeparams)
+            resp = await _post(client, url, runtimeparams)
         self._check_token_accepted(resp)
         if resp.status_code == 404:
             raise PlanRejected("this EMHASS has no dry run; it needs v0.18.7 or later")

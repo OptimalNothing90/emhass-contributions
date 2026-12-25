@@ -193,6 +193,40 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             ),
         }
 
+    @tool(READS)
+    async def what_if(
+        energy_wh: float,
+        power_w: Annotated[float, Field(description="the most it can draw")],
+        ready_by: str,
+        not_before: When = None,
+        instead_of: Annotated[
+            str | None, Field(description="id of the energy need this would replace")
+        ] = None,
+    ) -> dict:
+        """What the plan would be with this much energy more by that time, for example a
+        car: when, at what extra cost, and what would move. Changes nothing."""
+        at = actions.clock()
+        found = await actions.what_if_energy(
+            energy_wh=energy_wh,
+            power_w=power_w,
+            ready_by=ready_by,
+            not_before=not_before,
+            instead_of=instead_of,
+        )
+        for slot in found.get("slots", []):
+            slot["start"] = in_words(slot["start"], at)
+        return found
+
+    @tool(READS)
+    async def choices(device: Device) -> dict:
+        """A few other starts for a machine that waits, and now, with what the house pays more
+        than at the suggested one. Use it when that time does not suit; the costs in
+        explain are estimates for one run."""
+        at, found = actions.clock(), await actions.choices(device)
+        for other in found["others"]:
+            other["start"] = in_words(other["start"], at)
+        return found
+
     @tool(CHANGES)
     async def announce(
         device: Device,
