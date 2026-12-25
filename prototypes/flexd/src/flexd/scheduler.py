@@ -14,6 +14,7 @@ import httpx
 
 from flexd.aggregator import build_runtimeparams, grid_anchor
 from flexd.emhass_driver import PlanRejected
+from flexd.fixed_loads import check_complete
 from flexd.models import utcnow
 from flexd.plan_view import verify_plan_structure
 from flexd.runtime_params import MAX_ERROR_BODY_CHARS, StaleInputs
@@ -40,6 +41,8 @@ class Scheduler:
         ts_round: str = "nearest",
         cycle_offset_s: float = 5.0,
         map_min_power: bool = False,
+        fixed_loads: int = 0,
+        solve_without_demands: bool = False,
     ):
         self._registry = registry
         self._driver = driver
@@ -61,6 +64,8 @@ class Scheduler:
         self._clock_injected = clock is not None
         self._ts_round = ts_round  # grid anchor rule, must equal EMHASS method_ts_round
         self._map_min_power = map_min_power  # see aggregator.build_runtimeparams
+        self._fixed_loads = fixed_loads  # see flexd.fixed_loads
+        self._solve_without_demands = solve_without_demands
         # run_forever fires this many seconds after each grid boundary
         self.cycle_offset_s = float(cycle_offset_s)
         self.debounce_s = 10.0
@@ -98,7 +103,7 @@ class Scheduler:
             demands = self._registry.list_active(now=now)
             payload = None
             reason = None
-            if not demands:
+            if not demands and not self._solve_without_demands:
                 result = "skipped"
             else:
                 try:
@@ -110,6 +115,7 @@ class Scheduler:
                         horizon_steps=self._horizon,
                         ts_round=self._ts_round,
                         map_min_power=self._map_min_power,
+                        fixed_loads=self._fixed_loads,
                     )
                     plan = await self._driver.run_cycle(
                         payload,
@@ -185,11 +191,18 @@ class Scheduler:
         """Static extra_runtime_params under the provider document (provider wins);
         raises StaleInputs. flexd's own keys are filtered by build_runtimeparams."""
         if self._provider is None:
-            return self._extra
-        # the same step 0 build_runtimeparams anchors on
-        first_step = grid_anchor(now, self._timestep_min, self._ts_round)
-        fresh = await self._provider.fetch(now=now, first_step_start=first_step)
-        return {**self._extra, **fresh}
+            extra = self._extra
+        else:
+            # the same step 0 build_runtimeparams anchors on
+            first_step = grid_anchor(now, self._timestep_min, self._ts_round)
+            fresh = await self._provider.fetch(now=now, first_step_start=first_step)
+            extra = {**self._extra, **fresh}
+        if self._fixed_loads:
+            try:
+                check_complete(extra, self._fixed_loads, min_power=self._map_min_power)
+            except ValueError as exc:
+                raise StaleInputs(str(exc)) from exc
+        return extra
 
     def _write_crumb(
         self, now: datetime, payload: dict | None, result: str, reason: str | None

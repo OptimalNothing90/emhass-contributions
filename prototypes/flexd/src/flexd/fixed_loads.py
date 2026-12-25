@@ -1,0 +1,89 @@
+"""Loads EMHASS already plans without flexd (heat pump, hot water), as the first slots.
+
+`fixed_loads: N` in flexd.yaml says how many there are. Their per-load lists use EMHASS's
+own key names and come from extra_runtime_params or, per solve, from the provider
+document. flexd keeps them as slots 0..N-1 and appends its demands behind them.
+
+EMHASS pads a short per-load list with its default and only logs that, so a wrong length
+would plan the house with invented values. Here it is an error.
+"""
+
+# What flexd appends per demand to a list it does not compute itself. Values are EMHASS's
+# own neutral defaults (v0.21.0: utils.DEF_LOAD_ARRAY_PARAMS, passing_data.md).
+APPENDED = {
+    "minimum_power_of_deferrable_loads": 0,
+    "overhead_power_of_deferrable_loads": 0,
+    "def_load_config": {},
+    "is_electric_load": True,
+    "cost_forecast_per_deferrable_load": None,
+    "set_deferrable_load_single_constant": False,
+    "set_deferrable_startup_penalty": 0,
+    "deferrable_power_change_cost": 0,
+    "deferrable_load_max_cost": 0,
+    "set_deferrable_max_startups": 0,
+    "def_minimum_on_time": 0,
+    "def_minimum_off_time": 0,
+    "def_availability": None,
+    "def_current_state": False,
+    "def_current_on_timesteps": 0,
+    "def_current_off_timesteps": 0,
+    "def_current_operating_timesteps": 0,
+    "def_previous_power": 0,
+    "def_previous_power_valid": False,
+}
+# Read by index and only for thermal loads: the length is checked, nothing is appended.
+CHECKED_ONLY = {"heater_desired_temperatures", "heater_start_temperatures"}
+# flexd sends these for its demands, so EMHASS never falls back to its saved settings:
+# without a value for the fixed loads their configuration would be lost.
+REQUIRED = (
+    "nominal_power_of_deferrable_loads",
+    "operating_hours_of_each_deferrable_load",
+    "treat_deferrable_load_as_semi_cont",
+    "start_timesteps_of_each_deferrable_load",
+    "end_timesteps_of_each_deferrable_load",
+)
+# sent too, but a runtime-only key: absent means "not running", the same as 0
+OPTIONAL = {"def_current_power"}
+PER_LOAD_KEYS = {*APPENDED, *CHECKED_ONLY, *REQUIRED, *OPTIONAL}
+
+_TIMESTEPS = "operating_timesteps_of_each_deferrable_load"
+LEGACY_NAMES = {
+    "P_deferrable_nom": "nominal_power_of_deferrable_loads",
+    "def_total_hours": "operating_hours_of_each_deferrable_load",
+    "def_start_timestep": "start_timesteps_of_each_deferrable_load",
+    "def_end_timestep": "end_timesteps_of_each_deferrable_load",
+    "treat_def_as_semi_cont": "treat_deferrable_load_as_semi_cont",
+    "set_def_constant": "set_deferrable_load_single_constant",
+    "def_start_penalty": "set_deferrable_startup_penalty",
+}
+
+
+def check_lists(params: dict, count: int) -> None:
+    """Raise ValueError when a per-load list in `params` does not describe exactly
+    `count` loads. Lists that are absent are not judged here."""
+    for key, value in params.items():
+        if key in LEGACY_NAMES:
+            raise ValueError(f"{key}: use the name {LEGACY_NAMES[key]}")
+        if key == _TIMESTEPS:
+            # EMHASS zeroes the hours of every load once this key is present
+            raise ValueError(f"{key}: use operating_hours_of_each_deferrable_load")
+        if key not in PER_LOAD_KEYS:
+            continue
+        if not isinstance(value, list):
+            raise ValueError(
+                f"{key} must be a list with one entry per fixed load, "
+                f"got {type(value).__name__}"
+            )
+        if len(value) != count:
+            raise ValueError(f"{key} has {len(value)} entries, fixed_loads is {count}")
+
+
+def check_complete(params: dict, count: int, *, min_power: bool) -> None:
+    """check_lists, plus: every list flexd sends itself has values for the fixed loads."""
+    check_lists(params, count)
+    required = REQUIRED + (("minimum_power_of_deferrable_loads",) if min_power else ())
+    missing = [key for key in required if key not in params]
+    if missing:
+        raise ValueError(
+            f"fixed_loads is {count}, but nothing describes them in {', '.join(missing)}"
+        )

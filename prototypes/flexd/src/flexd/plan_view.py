@@ -60,15 +60,15 @@ def verify_plan_structure(plan: dict, mapping: dict, timestep: timedelta) -> Non
 
     - every record is an object with an aware ISO timestamp;
     - consecutive timestamps are exactly one configured timestep apart;
-    - every submitted slot 0..N-1 has a finite numeric P_deferrable{slot} in every
-      record;
+    - every demand's slot has a finite numeric P_deferrable{slot} in every record
+      (slots of fixed loads are EMHASS's business and are not read);
     - record 0 sits on the mapping's anchor, one step either way allowed (the
       rounding-boundary limit documented in aggregator.grid_anchor).
     """
     records = plan.get("plan")
     if not isinstance(records, list) or not records:
         raise PlanStructureError("plan carries no records for the submitted loads")
-    keys = [f"P_deferrable{slot}" for slot in range(len(mapping))]
+    keys = [f"P_deferrable{entry['slot']}" for entry in mapping.values()]
     previous: datetime | None = None
     for i, rec in enumerate(records):
         if not isinstance(rec, dict):
@@ -90,7 +90,7 @@ def verify_plan_structure(plan: dict, mapping: dict, timestep: timedelta) -> Non
         for key in keys:
             if key not in rec:
                 raise PlanStructureError(
-                    f"plan record {i} lacks {key}; {len(mapping)} loads were submitted"
+                    f"plan record {i} lacks {key}; {len(mapping)} demands were submitted"
                 )
             value = rec[key]
             if (

@@ -6,7 +6,8 @@
 services:
   flexd:
     volumes:
-      - ./tests/e2e/flexd.e2e.yaml:/config/flexd.yaml:ro
+      # test_compose_smoke.sh sets the variable for the shared-instance phases
+      - ./tests/e2e/${E2E_FLEXD_CONFIG:-flexd.e2e.yaml}:/config/flexd.yaml:ro
       - flexd-data:/data
     environment:
       # test_compose_smoke.sh sets the variable for its wrong-token phase
