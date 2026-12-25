@@ -253,19 +253,35 @@ class DeviceManager:
         program: str | None = None,
         ready_by: str | None = None,
         not_before: str | None = None,
+        after: str | None = None,
+        transfer_min: float | None = None,
     ) -> tuple[ProgramNeed, bool]:
-        """(need, is it new). Times are ISO 8601 with an offset or HH:MM. While the device
-        has a need that has not ended, pressing again changes nothing."""
+        """(need, is it new). Times are ISO 8601 with an offset or HH:MM. `after`: it is
+        loaded with what comes out of that device or need, `transfer_min` later. While the
+        device has a need that has not ended, pressing again changes nothing."""
         with self._changing(now):
             defn = self._device(device_id)
             chosen = self._program(defn, program)
+            first = after and self._before(device_id, after, now)
             last = self._newest(device_id, now)
             if last is not None and last.is_live:
                 return last, False
             opens, finish = self._times(defn, ready_by, not_before, now)
-            need = self._new(
-                defn, chosen, source, now, ready_by=finish, not_before=opens
-            )
+            chain = {"after": first or None}
+            if transfer_min is not None:
+                chain["transfer_min"] = transfer_min
+            try:
+                need = self._new(
+                    defn,
+                    chosen,
+                    source,
+                    now,
+                    ready_by=finish,
+                    not_before=opens,
+                    **chain,
+                )
+            except ValidationError as exc:
+                raise Invalid(_in_short(exc)) from exc
             if need.latest_start is None:
                 raise Invalid(
                     f"{chosen.id} takes {chosen.duration} and does not fit between "
@@ -277,6 +293,18 @@ class DeviceManager:
                 if last.ready_by == need.ready_by:
                     return last, False  # pressed again, and still too late
             return self._registry.add_program_need(need, now, self._defs), True
+
+    def _before(self, device_id: str, target: str, now: datetime) -> str:
+        """The id of the need that has to be over first."""
+        need = first = self._require(target, now)
+        if first.state in (State.CANCELLED, State.MISSED):
+            raise Invalid(f"{first.device} was {first.state}; announce it first")
+        house = {n.id: n for n in self._registry.program_needs(now)}
+        while need is not None:
+            if need.device == device_id and (need.is_live or need is first):
+                raise Invalid(f"{device_id} would wait for itself")
+            need = house.get(need.after)
+        return first.id
 
     def _device(self, device_id: str) -> DeviceDefinition:
         try:
@@ -495,9 +523,8 @@ class DeviceManager:
             return False
         if at is not None:
             return abs(at - need.actual_start) <= JUST_NOW
-        by_clock = need.state is State.DONE and need.ended_at == need.end
         return need.state is State.RUNNING or (
-            by_clock and now - need.end < STILL_THE_SAME
+            need.ended_by_clock and now - need.end < STILL_THE_SAME
         )
 
     def done(self, target: str, *, now: datetime) -> ProgramNeed:
@@ -505,13 +532,15 @@ class DeviceManager:
             need = self._require(target, now)
             if need.state is State.CANCELLED:
                 raise Conflict(f"{need.id} is cancelled")
-            if need.state is State.DONE and not need.execution_unknown:
+            if need.state is State.DONE and not need.ended_by_clock:
                 return need
+            # after its time was up it has taken longer, and what waits for it waits too
             return self._registry.update_program_need(
                 need.id,
                 now,
                 state=State.DONE,
-                ended_at=need.ended_at or now,
+                ended_at=now,
+                reported_done=True,
                 execution_unknown=False,
             )
 
@@ -567,6 +596,8 @@ class DeviceManager:
         """`times` from _start_times; an answer about several needs has to read them once,
         so that all are from one plan."""
         program, latest = need.program, need.latest_start
+        if need.due and need.latest_useful >= max(now, need.earliest or now):
+            latest = need.latest_useful
         if times is None:
             times = self._start_times(self._registry.program_needs(now), now)
         start, reason = times.get(need.id) or (
@@ -585,6 +616,9 @@ class DeviceManager:
             "latest_start": self.iso(latest),
             "ready_by": self.iso(need.ready_by),
             "not_before": self.iso(need.not_before),
+            "after": need.after,
+            # its start holds only when this device is done by then and it is loaded
+            "waits_for": need.waits_for,
             "chosen_start": self.iso(need.chosen_start),
             "actual_start": self.iso(need.actual_start),
             "misses_ready_by": need.misses_ready_by,

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from flexd.errors import Conflict, Unknown
 from flexd.models import Demand, utcnow
-from flexd.needs import ProgramNeed, State, settle
+from flexd.needs import ProgramNeed, State, linked, settle
 from flexd.storage import read_json, write_json
 
 log = logging.getLogger(__name__)
@@ -137,7 +137,9 @@ class Registry:
                 for d in self._demands.values()
             ],
             "program_needs": [
-                n.model_dump(mode="json") for n in self._programs.values()
+                # without defaults: a version before a field can still read the file
+                n.model_dump(mode="json", exclude_defaults=True)
+                for n in self._programs.values()
             ],
             "generation": self._generation,
             "next_revision": self._next_revision,
@@ -306,7 +308,7 @@ class Registry:
         with self._lock:
             now = now or utcnow()
             demands = self._active(now)
-            programs = self._settled(now)
+            programs = linked(self._settled(now))
             planned = (
                 [d.wanted for d in demands],
                 [n.planned for n in programs if n.is_live],
@@ -341,7 +343,7 @@ class Registry:
             need = need.model_copy(update={"id": new_id, "revision": revision})
             self._programs[need.id] = need
             self._save()
-            return settle(need, now)
+            return self._program_at(need.id, now)
 
     def update_program_need(
         self, need_id: str, now: datetime, **changes
@@ -355,7 +357,10 @@ class Registry:
             if updated != need:
                 self._programs[need_id] = updated
                 self._save()
-            return settle(updated, now)
+            return self._program_at(need_id, now)
+
+    def _program_at(self, need_id: str, now: datetime) -> ProgramNeed:
+        return next(n for n in linked(self._settled(now)) if n.id == need_id)
 
     # -- pending retained-topic clears ---------------------------------------
     def _queue_clear(self, ids) -> None:

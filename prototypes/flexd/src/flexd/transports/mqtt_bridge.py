@@ -18,10 +18,13 @@ from flexd.actions import Actions
 from flexd.config import MqttConfig, secret
 from flexd.errors import Invalid, Refused, Unknown
 from flexd.models import CONFIG, Demand, utcnow
+from flexd.needs import JUST_NOW
+from flexd.transports.rest_api import Announce, Running
 
 log = logging.getLogger(__name__)
 
 RETRY_S = 10.0
+DEVICE_LEAVES = ("start_at", "latest_start", "waits_for")
 
 
 def _json_object(payload: str) -> dict:
@@ -48,11 +51,12 @@ class MqttBridge:
         self._sending = asyncio.Lock()
         self._timer: asyncio.Task | None = None
         self._state: str | None = None  # the state word last sent
+        self._devices: dict[tuple[str, str], str] = {}  # what was last sent
 
     # -- intake ---------------------------------------------------------------
     async def handle_message(self, topic: str, payload: str) -> None:
-        """{base}/{demands|templates}/{source}/{id}/{action}. A refusal is answered on
-        .../error."""
+        """{base}/{demands|templates|devices}/{source}/{id}/{action}. A refusal is
+        answered on .../error."""
         prefix = self._base + "/"  # may have segments of its own
         parts = topic.removeprefix(prefix).split("/")
         action = self._INTAKE.get((parts[0], parts[-1]))
@@ -62,6 +66,9 @@ class MqttBridge:
         kind, source, name, _ = parts
         try:
             await action(self, source, name, payload)
+            if kind == "devices":
+                async with self._sending:
+                    await self._send_devices()
         except (Refused, ValueError) as exc:
             await self._client.publish(
                 f"{self._base}/{kind}/{source}/{name}/error",
@@ -72,12 +79,22 @@ class MqttBridge:
     async def subscribe(self) -> None:
         for kind, action in self._INTAKE:
             await self._client.subscribe(f"{self._base}/{kind}/+/+/{action}")
+        # what the broker still has of machines that are gone
+        await self._client.subscribe(f"{self._base}/plan/devices/+/phase")
 
     async def listen(self) -> None:
         async for message in self._client.messages:
             payload = message.payload.decode("utf-8", "replace")
+            topic = str(message.topic)
             try:
-                await self.handle_message(str(message.topic), payload)
+                if topic.startswith(f"{self._base}/plan/devices/"):
+                    if message.retain and payload:
+                        await self._clear_unknown(topic.split("/")[-2])
+                elif message.retain and topic.startswith(f"{self._base}/devices/"):
+                    # said once, long ago perhaps: it must not start a second run
+                    log.warning("%s is retained and ignored; send it without", topic)
+                else:
+                    await self.handle_message(topic, payload)
             except Exception:
                 log.exception("mqtt message handling failed; continuing")
 
@@ -100,11 +117,35 @@ class MqttBridge:
     async def _start(self, source: str, template_id: str, payload: str) -> None:
         self._actions.start_template(template_id, source)
 
+    # -- machines: the bodies are REST's, `source` comes from the topic
+    async def _announce(self, source: str, device: str, payload: str) -> None:
+        body = Announce(**(_json_object(payload or "{}") | {"source": source}))
+        self._actions.announce(device, **body.model_dump())
+
+    async def _set_start(self, source: str, device: str, payload: str) -> None:
+        """The bare time: HH:MM, ISO 8601 or `now`."""
+        self._actions.set_start(device, payload.strip())
+
+    async def _running(self, source: str, device: str, payload: str) -> None:
+        body = Running(**(_json_object(payload or "{}") | {"source": source}))
+        self._actions.running(device, **body.model_dump())
+
+    async def _done(self, source: str, device: str, payload: str) -> None:
+        self._actions.done(device)
+
+    async def _cancel(self, source: str, device: str, payload: str) -> None:
+        self._actions.cancel(device)
+
     _INTAKE = {
         ("demands", "set"): _set,
         ("demands", "refresh"): _refresh,
         ("demands", "delete"): _delete,
         ("templates", "start"): _start,
+        ("devices", "announce"): _announce,
+        ("devices", "set"): _set_start,
+        ("devices", "running"): _running,
+        ("devices", "done"): _done,
+        ("devices", "cancel"): _cancel,
     }
 
     # -- publish ----------------------------------------------------------------
@@ -146,7 +187,7 @@ class MqttBridge:
         )
 
     async def _send_demands(self, pinned: datetime | None = None) -> None:
-        """Current values of every demand. The caller holds the lock: the values are read
+        """Current values of every demand, and the machines. The caller holds the lock: the values are read
         and sent in one go, so an older ON can never follow a newer OFF.
 
         A timer sends them again at the next change the plan itself holds (a slot with
@@ -154,6 +195,13 @@ class MqttBridge:
         for the next cycle."""
         now = pinned or utcnow()
         changes = [self._view.usable_until] if self._view.usable(now) else []
+        devices = self._actions.list_devices()
+        for device in devices:  # its phase changes by the clock
+            times = device["need"] or {}
+            given = (times.get(k) for k in ("start_at", "latest_start", "ready_at"))
+            for at in map(datetime.fromisoformat, filter(None, given)):
+                # a start nobody has reported becomes doubtful a little later
+                changes += [t for t in (at, at + JUST_NOW) if t > now]
         active = self._registry.list_active(now=now)
         for demand in active:
             # same gate as the HTTP reads: a demand registered after the adopted
@@ -194,6 +242,31 @@ class MqttBridge:
         self._timer = None
         if changes and pinned is None:
             self._timer = asyncio.create_task(self._send_again(min(changes)))
+        await self._send_devices(devices)
+
+    async def _send_devices(self, devices: list[dict] | None = None) -> None:
+        """The newest need of every machine, as REST describes it, and the values an
+        automation needs on their own. Only what is new is sent. The caller holds the
+        lock."""
+        values = {}
+        for device in devices or self._actions.list_devices():
+            need = device["need"]
+            leaves = {"phase": need["phase"] if need else "none"}
+            leaves |= {k: need and need[k] for k in DEVICE_LEAVES}
+            leaves["need"] = need and json.dumps(need)
+            values |= {(device["id"], leaf): v or "" for leaf, v in leaves.items()}
+        gone = dict.fromkeys(self._devices.keys() - values.keys(), "")
+        for (name, leaf), value in (values | gone).items():
+            if self._devices.get((name, leaf)) != value:
+                topic = f"{self._base}/plan/devices/{name}/{leaf}"
+                await self._client.publish(topic, value, retain=True)
+        self._devices = values
+
+    async def _clear_unknown(self, name: str) -> None:
+        if name not in {d["id"] for d in self._actions.list_devices()}:
+            for leaf in ("phase", *DEVICE_LEAVES, "need"):
+                topic = f"{self._base}/plan/devices/{name}/{leaf}"
+                await self._client.publish(topic, "", retain=True)
 
     async def _send_again(self, at: datetime) -> None:
         # past the end, not a hair before it

@@ -8,7 +8,7 @@ import math
 from collections.abc import Sequence as Many
 from datetime import datetime, timedelta
 
-from flexd.aggregator import PowerGroup, Sequence
+from flexd.aggregator import FLOOR_W, PowerGroup, Sequence
 from flexd.emhass_driver import (
     DEGRADED,
     SOUND,
@@ -145,9 +145,13 @@ def check_solution(
         drawing.append((demand_id, [rec[column] for rec in records]))
     for group in (g.with_floor(sequences) for g in groups):
         members = [w for i, w in drawing if i in group.members]
-        for k, drawn in enumerate(map(sum, zip(*members, strict=True))):
-            if group.is_exceeded(drawn, k):
-                raise NoSolution(f"{group.id} would draw {drawn:.0f} W")
+        for k, drawn in enumerate(zip(*members, strict=True)):
+            if group.is_exceeded(sum(drawn), k):
+                raise NoSolution(f"{group.id} would draw {sum(drawn):.0f} W")
+        machines = [w for i, w in watts.items() if i in group.members]
+        for drawn in zip(*machines, strict=True) if group.one_at_a_time else ():
+            if sum(w >= FLOOR_W / 2 for w in drawn) > 1:
+                raise NoSolution(f"two of {group.id} would run at a time")
     return found
 
 

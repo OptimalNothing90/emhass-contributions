@@ -91,10 +91,21 @@ def reasons(need: dict, costs: dict, limits: list[dict]) -> list[str]:
         said.append(
             f"To be ready by {need['ready_by']} it has to start by {need['latest_start']}"
         )
+    if need["waits_for"]:
+        said.insert(
+            0,
+            f"It waits for {need['waits_for']}: the time holds when that is done by then "
+            "and the machine is loaded",
+        )
     for limit in limits:
+        others = ", ".join(limit["with"]) or "nobody"
+        if limit["one_at_a_time"]:
+            said.append(f"It never runs at the same time as {others}")
+        if limit["max_power_w"] is None:
+            continue
         said.append(
             f"It shares the limit {limit['id']} ({limit['max_power_w']:.0f} W) with "
-            f"{', '.join(limit['with']) or 'nobody'}"
+            f"{others}"
         )
     if need["estimate"]:
         said.append("Its program is an estimate, so are cost and power")

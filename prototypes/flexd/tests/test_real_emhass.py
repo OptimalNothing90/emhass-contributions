@@ -197,3 +197,22 @@ def test_a_demand_stays_out_of_its_quiet_windows(tmp_path):
     assert sum(watts) / 4 == pytest.approx(6000, abs=2)
     assert watts[1] == watts[3] == 0 and not any(watts[5:])
     assert all(w == 0 or w > 4100 for w in watts)
+
+
+def test_washer_then_dryer_and_one_at_a_time(tmp_path):
+    """The dryer waits, and a short machine that shares the plug never runs in the pause of
+    the washer, whatever the hours cost."""
+    machines = [
+        device("washer", [2000, 0, 0, 900]),
+        device("dryer", [2500] * 4),
+        device("pump", [500]),
+    ]
+    alone = {"id": "plug", "one_at_a_time": True, "members": ["washer", "pump"]}
+    house = House(tmp_path, machines, solver=Real(), power_groups=[alone])
+    house.announce("washer", "pump", ready_by="10:00")
+    house.announce("dryer", ready_by="10:15", after="washer")
+    assert house.cycle() == "ok"
+    runs = house.runs()
+    assert set(runs) == {"washer", "dryer", "pump"}
+    assert runs["dryer"][0] >= runs["washer"][1] + timedelta(minutes=15)
+    assert runs["pump"][1] <= runs["washer"][0] or runs["pump"][0] >= runs["washer"][1]

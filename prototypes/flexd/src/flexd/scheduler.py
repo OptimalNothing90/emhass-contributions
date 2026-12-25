@@ -221,17 +221,25 @@ class Scheduler:
             ahead = self._anchor(now) + self._horizon * self._step
             try:
                 solved = await self._solve(held, house, now, until)
-                starts = solved[2].starts
-                if all(
-                    n.id in starts or n.is_fixed or n.latest_start >= ahead
-                    for n in house
-                ):
+                if not self._left_out(solved[2], house, ahead):
                     return solved
             except PlanStartMoved:
                 raise
             except PlanRejected as exc:
                 log.info("solving without what was announced: %s", exc)
         return await self._solve(demands, house, now, until)
+
+    @staticmethod
+    def _left_out(schedule: Schedule, house: list, ahead: datetime) -> bool:
+        """Is a machine without a time that could have one?"""
+        hopeless: set[str] = set()
+        for n in house:  # in order of announcement: who is waited for comes first
+            no_moment = n.latest_start is None or n.latest_start >= ahead
+            if n.blocked or no_moment or n.after in hopeless:
+                hopeless.add(n.id)
+            elif not n.is_fixed and n.id not in schedule.starts:
+                return True
+        return False
 
     def _as_announced(self, d: Demand, now: datetime) -> Demand:
         steady = d.steady and d.course_w is None

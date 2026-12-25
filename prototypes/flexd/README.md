@@ -195,6 +195,9 @@ Behaviour that changes for existing installations:
 - flexd answers at `/mcp` for agents ([guide](docs/clients/agents.md)), behind the same token and host checks as
   the REST API.
 
+- Machines: `after` lets the dryer wait for the washer, `one_at_a_time` keeps the members of a power group apart, and
+  MQTT knows machines ([guide](docs/devices.md)). A need also has `after` and `waits_for`. `done` after the time was up
+  now counts as the end.
 - A demand can carry `course_w`, the watts it draws whatever anybody plans, in equal parts from `window_start` to
   `deadline`. `steady: true` is for a client that asks only every few minutes: a new plan does not change the step
   that begins, unless there is no other way. flexd uses both for evcc.

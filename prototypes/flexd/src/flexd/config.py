@@ -220,13 +220,21 @@ class DeviceDefinition(BaseModel):
 
 class PowerGroupConfig(BaseModel):
     """Loads that together must not draw more than `max_power_w`, on the average of each
-    step. A planning rule: it protects no circuit."""
+    step, or devices of which only one runs at a time. A planning rule: it protects no
+    circuit."""
 
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(pattern=ID_PATTERN)
-    max_power_w: float = Field(gt=0, le=MAX_POWER_W)
+    max_power_w: float | None = Field(default=None, gt=0, le=MAX_POWER_W)
+    one_at_a_time: bool = False
     members: list[str] = Field(min_length=1)  # ids of devices or demands
+
+    @model_validator(mode="after")
+    def _says_something(self):
+        if self.max_power_w is None and not self.one_at_a_time:
+            raise ValueError(f"{self.id}: give max_power_w or one_at_a_time: true")
+        return self
 
 
 class RuntimeParamsProviderConfig(BaseModel):
@@ -547,6 +555,12 @@ def _check_power_groups(cfg: FlexdConfig) -> None:
         if group.id in seen:
             raise ValueError(f"duplicate power group id {group.id!r}")
         seen.add(group.id)
+        others = {d.id for d in (*cfg.standing_demands, *cfg.templates)}
+        if group.one_at_a_time and (wrong := others & {*group.members}):
+            raise ValueError(
+                f"power group {group.id}: one_at_a_time is for devices, not for "
+                f"{', '.join(sorted(wrong))}"
+            )
         for member in group.members:
             if member not in needs:
                 log.warning(
@@ -555,7 +569,7 @@ def _check_power_groups(cfg: FlexdConfig) -> None:
                     group.id,
                     member,
                 )
-            elif needs[member] > group.max_power_w:
+            elif group.max_power_w and needs[member] > group.max_power_w:
                 raise ValueError(
                     f"power group {group.id}: {member} alone draws "
                     f"{needs[member]:.0f} W, more than {group.max_power_w:.0f} W"

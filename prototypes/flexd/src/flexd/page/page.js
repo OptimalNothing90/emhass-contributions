@@ -312,7 +312,7 @@ function card(device) {
         at ? h("p.big", {}, soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : h("p.big", {}, t("no_time")),
         at && !soon && h("p", {}, t("delay", span(minutesTo(at)))),
         !at && reason(need),
-        h("p.quiet", {}, `${t("latest_start", when(need.latest_start))} (${distance(need.latest_start)})`),
+        need.latest_start && h("p.quiet", {}, `${t("latest_start", when(need.latest_start))} (${distance(need.latest_start)})`),
         takeIt, h("div.row", {}, itRuns(), notToday),
       );
     } else if (need.state === "set") {

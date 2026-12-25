@@ -62,6 +62,9 @@ class Announce(BaseModel):
     program: str | None = None  # the device's default when left out
     ready_by: str | None = None  # the device's rule when left out
     not_before: str | None = None
+    # the device or need whose load it takes over, for example the washing machine
+    after: str | None = None
+    transfer_min: float | None = None  # 15 when left out
 
 
 class SetStart(BaseModel):

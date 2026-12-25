@@ -114,22 +114,28 @@ class Sequence:
 @dataclass(frozen=True)
 class PowerGroup:
     """Members (device or demand ids) that together stay below `max_power_w`, given once
-    or for every step."""
+    or for every step, or that run one at a time (devices): from its start to its end,
+    because with FLOOR_W a phase without power counts too."""
 
     id: str
-    max_power_w: float | tuple[float, ...]
+    max_power_w: float | tuple[float, ...] | None
     members: frozenset[str]
+    one_at_a_time: bool = False
 
     def with_floor(self, sequences: Many[Sequence]) -> "PowerGroup":
         """The watts of FLOOR_W are not real and must not break a tight limit."""
         extra = FLOOR_W * sum(q.id in self.members for q in sequences)
         limit = self.max_power_w
+        if limit is None:
+            return self
         if isinstance(limit, tuple):
             return replace(self, max_power_w=tuple(w + extra for w in limit))
         return replace(self, max_power_w=limit + extra)
 
     def is_exceeded(self, watts: float, step: int = 0) -> bool:
         limit = self.max_power_w
+        if limit is None:
+            return False
         limit = limit[step] if isinstance(limit, tuple) else limit
         return watts > limit + max(1.0, 0.001 * limit)
 
@@ -372,10 +378,17 @@ def build_runtimeparams(
             for k, member in enumerate(slots, start=fixed_loads)
             if member in group.members
         ]
-        if names:
-            limit = group.with_floor(sequences).max_power_w
+        limit = group.with_floor(sequences).max_power_w
+        if names and limit is not None:
             limit = list(limit) if isinstance(limit, tuple) else limit
             limits.append({"names": names, "max_power": limit})
+        machines = [
+            f"deferrable{k}"
+            for k, seq in enumerate(sequences, start=fixed_loads + len(ordered))
+            if group.one_at_a_time and seq.id in group.members
+        ]
+        if len(machines) > 1:
+            limits.append({"names": machines, "mutual_exclusion": True})
     if limits:
         own = payload.get("deferrable_load_groups") or []
         payload["deferrable_load_groups"] = [*own, *limits]

@@ -97,6 +97,8 @@ def create_simple_router(actions: Actions) -> APIRouter:
         program: str | None = None,
         ready_by: str | None = None,
         not_before: str | None = None,
+        after: str | None = None,
+        transfer_min: float | None = None,
     ):
         _, new = actions.announce(
             device,
@@ -104,6 +106,8 @@ def create_simple_router(actions: Actions) -> APIRouter:
             program=program,
             ready_by=ready_by,
             not_before=not_before,
+            after=after,
+            transfer_min=transfer_min,
         )
         return PlainTextResponse("1", 201 if new else 200)
 
@@ -143,8 +147,8 @@ def create_simple_router(actions: Actions) -> APIRouter:
             return str(int(left // 60)) if left >= 0 else "-1"
         if value == "state":
             return need.get("state") or "none"
-        if value == "reason":
-            return need.get("reason") or "-"
+        if value in ("reason", "waits_for"):
+            return need.get(value) or "-"
         raise HTTPException(404, detail="unknown value")
 
     return router

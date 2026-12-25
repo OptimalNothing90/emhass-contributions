@@ -98,8 +98,11 @@ class Solver:
         loads = p["nominal_power_of_deferrable_loads"]
         rewards = p.get("deferrable_load_max_cost") or [0] * len(loads)
         masks = p.get("def_availability") or [None] * len(loads)
-        limits = []
+        limits, alone = [], []
         for group in p.get("deferrable_load_groups") or []:
+            if group.get("mutual_exclusion"):
+                alone.append(group["names"])
+                continue
             most = group["max_power"]
             most = most if isinstance(most, list) else [most] * n
             limits.append((group["names"], most))
@@ -123,6 +126,11 @@ class Solver:
         nodes = 0
 
         def fits(chosen, i, k, watts):
+            for names in alone:
+                for j, place in chosen.items():
+                    if place and {f"deferrable{i}", f"deferrable{j}"} <= {*names}:
+                        if k < place[0] + len(place[1]) and place[0] < k + len(watts):
+                            return False
             for names, most in limits:
                 if names is not None and f"deferrable{i}" not in names:
                     continue

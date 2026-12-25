@@ -58,7 +58,7 @@ same id, the file counts. `GET /api/v1/device-types` lists the types with their 
 
 | What happens | Call |
 |---|---|
-| The machine is loaded | `POST /api/v1/devices/dishwasher/announce` with `{"source": "agent"}`. Optional: `program`, `ready_by`, `not_before` |
+| The machine is loaded | `POST /api/v1/devices/dishwasher/announce` with `{"source": "agent"}`. Optional: `program`, `ready_by`, `not_before`, [`after`](#one-after-the-other) |
 | Somebody has taken a time, for example as the machine's own delay | `POST /api/v1/needs/dishwasher/set` with `{"start": "02:15"}` |
 | It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at` |
 | It has finished | `POST /api/v1/needs/dishwasher/done` |
@@ -95,6 +95,27 @@ Any client may report on any device; `source` only records who announced it.
 
 One machine has one run at a time. A report on an old need counts for the current one. Repeating "it runs"
 is the same run, also up to half an hour after its time was up; after `done` it is a new one.
+
+## One after the other
+
+The dryer needs the washing first. Announce both, the dryer with the device it waits for:
+
+```json
+{"source": "agent", "after": "washer", "transfer_min": 15}
+```
+
+`transfer_min` is the time to move the load over, 15 minutes when left out. flexd places both together: the
+cheapest hour for the washer is no use when it makes the dryer late. When there is no room for both, the washer runs
+and the dryer gets a `reason`.
+
+- While `waits_for` names a device, the time of the dryer is a condition: the washer has to be done by then and the
+  dryer loaded. Report the washer as `done` and `waits_for` is `null`.
+- The washer takes longer? Report `done` when it is, also after its time was up. The dryer moves.
+- `latest_start` of the washer is the last one that also leaves the dryer its time, for as long as there is one.
+- When the washer is cancelled or missed, the dryer has no time until it is announced again.
+- `set` and `running` on the dryer always count, whatever the washer does.
+- A chain is planned in whole steps. One that fits only between two of them gets no time.
+- Only a need that exists can be waited for: announce the washer first. Chains can be longer than two.
 
 ## How the times come about
 
@@ -133,19 +154,44 @@ that are each on for half of a quarter of an hour count as 2 kW, although for mi
 Fuses and breakers have to cope without flexd. When what you have set or started yourself is above the limit,
 flexd adds nothing to it and leaves it alone.
 
+## One at a time
+
+```yaml
+power_groups:
+  - {id: one-tap, one_at_a_time: true, members: [washer, dishwasher]}   # devices
+```
+
+Of these machines only one runs at a time, from its start to its end. A phase without power counts too. Together with
+`max_power_w` both rules hold. What you start yourself is never moved; the others keep clear of it.
+
+## MQTT
+
+| Topic | Payload |
+|---|---|
+| `flexd/devices/<source>/dishwasher/announce` | empty, or JSON with `program`, `ready_by`, `not_before`, `after`, `transfer_min` |
+| `flexd/devices/<source>/dishwasher/set` | the time: `02:15`, ISO 8601 or `now` |
+| `flexd/devices/<source>/dishwasher/running` | empty, or JSON with `started_at`, `program` |
+| `flexd/devices/<source>/dishwasher/done`, `.../cancel` | empty |
+| `flexd/devices/<source>/dishwasher/error` | from flexd: why it refused |
+| `flexd/plan/devices/dishwasher/phase`, `.../start_at`, `.../latest_start`, `.../waits_for` | from flexd, retained. `phase` is `none` without a need |
+| `flexd/plan/devices/dishwasher/need` | from flexd, retained: the newest need as JSON, as in REST |
+
+Send the commands without `retain`. The broker repeats retained ones at every connect, and flexd ignores what is
+repeated.
+
 ## One value per URL
 
 For clients such as Loxone, always about the newest need of the device:
 
 | Call | Answer |
 |---|---|
-| `POST /simple/devices/dishwasher/announce?source=loxone` | `1` |
+| `POST /simple/devices/dishwasher/announce?source=loxone`, for the dryer with `&after=washer` | `1` |
 | `POST .../set?start=02:15`, `POST .../done`, `POST .../cancel` | `1` |
 | `POST .../running?source=loxone` | `1`, or `late` when it will not be ready in time |
 | `GET .../state` | a state from above, or `none` |
 | `GET .../latest_start`, `.../start_at`, `.../ready_at` | time with date and offset, `-` for none |
 | `GET .../latest_start_in_min`, `.../start_at_in_min`, `.../ready_at_in_min` | whole minutes until then, `-1` for none or passed |
-| `GET .../reason` | text, `-` for none |
+| `GET .../reason`, `GET .../waits_for` | text, `-` for none |
 
 ## Templates
 

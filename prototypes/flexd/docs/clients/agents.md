@@ -17,6 +17,8 @@ States of a need: `open` (waits for a decision), `set` (a time was taken), `runn
 (the last moment has passed).
 
 - A suggested time can still move until it is taken. Read it again before you act on it.
+- A dryer that takes over a washing machine's load is announced `after` it, at any time, also before the washing is
+  done. Its start then holds only if the washing is done by then and somebody has moved it over.
 - Announcing a device twice changes nothing. To change its program or the time it has to be ready by, cancel and
   announce again. Ask for the program when the person did not name one and the device has several.
 - A start can lie in the night. If nobody is up, the person can use the machine's own delay timer, or a time that

@@ -33,6 +33,7 @@ devices:
 # protects no circuit.
 #power_groups:
 #  - {id: cellar, max_power_w: 3500, members: [dishwasher, washer]}
+#  - {id: one-tap, one_at_a_time: true, members: [dishwasher, washer]}
 
 # -- needs that return daily ---------------------------------------------------------------
 # Only steps that lie wholly in the window count. `interruptible: false` plans one block.

@@ -113,7 +113,7 @@ class Flexd:
             step=step,
             horizon_steps=cfg.horizon_steps,
             groups=tuple(
-                PowerGroup(g.id, g.max_power_w, frozenset(g.members))
+                PowerGroup(g.id, g.max_power_w, frozenset(g.members), g.one_at_a_time)
                 for g in cfg.power_groups
             ),
             min_saving=cfg.min_saving,

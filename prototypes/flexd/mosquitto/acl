@@ -11,3 +11,8 @@ topic write flexd/demands/+/+/set
 topic write flexd/demands/+/+/delete
 topic write flexd/demands/+/+/refresh
 topic write flexd/templates/+/+/start
+topic write flexd/devices/+/+/announce
+topic write flexd/devices/+/+/set
+topic write flexd/devices/+/+/running
+topic write flexd/devices/+/+/done
+topic write flexd/devices/+/+/cancel

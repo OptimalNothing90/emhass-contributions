@@ -80,6 +80,17 @@ def now(flexd: str) -> None:
     for name in after:
         call(f"{needs}/{name}/done", {})
 
+    devices = f"{flexd}/api/v1/devices"
+    call(f"{devices}/washer/announce", {"source": "e2e", "ready_by": ready})
+    chain = {"source": "e2e", "ready_by": ready, "after": "washer"}
+    call(f"{devices}/dryer/announce", chain)
+    cycle(flexd)
+    runs = times(flexd)
+    print("chain:", {n: f"{a:%H:%M}-{b:%H:%M}" for n, (a, b) in runs.items()})
+    assert runs["dryer"][0] >= runs["washer"][1] + timedelta(minutes=15)
+    for name in runs:
+        call(f"{needs}/{name}/cancel", {})
+
 
 class OnAnotherDay(EmhassDriver):
     """The real driver; the records it returns begin at the house's step."""

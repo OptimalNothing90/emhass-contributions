@@ -74,7 +74,7 @@ def in_words(at: str, now: datetime) -> str:
 
 def _need(need: dict, now: datetime) -> dict:
     """A need as an agent can use it; what does not apply is left out."""
-    waits = need["state"] in ("open", "missed")
+    waits, first = need["state"] in ("open", "missed"), need["waits_for"]
     times = {
         "start": need["start_at"],
         "ready": need["ready_at"],
@@ -89,6 +89,7 @@ def _need(need: dict, now: datetime) -> dict:
         **said,
         **({"reason": need["reason"]} if need["reason"] else {}),
         **({"estimate": True} if need["estimate"] else {}),
+        **({"only_after": f"{first} is done and it is loaded"} if first else {}),
         "next": NEXT[need["phase"]],
     }
 
@@ -200,12 +201,22 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             str | None, Field(description="default when left out")
         ] = None,
         not_before: When = None,
+        after: Annotated[
+            str | None,
+            Field(
+                description="device whose load it takes over, e.g. washer for a dryer"
+            ),
+        ] = None,
+        transfer_min: Annotated[
+            float | None, Field(description="minutes to move that load over; 15")
+        ] = None,
     ) -> dict:
-        """The machine is loaded and shall run. Waits for the plan and answers with the
-        time to start it."""
+        """The machine is loaded and shall run, or will be loaded with what comes out of
+        `after`. Waits for the plan and answers with the time to start it."""
         times = {"ready_by": ready_by, "not_before": not_before}
+        chain = {"after": after, "transfer_min": transfer_min}
         need, new = await asyncio.to_thread(
-            actions.announce, device, source=SOURCE, program=program, **times
+            actions.announce, device, source=SOURCE, program=program, **times, **chain
         )
         answer = await settled(need["id"])
         if not new:

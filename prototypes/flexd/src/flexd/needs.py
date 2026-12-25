@@ -26,6 +26,7 @@ from flexd.localtime import is_quiet, latest_start, quiet_blocks
 from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, on_grid
 
 MAX_DURATION_MIN = 24 * 60
+TRANSFER_MIN = 15.0  # from one machine into the next, when nobody says how long
 # "now" reaches flexd a little late
 JUST_NOW = timedelta(minutes=1)
 PLANNING = "planning"  # the reason while the next plan is awaited
@@ -128,6 +129,9 @@ class ProgramNeed(BaseModel):
     program: Program
     ready_by: AwareDatetime
     not_before: AwareDatetime | None = None
+    # the need this one has to wait for, and the minutes to move the load over
+    after: str | None = Field(default=None, pattern=ID_PATTERN)
+    transfer_min: float = Field(default=TRANSFER_MIN, ge=0, le=MAX_DURATION_MIN)
     # dated windows in which it must not run
     quiet: list[tuple[AwareDatetime, AwareDatetime]] = []
     state: State = State.OPEN
@@ -135,9 +139,19 @@ class ProgramNeed(BaseModel):
     actual_start: AwareDatetime | None = None
     announced_at: AwareDatetime
     ended_at: AwareDatetime | None = None
+    # somebody has said that it is done; else its time was up
+    reported_done: bool = False
     # a `set` run whose time has come without a report
     execution_unknown: bool = False
     revision: int = Field(default=0, ge=0)
+    # What follows from the need in `after`, see linked(); never stored. Its end plus the
+    # transfer, once that is known:
+    opens: AwareDatetime | None = Field(default=None, exclude=True)
+    # the device it waits for, until somebody has said that it is done
+    waits_for: str | None = Field(default=None, exclude=True)
+    blocked: str | None = Field(default=None, exclude=True)  # why it can never start
+    # when the next one in the chain needs it done; a wish, not a limit
+    due: AwareDatetime | None = Field(default=None, exclude=True)
 
     @field_validator(
         "ready_by",
@@ -180,25 +194,43 @@ class ProgramNeed(BaseModel):
             self.state,
             self.start,
             self.ready_by,
-            self.not_before,
+            self.earliest,
+            self.after,
+            self.transfer,
+            self.blocked,
             tuple(self.quiet),
             self.program.model_dump_json(),
         )
 
     @property
+    def transfer(self) -> timedelta:
+        return timedelta(minutes=self.transfer_min)
+
+    @property
+    def earliest(self) -> datetime | None:
+        return max(filter(None, (self.not_before, self.opens)), default=None)
+
+    @property
     def latest_start(self) -> datetime | None:
         """The last moment to be ready in time, an upper bound and no reservation. None
-        when quiet windows and `not_before` leave no moment at all."""
+        when quiet windows, `not_before` and the need before it leave no moment at all."""
         latest = latest_start(self.ready_by, self.program.duration, self.quiet)
-        if self.not_before is not None and latest < self.not_before:
+        if self.earliest is not None and latest < self.earliest:
             return None
         return latest
 
+    @property
+    def latest_useful(self) -> datetime:
+        """The last start that also leaves the next one in the chain its time."""
+        ready = min(self.ready_by, self.due or self.ready_by)
+        return latest_start(ready, self.program.duration, self.quiet)
+
     def may_start(self, at: datetime) -> bool:
         """Would a run from `at` on be in time and outside every quiet window?"""
-        earliest, latest = self.not_before or at, self.latest_start
+        earliest, latest = self.earliest or at, self.latest_start
         return (
-            latest is not None
+            self.blocked is None
+            and latest is not None
             and earliest <= at <= latest
             and not is_quiet(self.quiet, at, at + self.program.duration)
         )
@@ -210,6 +242,10 @@ class ProgramNeed(BaseModel):
     @property
     def end(self) -> datetime | None:
         return None if self.start is None else self.start + self.program.duration
+
+    @property
+    def ended_by_clock(self) -> bool:
+        return self.state is State.DONE and not self.reported_done
 
     @property
     def misses_ready_by(self) -> bool:
@@ -234,6 +270,31 @@ def settle(need: ProgramNeed, now: datetime) -> ProgramNeed:
         # the duration is the longest the program takes
         return need.model_copy(update={"state": State.DONE, "ended_at": need.end})
     return need
+
+
+def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
+    """The needs, in order of announcement, with what the ones before and after them in a
+    chain mean for them. While both ends are open the planner places them together
+    (flexd.joint)."""
+    by_id = {n.id: n for n in needs}
+    for need in needs:
+        first = by_id.get(need.after) if need.after else None
+        if first is None or need.state is not State.OPEN:
+            continue  # it ended days ago, or the household has decided
+        said_done = first.state is State.DONE and not first.ended_by_clock
+        known: dict = {"waits_for": None if said_done else first.device}
+        if first.state in (State.CANCELLED, State.MISSED):
+            known["blocked"] = f"it waits for {first.device}, which was {first.state}"
+        elif end := first.ended_at or first.end:
+            known["opens"] = end + need.transfer
+        by_id[need.id] = need.model_copy(update=known)
+    for need in reversed(list(by_id.values())):
+        first = by_id.get(need.after) if need.after else None
+        if first and first.state is State.OPEN and need.state is State.OPEN:
+            due = need.latest_useful - need.transfer
+            due = min(due, first.due or due)
+            by_id[first.id] = first.model_copy(update={"due": due})
+    return list(by_id.values())
 
 
 def dated_quiet(
