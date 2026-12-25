@@ -61,6 +61,7 @@ fieldset { border: 1px solid var(--line); border-radius: .5rem; margin: 1rem 0; 
 summary { cursor: pointer; padding: .5rem 0; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
+th { white-space: nowrap; }
 th, td { text-align: left; vertical-align: top; padding: .4rem .8rem .4rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 
 .timeline { display: grid; grid-template-columns: minmax(5rem, 9rem) 1fr; gap: 0 .7rem; font-size: .9rem; }

@@ -60,3 +60,8 @@ Decisions:
 
 Not done: MCP has no tool for the timeline or for "plan now"; `overview` has the times, and announcing plans anyway.
 Not checked: Safari and Firefox, a screen reader, a real phone or wall tablet.
+
+**Added the same day, after A5 and F3:** a machine's card says when its time depends on another one (`waits_for`), a dryer can be
+announced to take over a load (`after`), and "Other times" lists a few more starts with what each costs more and which machine it
+moves (`choices`), each with a button. Reviewed with `gpt-6.3-astra`: 6 findings, all fixed, among them an old price for "now" that
+could still be taken an hour later.

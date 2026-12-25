@@ -45,6 +45,8 @@ const distance = (iso) => {
   if (Math.abs(left) < 1) return t("now");
   return left > 0 ? t("in", span(left)) : t("ago", span(-left));
 };
+const isDue = (iso) => minutesTo(iso) < 1;
+const isLive = (need) => ["open", "set", "running"].includes(need?.state);
 
 // -- building the document ---------------------------------------------------------------
 // h("button.main", {onclick}, "text"): strings become text nodes
@@ -186,7 +188,7 @@ export function draw(always = true) {
   if (!always && data === shown) return;
   shown = data;
   const focus = document.activeElement?.id;
-  const open = [...main.querySelectorAll("details[open]")].map((d) => d.id);
+  const open = [...main.querySelectorAll("details[open]")].map((d) => [d.id, d.dataset.about]);
   document.documentElement.lang = language;
   document.title = `${t(view())} · flexd`;
   document.getElementById("nav").replaceChildren(
@@ -200,7 +202,11 @@ export function draw(always = true) {
   );
   main.replaceChildren(...VIEWS[view()]().filter(Boolean));
   typeAgain();
-  for (const id of open) document.getElementById(id)?.setAttribute("open", "");
+  for (const [id, about] of open) {
+    const section = document.getElementById(id);
+    // one about another time comes back closed, or it would ask EMHASS again by itself
+    if (section?.dataset.about === about) section?.setAttribute("open", "");
+  }
   if (focus) document.getElementById(focus)?.focus();
 }
 
@@ -285,7 +291,7 @@ function today() {
 
 function card(device) {
   const need = device.need;
-  const live = need && ["open", "set", "running"].includes(need.state);
+  const live = isLive(need);
   const id = (part) => `${device.id}-${part}`;
   // the run on this card, and not the one somebody else has announced since
   const report = (what, body = {}) => () => change(() => api("POST", `needs/${live ? need.id : device.id}/${what}`, body));
@@ -296,6 +302,8 @@ function card(device) {
   const lines = [];
 
   if (live) {
+    // a condition for the time below it
+    if (need.waits_for) lines.push(h("p", {}, `⏳ ${t("waits_for", nameOf(need.waits_for))}`));
     const chosen = h("input", { id: id("my_time"), type: "time", required: true, value: need.start_at ? clock(need.start_at) : "", "data-of": of });
     // the suggestion carries its date, a time that was typed means its next occurrence
     const take = () => {
@@ -307,7 +315,7 @@ function card(device) {
     const takeIt = h("div.row", {}, field(t("my_time"), chosen), button("take_time", need.state === "open" ? ".main" : "", take));
     if (need.state === "open") {
       const at = need.start_at;
-      const soon = need.phase === "now" || (at && minutesTo(at) < 1);
+      const soon = need.phase === "now" || (at && isDue(at));
       lines.push(
         at ? h("p.big", {}, soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : h("p.big", {}, t("no_time")),
         at && !soon && h("p", {}, t("delay", span(minutesTo(at)))),
@@ -326,16 +334,33 @@ function card(device) {
       lines.push(h("p.big", {}, t("ready_at", when(need.ready_at))), h("p", {}, distance(need.ready_at)), ready(need),
         h("div.row", {}, button("finished", ".main", report("done")), notToday));
     }
-    lines.push(h("p.quiet", {}, `${t("program")}: ${need.requirement.program}`), need.start_at && why(device, need));
+    lines.push(
+      h("p.quiet", {}, `${t("program")}: ${need.requirement.program}`),
+      need.start_at && why(device, need),
+      need.state === "open" && need.start_at && others(device, need, (start) => report("set", { start })),
+    );
   } else {
     const program = h("select", { id: id("program"), "data-of": of }, ...device.programs.map((p) =>
       h("option", { value: p, selected: p === device.default_program }, p)));
     const by = h("input", { id: id("ready_by"), type: "time", "data-of": of });
-    const announce = () => change(() => api("POST", `devices/${device.id}/announce`, {
-      source: "page", program: program.value, ready_by: by.value || null }));
+    // the dryer waits for the washing
+    const loads = state.devices.filter((d) => d.id !== device.id && isLive(d.need));
+    const after = h("select", { id: id("after"), "data-of": of }, h("option", { value: "" }, t("nothing")),
+      ...loads.map((d) => h("option", { value: d.need.id }, d.name)));
+    const announce = () => {
+      const wanted = typed[after.id]?.value;
+      if (wanted && after.value !== wanted) { // that load is done or has been cancelled meanwhile
+        delete typed[after.id];
+        after.value = "";
+        return say(t("after_gone"));
+      }
+      change(() => api("POST", `devices/${device.id}/announce`, {
+        source: "page", program: program.value, ready_by: by.value || null, after: after.value || null }));
+    };
     lines.push(
       need?.state === "missed" && h("p", {}, t("missed_text", when(need.ready_by), when(need.latest_start))),
-      h("div.row", {}, field(t("program"), program), field(t("ready_by_rule"), by)),
+      h("div.row", {}, field(t("program"), program), field(t("ready_by_rule"), by),
+        loads.length > 0 && field(t("after"), after)),
       h("div.row", {}, button("loaded", ".main", announce),
         button("it_runs", "", () => report("running", { source: "page", program: program.value })())),
     );
@@ -344,28 +369,59 @@ function card(device) {
     h("div.head", {}, h("h2", { id: id("name") }, device.name), h("span.tag", {}, t(need?.state ?? "none"))), ...lines);
 }
 
-// What the run costs at its time and at others. Asked for when somebody opens it.
-const explained = {};
-function why(device, need) {
-  const key = `${need.id} ${need.start_at}`;
-  const fetchIt = async (event) => {
-    if (!event.target.open || explained[key]) return;
+// Answers that are asked for when somebody opens a section, for the need and time they are
+// about.
+const asked = {};
+function onDemand(device, need, name, path, show) {
+  const id = `${device.id}-${name}`;
+  // "now" is another second at every look
+  const key = `${name} ${need.id} ${need.phase === "now" ? "now" : need.start_at}`;
+  const ask = async () => {
+    asked[key] = null;
     try {
-      explained[key] = await api("GET", `devices/${device.id}/explain`);
+      const answer = await api("GET", `devices/${need.id}/${path}`);
+      const about = "suggested" in answer ? answer.suggested : answer.start_at;
+      if (need.phase !== "now" && about !== need.start_at) {
+        delete asked[key]; // flexd has planned again; the card is older than the answer
+        return load({ redraw: true });
+      }
+      asked[key] = { ...answer, at: now() };
     } catch (error) {
-      return say(error.message);
+      asked[key] = { failed: error.message };
     }
     draw();
   };
-  const { costs = {}, because = [] } = explained[key] ?? {};
+  const opened = ({ target }) => target.open && !(key in asked) && ask();
+  const retry = () => { ask(); draw(); };
+  const answer = asked[key];
+  return h("details", { id, "data-about": key, ontoggle: opened }, h("summary", { id: `${id}-open` }, t(name)),
+    !answer ? h("p", {}, t("calculating"))
+      : answer.failed ? h("p", {}, answer.failed, " ", h("button", { id: `${id}-again`, onclick: retry }, t("again")))
+        : show(answer));
+}
+
+// what the run costs at its time and at others
+const why = (device, need) => onDemand(device, need, "why", "explain", ({ costs, because }) => {
   const line = (name, start) => costs[name] && h("tr", {}, h("th", { scope: "row" }, t(`start_${name}`)), h("td", {}, start),
     h("td", {}, number(costs[name].cost, 2)), h("td", {}, `${number(100 * (costs[name].sun_share ?? 0), 0)} %`));
-  return h("details", { id: `${device.id}-why`, ontoggle: fetchIt }, h("summary", {}, t("why")),
-    costs.planned
-      ? table(["what", "start", "cost", "sun"],
-          [line("planned", when(need.start_at)), line("now", t("now")), line("latest", when(need.latest_start))])
-      : because.map((said) => h("p", { lang: "en" }, said)));
-}
+  return costs.planned
+    ? table(["what", "start", "cost", "sun"],
+        [line("planned", when(need.start_at)), line("now", t("now")), need.latest_start && line("latest", when(need.latest_start))])
+    : h("div", {}, ...because.map((said) => h("p", { lang: "en" }, said)));
+});
+
+// other starts, each planned with everything else in the house
+const others = (device, need, take) => onDemand(device, need, "other_times", "choices", (answer) =>
+  answer.others.length
+    ? table(["start", "costs_more", "moves", "choose"], answer.others.map((o, i) => [o, i, new Date(o.start) - answer.at < 60000]).map(([o, i, atOnce]) => h("tr", {},
+        h("td", {}, atOnce ? t("now") : when(o.start)),
+        h("td", {}, o.fits ? (o.extra_cost === null ? "?" : number(o.extra_cost, 2)) : h("span", { lang: "en" }, o.reason)),
+        h("td", {}, (o.moved ?? []).map((m) => nameOf(m.device ?? m.id)).join(", ") || t("empty")),
+        // a price for "now" is one for the next minutes, and a time that has passed is none
+        h("td", {}, o.fits && (atOnce ? now() - answer.at < 15 * 60000 : !isDue(o.start))
+          && h("button", { id: `${device.id}-other-${i}`, onclick: take(atOnce ? "now" : o.start) }, t("take_time"))))))
+    : h("p", {}, t("no_others")));
+const nameOf = (id) => state.devices.find((d) => d.id === id)?.name ?? id;
 
 const reason = (need) =>
   need.phase === "planning" ? h("p", {}, t("planning")) : need.reason && h("p", { lang: "en" }, need.reason);

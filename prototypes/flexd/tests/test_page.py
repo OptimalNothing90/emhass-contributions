@@ -211,6 +211,74 @@ def test_with_emhass_down(browser, tmp_path):
         page.get_by_text("does not answer").wait_for()
 
 
+def test_another_time_with_its_price(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    with visit(browser, house) as page:
+        page.get_by_role("button", name="It is loaded").click()
+        page.get_by_text("Other times").click()
+        rows = page.locator("#washer-other_times tbody tr")
+        rows.first.wait_for()
+        assert rows.first.locator("td").nth(1).inner_text() not in ("", "?")
+        rows.last.get_by_role("button", name="I set this time").click()
+        page.get_by_text("time taken").wait_for()
+        assert house.view_of("washer")["state"] == "set"
+
+
+def test_other_times_grow_old(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    with visit(browser, house) as page:
+        page.get_by_role("button", name="It is loaded").click()
+        page.get_by_text("Best start").wait_for()
+        page.locator("#washer-other_times-open").focus()
+        page.keyboard.press("Enter")
+        rows = page.locator("#washer-other_times tbody tr")
+        rows.first.wait_for()
+        assert page.evaluate("document.activeElement.id") == "washer-other_times-open"
+        before = rows.get_by_role("button").count()
+        house.now += timedelta(minutes=16)  # the suggestion stays, "now" is over
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_timeout(500)
+        assert rows.get_by_role("button").count() == before - 1
+
+
+def test_other_times_that_cannot_be_worked_out(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    with visit(browser, house) as page:
+        page.get_by_role("button", name="It is loaded").click()
+        page.get_by_text("Best start").wait_for()
+        tries = []
+
+        def busy(route):
+            tries.append(1)
+            route.fulfill(status=503, json={"detail": "EMHASS is busy"})
+
+        page.route("**/choices", busy)
+        page.get_by_text("Other times").click()
+        page.get_by_text("EMHASS is busy").wait_for()
+        page.get_by_role("button", name="Deutsch").click()  # draws everything again
+        page.wait_for_timeout(300)
+        assert len(tries) == 1
+        page.unroute("**/choices")
+        page.get_by_role("button", name="Noch einmal").click()
+        page.locator("#washer-other_times tbody tr").first.wait_for()
+
+
+def test_a_dryer_that_waits_for_the_washing(browser, tmp_path):
+    washer = device("washer", ECO) | {"name": "Washing"}
+    house = House(tmp_path, [washer, device("dryer", ECO)])
+    with visit(browser, house) as page:
+        assert page.get_by_label("Takes over the load of").count() == 0
+        card(page, "Washing").get_by_role("button", name="It is loaded").click()
+        card(page, "Washing").get_by_text("Best start").wait_for()
+        dryer = card(page, "dryer")
+        dryer.get_by_label("Takes over the load of").select_option("Washing")
+        dryer.get_by_label("Ready by").fill("21:00")
+        dryer.get_by_role("button", name="It is loaded").click()
+        dryer.get_by_text("Only when Washing is done").wait_for()
+        dryer.get_by_text("Best start").wait_for()
+        assert house.start("dryer") > house.start("washer")
+
+
 def test_names_are_text(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO) | {"name": MARKUP}])
     house.announce("washer")

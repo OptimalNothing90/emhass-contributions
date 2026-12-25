@@ -13,10 +13,14 @@ The page only uses flexd's [REST API](clients/agents.md), so everything on it is
 1. Load the machine and press **It is loaded**. The program and the time by which it has to be ready can be changed
    first.
 2. After some seconds there is a best start, and the delay to set on the machine. **Why then?** compares what a run
-   costs then, at once and at the last moment.
+   costs then, at once and at the last moment. **Other times** has a few more to choose from, with what each costs more
+   and which other machine it moves.
 3. Set the machine and press **I set this time**. With another time in the field, that one counts, and flexd plans the
    other machines around it.
 4. **It runs** and **It is finished** are optional. They make the plan for the other machines better.
+
+A dryer that waits for the washing says so when it is announced: "Takes over the load of". Its card then shows that the
+time holds only when the washing machine is done and its load has been moved over.
 
 **Not today** takes the machine out of the plan. flexd switches nothing; whoever stands in front of the machine
 does.
