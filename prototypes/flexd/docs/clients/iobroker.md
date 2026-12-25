@@ -20,13 +20,25 @@ appear as ioBroker states under the adapter's namespace, e.g.:
 ```
 mqtt.0.flexd.plan.demands.dishwasher.setpoint
 mqtt.0.flexd.plan.demands.dishwasher.on
+mqtt.0.flexd.plan.demands.dishwasher.valid_until
 mqtt.0.flexd.plan.state
 mqtt.0.flexd.availability
 ```
 
 Wire these into a VIS view, a script, or a Blockly rule exactly like any other ioBroker state.
-`flexd.plan.state` carries the raw cycle result: `ok|skipped|stale_inputs|rejected|down` — treat anything
-other than `ok` as not-ok.
+`flexd.plan.state` carries the result of the last cycle, for display and alarms. A script that drives a
+pump follows `on`, and switches off when `valid_until` has passed or `flexd.availability` is `offline`:
+
+```javascript
+const P = "mqtt.0.flexd.plan.demands.pool.";
+function drive() {
+  const until = Date.parse(getState(P + "valid_until").val || "");
+  const alive = getState("mqtt.0.flexd.availability").val === "online";
+  setState("<your-pump-switch>", alive && getState(P + "on").val == 1 && until > Date.now());
+}
+on({ id: [P + "on", P + "valid_until", "mqtt.0.flexd.availability"], change: "any" }, drive);
+schedule("* * * * *", drive); // notices that valid_until has passed
+```
 
 ## 2. Register a demand via REST — javascript adapter
 
@@ -60,16 +72,17 @@ instead — the URL and query parameters are unchanged.
 
 ## Fail-safe contract
 
-- Actuate only when `state == "ok"` **and** `on == 1`.
-- `flexd/plan/state` carries the result of the last cycle: `ok`, `skipped`, `stale_inputs`,
-  `rejected` or `down` (see the [Home Assistant guide](home-assistant.md#fail-safe-contract) for what each
-  means); on `stale_inputs` the payload's `reason` says why flexd did not solve. `stale` and
-  `no-run` are HTTP-side values (`/simple/status`, which also answers
-  `down` and `stale_inputs` while they are the last cycle's result) and never appear on this
-  topic.
-- On anything other than `ok`, on `flexd/availability` = `offline`, or when the state payload's
-  `generated_at` is older than two cycles: fall back to the device's own native logic rather
-  than trusting a stale setpoint.
+- **Follow `on` (or `setpoint`), and only until its `valid_until`.** flexd puts every rule into this one
+  value: it is off when the demand is not in a usable plan, its window is closed or its deadline has
+  passed. After a failed cycle the plan before it stays in force for a while
+  ([why](../../README.md#what-a-setpoint-promises)). You need no check of the state word.
+- **Switch off by yourself** when `valid_until` has passed without a newer value, when `flexd.availability` says
+  `offline`, or when the adapter loses the broker.
+  Then flexd, the broker or the network is gone, and nobody will send the OFF. For an EV charger
+  "off" can also mean its own mode, such as evcc's `pv`.
+- The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found
+  no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document
+  was unusable), `stale` (no plan young enough), `no-run` (none yet).
 - Never expose flexd, EMHASS, or the MQTT broker to the internet unauthenticated. Keep them on
   the LAN, or put a reverse proxy with authentication in front. flexd's `source` claim is an
   ownership convention, not authentication — it assumes a trusted LAN. Per-source tokens are a

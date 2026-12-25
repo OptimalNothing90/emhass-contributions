@@ -81,34 +81,38 @@ misconfigured Virtual Output is visible in the Miniserver's log.
 
 ![TODO screenshot: Virtual Input polling configuration]
 
-## 4. Watchdog — fall back when flexd or EMHASS is unhealthy
+## 4. Watchdog — switch off when flexd falls silent
 
-Poll `/simple/status` (also 30 s) into a Virtual Input Text:
+flexd switches a demand off itself when the plan behind it is no longer usable. It cannot do that when
+the container or the network is gone, so poll a third value along with the other two:
+
+```
+GET /simple/demands/dishwasher/valid_for_s
+```
+
+It returns for how many seconds the current `on` holds, `0` when it is off. Load it into a countdown in
+Loxone: each answer sets the time again, and when it reaches zero the device goes off, or back to its
+own logic. A failed request must not count as an answer.
+
+For people and alarms there is one word for the last cycle, into a Virtual Input Text:
 
 ```
 GET /simple/status
 ```
 
-It returns one of four values:
-
 | Value | Meaning |
 |---|---|
-| `ok` | last cycle succeeded; setpoints are current |
-| `stale` | flexd is running but hasn't had a successful cycle in a while (2× the configured cycle interval by default) |
-| `no-run` | no demands are currently registered, so there's nothing to schedule — not an error |
-| `down` | EMHASS was unreachable on the most recent cycle |
+| `ok` | the last cycle brought a plan |
+| `skipped` | nothing is registered, so nothing was solved |
+| `rejected` | EMHASS found no plan or refused the request |
+| `down` | EMHASS was unreachable |
+| `stale_inputs` | the forecast document was too old or unusable, so flexd did not solve |
+| `stale` | no plan is young enough to be used |
+| `no-run` | there has been no plan yet |
 
-**`status` is more eager than plan staleness by design**: it flips to `down` after a *single*
-failed cycle (an HTTP error talking to EMHASS), whereas `stale` only appears after multiple
-missed cycles. Treat anything other than `ok` as "don't trust the setpoint right now" — wire a
-Loxone logic block so that `status != "ok"` overrides the setpoint/`on` inputs and falls back to
-the device's own native control logic (see the [fail-safe section](#fail-safe-contract) below).
-
-**`/simple/status` cannot show `down` while no demands are registered** — a cycle with an empty
-registry skips before it ever contacts EMHASS, so a permanently-empty registry reads `no-run`,
-not `down`. Don't rely on the watchdog alone to catch "EMHASS is broken and nobody registered
-anything yet"; register at least one demand (or check `/healthz` directly) if that distinction
-matters to you.
+After `rejected`, `down` or `stale_inputs` the plan before it stays in force for a while, and `on` says so.
+**With nothing registered `status` cannot show `down`**, because flexd does not contact EMHASS then
+(except with `solve_without_demands`). `/healthz` shows EMHASS's health at any time.
 
 ![TODO screenshot: watchdog logic block]
 
@@ -144,10 +148,16 @@ deadline, call `done` first, then `start` again.
 
 ## Fail-safe contract
 
-- Actuate only when `state == "ok"` **and** `on == 1`.
-- On `stale`, `down`, `no-run`-when-you-expected-active, or any request timeout: fall back to
-  the device's own native logic (for a dishwasher: just run the program now, don't wait on
-  flexd).
+- **Follow `on` (or `setpoint`), and only until its `valid_until`.** flexd puts every rule into this one
+  value: it is off when the demand is not in a usable plan, its window is closed or its deadline has
+  passed. After a failed cycle the plan before it stays in force for a while
+  ([why](../../README.md#what-a-setpoint-promises)). You need no check of the state word.
+- **Switch off by yourself** when `valid_until` has passed without a newer value, when a request fails or times out.
+  Then flexd, the broker or the network is gone, and nobody will send the OFF. For an EV charger
+  "off" can also mean its own mode, such as evcc's `pv`.
+- The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found
+  no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document
+  was unusable), `stale` (no plan young enough), `no-run` (none yet).
 - Never expose flexd, EMHASS, or the MQTT broker to the internet unauthenticated. Keep them on
   the LAN, or put a reverse proxy with authentication in front. flexd's `source` parameter is an
   ownership *convention*, not an authentication mechanism — it assumes a trusted LAN. Per-source

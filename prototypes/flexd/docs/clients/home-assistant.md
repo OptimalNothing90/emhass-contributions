@@ -39,8 +39,8 @@ mqtt:
 Add one `sensor`/`binary_sensor` pair per demand id you care about — `<id>` is whatever you
 registered the demand under. `flexd/plan/state` carries a JSON payload
 (`{"state": "ok", "generated_at": "...", "reason": null}`); the `value_template` above extracts
-just the state string. Note that this topic carries the raw cycle result:
-`ok|skipped|stale_inputs|rejected|down` — treat anything other than `ok` as not-ok. `reason` is
+just the state string: `ok|skipped|stale_inputs|rejected|down`, the result of the last cycle. It
+explains and does not gate, see the [contract](#fail-safe-contract). `reason` is
 a text on `rejected` (an EMHASS API token problem, an unsupported plan schema, a request EMHASS
 refused) and on `stale_inputs` (why flexd did not solve: document age, a `first_step_start` that
 is not this solve's step 0, a list of the wrong length, or the HTTP status and body the
@@ -93,24 +93,49 @@ For a device that may be switched on and off at any time, such as a pool pump. F
 program see section 4.
 
 ```yaml
+mqtt:
+  binary_sensor:
+    - name: "flexd pool on"
+      state_topic: "flexd/plan/demands/pool/on"
+      payload_on: "1"
+      payload_off: "0"
+      unique_id: flexd_pool_on
+  sensor:
+    - name: "flexd pool valid until"
+      state_topic: "flexd/plan/demands/pool/valid_until"
+      device_class: timestamp
+      value_template: "{{ value or none }}"
+      unique_id: flexd_pool_valid_until
+
 automation:
   - alias: "flexd pool pump -> switch"
+    mode: queued
     trigger:
-      - platform: mqtt
-        topic: "flexd/plan/demands/pool/on"
-    condition:
-      - condition: state
-        entity_id: sensor.flexd_plan_state
-        state: "ok"
+      - platform: state
+        entity_id:
+          - binary_sensor.flexd_pool_on
+          - binary_sensor.flexd_availability
+          - sensor.flexd_pool_valid_until
+      - platform: time_pattern   # notices that valid_until has passed and nothing came
+        minutes: "/1"
+      - platform: homeassistant
+        event: start
     action:
-      - service: >-
-          {{ 'switch.turn_on' if trigger.payload == '1' else 'switch.turn_off' }}
+      - variables:
+          run: >-
+            {{ is_state('binary_sensor.flexd_pool_on', 'on')
+               and is_state('binary_sensor.flexd_availability', 'on')
+               and as_timestamp(states('sensor.flexd_pool_valid_until'), 0)
+                   > as_timestamp(now()) }}
+      - service: "switch.turn_{{ 'on' if run else 'off' }}"
         target:
           entity_id: switch.<your-pool-pump-switch>
 ```
 
-The `condition` gate is the fail-safe check from below, inlined: don't act on the `on` topic
-unless `flexd/plan/state` currently says `ok`.
+The automation looks at the whole situation every time instead of following one message. A pump
+therefore stops when flexd goes `offline`, when the broker is gone (both sensors become
+`unavailable`) and when the value's time is over. Not tried on a Home Assistant instance; check the
+entity names it creates.
 
 ## 4. Home Connect dishwasher walkthrough
 
@@ -144,8 +169,8 @@ templates:
         finish_by: "06:30"
 ```
 
-`interruptible: false` is stored but NOT yet enforced by the optimizer (MVP): plans may still
-split a run; enforcement is a Phase-2 item.
+`interruptible: false` makes EMHASS plan the run as one block. It does not keep the start in place:
+the next cycle may choose another one.
 
 Read as: load the dishwasher and select a program in the morning (06:00–12:00) and flexd targets
 "done by 15:00 the same day". Load it in the evening (20:00 through 06:00, the bracket wraps
@@ -191,10 +216,6 @@ refresh, not a new deadline.
          - platform: mqtt
            topic: "flexd/plan/demands/dishwasher/on"
            payload: "1"
-       condition:
-         - condition: state
-           entity_id: sensor.flexd_plan_state
-           state: "ok"
        action:
          - service: home_connect.start_program
            target:
@@ -223,20 +244,17 @@ appliance to confirm the event type and attributes before wiring the automations
 
 ## Fail-safe contract
 
-- Actuate only when `state == "ok"` **and** `on == 1`.
-- `flexd/plan/state` carries the **result of the last cycle**, not a plan age: `ok`, `skipped`
-  (no demands were registered, nothing was solved), `stale_inputs` (the configured
-  runtime-params provider document was too old, built for another step, had a list of the
-  wrong length or was unreadable, so flexd did not solve and the previous plan stays adopted;
-  the payload's `reason` says which), `rejected` (EMHASS answered but refused the request or
-  its API token, or the plan failed flexd's guards; `reason` says which) or `down` (EMHASS unreachable). `stale` and `no-run` exist only on the
-  HTTP side (`/api/v1/plan`, `/simple/status`); this topic never carries them. `/simple/status`
-  also answers `down` and `stale_inputs` while they are the last cycle's result. The topic is
-  retained, so after a flexd crash it keeps showing the last value — `flexd/availability`
-  turning `offline` is the signal for that case.
-- On anything other than `ok`, on `offline`, or when the `generated_at` in the state payload is
-  older than two cycles: fall back to the device's own native logic (EV: evcc `off` or `pv`
-  mode; dishwasher: just run the program now).
+- **Follow `on` (or `setpoint`), and only until its `valid_until`.** flexd puts every rule into this one
+  value: it is off when the demand is not in a usable plan, its window is closed or its deadline has
+  passed. After a failed cycle the plan before it stays in force for a while
+  ([why](../../README.md#what-a-setpoint-promises)). You need no check of the state word.
+- **Switch off by yourself** when `valid_until` has passed without a newer value, when `flexd/availability` says
+  `offline`, or when Home Assistant loses the broker.
+  Then flexd, the broker or the network is gone, and nobody will send the OFF. For an EV charger
+  "off" can also mean its own mode, such as evcc's `pv`.
+- The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found
+  no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document
+  was unusable), `stale` (no plan young enough), `no-run` (none yet).
 - Never expose flexd, EMHASS, or the MQTT broker to the internet unauthenticated. Keep them on
   the LAN, or put a reverse proxy with authentication in front. flexd's `source` claim is an
   ownership convention, not authentication — it assumes a trusted LAN. Per-source tokens are a
