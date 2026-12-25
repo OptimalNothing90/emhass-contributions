@@ -58,6 +58,41 @@ it has no open need. `GET /api/v1/devices` shows every machine with its `definit
 changed in `flexd.yaml` only, `saved` lies in `devices.json` in flexd's data folder. When both describe the
 same id, the file counts. `GET /api/v1/device-types` lists what each type brings.
 
+## Let a power meter find the programs
+
+Nobody knows the course of power of their "40 degrees, easy-care". A metering socket that stays on, or a meter in
+the circuit, sees every run. Send flexd what the machine draws, whenever the meter has a value:
+
+| Way | Call |
+|---|---|
+| MQTT | the watts as a plain number to `flexd/devices/<any-name>/dishwasher/power`, not retained |
+| REST | `POST /api/v1/devices/dishwasher/power` with `{"watts": 2084.5}`, optionally `at` |
+| Simple | `POST /simple/devices/dishwasher/power?watts=2084.5` |
+
+Never let such a socket switch the machine.
+
+- **flexd knows by itself when the machine runs and when it has finished**, also when nobody announced it, and plans
+  the others around it. It takes the machine as running once that has drawn 10 Wh, and as finished after 20 minutes of rest. Both times are dated back. When a run takes longer than its program should, the plan learns of that.
+- A drum that turns for less than three minutes now and then, against creases, does not count. Standby does
+  not count either: below 10 W at once, up to 25 W after an hour. So a program that never draws more than 25 W is not seen, and a
+  gentle one whose drum hardly moves for 20 minutes, without heat, can look like two.
+- Two loads less than 20 minutes apart look like one run, unless the first was reported done and the second announced.
+- **Every whole run is kept** (the last five per program, in `learned.json`). Runs of about the same length, energy and course
+  are one program: 10 % or 10 minutes, 15 % or 50 Wh, and never more than 20 % apart in what they have drawn. The typical course is that
+  of a real run, the one with the middle energy.
+- **Say once which program it was**, on [the page](page.md#machines), with `PUT /api/v1/devices/dishwasher/learned/135min-1200wh` and
+  `{"program": "eco"}`, or through an agent. Not needed when the program was named at the announcement, or when the machine has
+  only one. Until then the run can be announced under the name flexd gave it.
+- A learned course of power replaces a typical one and one of energy and duration. **One that you wrote yourself always
+  counts.** `DELETE` on the same address forgets a program.
+- **Not learned** is a run that was not seen from the beginning, with 20 minutes of rest before it, to the end, or one in which a meter that
+  reports regularly was silent for more than about six minutes while the machine was on.
+
+How exact it is, with made-up curves: start and end are right to one reading, the energy to 1 % at a reading every 10
+seconds and 3 % at one a minute. With one every five minutes, or a gap of five minutes, the energy can be off by what the machine draws
+in that time, up to 175 Wh while it heats, and twice that for slow readings. Ten seconds to a minute is a good
+interval. A meter that only sends changes works too, if it speaks at least once an hour while the machine is on.
+
 ## Announce, start, report
 
 | What happens | Call |

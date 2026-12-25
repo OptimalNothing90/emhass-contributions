@@ -122,6 +122,12 @@ def create_simple_router(actions: Actions) -> APIRouter:
         run = actions.running(device, source=source)
         return "late" if run["misses_ready_by"] else "1"
 
+    @router.post("/devices/{device}/power")
+    def power(device: str, watts: float = _number(ge=0, le=MAX_POWER_W)):
+        """What the machine draws now, as often as its meter says it."""
+        actions.reading(device, watts)
+        return "1"
+
     @router.post("/devices/{device}/done")
     def device_done(device: str):
         actions.done(device)

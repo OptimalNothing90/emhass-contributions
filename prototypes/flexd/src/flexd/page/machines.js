@@ -33,10 +33,29 @@ function card(device) {
       h("li", {}, `${p.id}: ${size(minutes(p), energy(p))}`, p.origin !== "manual" && h("span.quiet", {}, ` (${t(p.origin)})`)))),
     h("p", {}, `${t("ready_by")}: `, d.deadline_rules ? d.deadline_rules.map(ruleText).join("; ") || "-" : t("house_rules")),
     d.quiet.length > 0 && h("p", {}, `${t("quiet_times")}: ${d.quiet.join(", ")}`),
+    device.learned.length > 0 && h("h3", {}, t("seen_programs"),
+      h("datalist", { id: `${id}-programs` }, ...d.programs.map((p) => h("option", { value: p.id })))),
+    ...device.learned.map((g) => seen(device, g)),
     device.origin === "file"
       ? h("p.quiet", {}, t("from_file"))
       : h("div.row", {}, h("button", { id: `${id}-edit`, onclick: () => edit(device) }, t("edit")),
           h("button", { id: `${id}-remove`, onclick: remove }, t("remove"))));
+}
+
+// a program the power meter has seen; the name decides which program it counts for
+function seen(device, g) {
+  const id = `${device.id}-${g.id}`;
+  const path = `devices/${device.id}/learned/${g.id}`;
+  const name = h("input", { id, value: g.needs_name ? "" : g.id, placeholder: g.id, required: true, list: `${device.id}-programs` });
+  const call = (event) => {
+    event.preventDefault();
+    change(() => api("PUT", path, { program: slug(name.value) }), t("saved"));
+  };
+  return h("form.row", { onsubmit: call },
+    h("span", {}, `${size(g.duration_min, g.energy_wh)}, ${t("seen_runs", g.runs)}`, !g.needs_name && !g.used && h("span.quiet", {}, ` (${t("own_course_counts")})`)),
+    field(t("this_was"), name),
+    h("button", { id: `${id}-name`, type: "submit" }, t("save")),
+    h("button", { id: `${id}-forget`, type: "button", "aria-label": `${t("remove")}: ${g.id}`, onclick: () => change(() => api("DELETE", path), t("removed")) }, "✕"));
 }
 
 const ruleText = (r) =>

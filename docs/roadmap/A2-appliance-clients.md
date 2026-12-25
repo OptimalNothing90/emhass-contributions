@@ -95,7 +95,7 @@ flexd-stand-ha OK
 - **No guide switches a machine:** `grep -rniE "plug|relay|steckdose" docs/clients` finds one line, a relay node for a
   water heater in `node-red.md`. A test keeps it that way. The older examples switched a *dishwasher* by its `on` value; they
   now use a water heater.
-- `simplify` with three readers: about 20 items taken. Source: 130 lines added, 47 removed.
+- `simplify` with three readers: about 20 items taken. Source: 131 lines added, 47 removed.
 - Review with `gpt-6.3-astra`: 15 findings, 13 fixed; the other two are the change for `type: dryer` below and this Outcome. The worst: a machine could get its order after somebody had taken the
   permission back; a delay rounded to whole hours could start a dryer in its quiet time; Node-RED could cancel a timer the machine had accepted;
   nobody was told when the door was opened while flexd was away; adding seconds to a local time was an hour off

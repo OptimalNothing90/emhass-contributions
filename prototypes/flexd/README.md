@@ -208,6 +208,8 @@ Behaviour that changes for existing installations:
 - A demand can carry `course_w`, the watts it draws whatever anybody plans, in equal parts from `window_start` to
   `deadline`. `steady: true` is for a client that asks only every few minutes: a new plan does not change the step
   that begins, unless there is no other way. flexd uses both for evcc.
+- Readings of a power meter per machine ([guide](docs/devices.md#let-a-power-meter-find-the-programs)). A device in
+  `GET /api/v1/devices` also has `learned`. The bundled broker lets clients write `flexd/devices/+/+/power`.
 
 New, and nothing changes until you use it: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`,
 `devices`, `power_groups`, `api_token`. Every setting that is a single value has an environment name now.

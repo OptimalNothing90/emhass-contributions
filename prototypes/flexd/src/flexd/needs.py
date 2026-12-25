@@ -127,6 +127,7 @@ class ProgramNeed(BaseModel):
     device: str = Field(pattern=ID_PATTERN)
     source: str = Field(pattern=ID_PATTERN)
     program: Program
+    chosen: bool = False  # somebody named the program, it is not just the usual one
     ready_by: AwareDatetime
     not_before: AwareDatetime | None = None
     # the need this one has to wait for, and the minutes to move the load over

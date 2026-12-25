@@ -23,6 +23,7 @@ from flexd.config import (
 )
 from flexd.devices import DeviceManager
 from flexd.emhass_driver import EmhassDriver
+from flexd.learned import Learned
 from flexd.joint import JointPlanner, Schedule
 from flexd.plan_view import PlanView
 from flexd.registry import Registry
@@ -162,6 +163,7 @@ class Flexd:
                 deadline_rules=cfg.deadline_rules,
                 planner=planner,
                 on_change=self.scheduler.notify_change,
+                learned=Learned(cfg.data_dir / "learned.json"),
             ),
             settings=settings(cfg),
             fixed_loads=cfg.fixed_loads,
@@ -187,6 +189,14 @@ class Flexd:
             allowed_hosts=tuple(cfg.allowed_hosts),
         )
         return app
+
+    async def watch_meters(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await asyncio.to_thread(self.actions.tick)
+            except Exception:
+                log.exception("reading the meters failed; going on")
 
     # the bridge needs the actions, which need the scheduler, which publishes there
     async def _publish(self, *cycle) -> None:
@@ -236,7 +246,9 @@ async def _run_once() -> bool:
     )
     web = asyncio.create_task(server.serve())
     mqtt = [flexd.mqtt.run()] if cfg.mqtt.enabled else []
-    parts = asyncio.gather(web, flexd.scheduler.run_forever(), *mqtt)
+    parts = asyncio.gather(
+        web, flexd.scheduler.run_forever(), flexd.watch_meters(), *mqtt
+    )
     watch = asyncio.create_task(emhass_differs(cfg, driver))
     try:
         await asyncio.wait({parts, watch}, return_when=asyncio.FIRST_COMPLETED)

@@ -37,6 +37,7 @@ main { max-width: 80rem; margin: auto; padding: 1rem; outline: none; }
 #message:empty { display: none; }
 h1 { font-size: 1.3rem; margin: 1.2rem 0 .6rem; }
 h2 { font-size: 1.1rem; margin: 0; }
+h3 { font-size: 1rem; margin: .8rem 0 0; }
 p { margin: .3rem 0; }
 .row + .cards { margin-top: 1rem; }
 .cards { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr)); }

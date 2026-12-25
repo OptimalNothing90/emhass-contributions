@@ -152,6 +152,30 @@ print("timeline:", on, len(t["price"]), "prices")
 assert on["washer"] == 1 and on["e2e-dishwasher"] and on["e2e-heatpump"] and t["price"]'
 curl -fsS "$FLEXD"/ | grep -q page/page.js && curl -fsS "$FLEXD"/page/page.js >/dev/null
 
+# a power meter's recorded readings teach the washer a program; nothing says it runs now
+python - "$FLEXD" <<'PY'
+import json, sys, urllib.request
+from datetime import datetime, timedelta, timezone
+begin = datetime.now(timezone.utc) - timedelta(days=1)
+for minute in range(120):
+    watts = 1 if minute < 30 or minute >= 90 else 2000 if minute < 45 else 150
+    at = (begin + timedelta(minutes=minute)).isoformat()
+    urllib.request.urlopen(urllib.request.Request(
+        sys.argv[1] + "/api/v1/devices/washer/power", method="POST",
+        data=json.dumps({"watts": watts, "at": at}).encode(),
+        headers={"Content-Type": "application/json"}))
+PY
+learned() {
+  curl -fsS "$FLEXD"/api/v1/devices | python -c 'import json, sys
+(w,) = [d for d in json.load(sys.stdin) if d["id"] == "washer"]
+print(w["need"]["state"], [(g["duration_min"], g["energy_wh"]) for g in w["learned"]])'
+}
+echo "learned: $(learned)"
+[ "$(learned)" = "open [(60, 612)]" ] || {
+  echo "FAIL: the washer should have learned one program and still wait" >&2
+  exit 1
+}
+
 # wrong token: same stack, flexd recreated; the adopted plan must stay the old one
 generated_at() {
   curl -fsS "$FLEXD"/api/v1/plan \
@@ -180,6 +204,10 @@ look token
 }
 assert_not_logged "$WRONG_TOKEN"
 
+[ "$(learned)" = "open [(60, 612)]" ] || {
+  echo "FAIL: the learned program did not outlive the restart" >&2
+  exit 1
+}
 # the machine's need outlived the restart, and the last start needs no EMHASS
 left="$(curl -fsS "$FLEXD"/simple/devices/washer/latest_start_in_min)"
 echo "washer after a restart: $(curl -fsS "$FLEXD"/simple/devices/washer/state), $left min left"

@@ -161,6 +161,12 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
                 "programs": d["programs"],
                 "default_program": d["default_program"],
                 **({"read_only": "from flexd.yaml"} if d["origin"] == "file" else {}),
+                # runs a power meter has seen; ask the person which program they were
+                **(
+                    {"unnamed": seen}
+                    if (seen := [g["id"] for g in d["learned"] if g["needs_name"]])
+                    else {}
+                ),
                 "need": d["need"] and _need(d["need"], at),
             }
             for d in found
@@ -363,6 +369,22 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             | {"programs": programs_in_short(saved["definition"])},
             "next": f"When it is loaded, announce {id}.",
         }
+
+    @tool(CHANGES)
+    def name_program(
+        device: Device,
+        learned: Annotated[str, Field(description="id under `unnamed`, see overview")],
+        program: Annotated[
+            str | None, Field(description="what it was, such as eco; null: forget it")
+        ],
+    ) -> dict:
+        """Say which program a run was that a power meter has seen. flexd then plans with
+        what the machine really drew."""
+        if program is None:
+            actions.forget_learned(device, learned)
+            return {"forgotten": learned}
+        saved = actions.name_learned(device, learned, program)
+        return {"programs": saved["programs"]}
 
     @tool(REMOVES)
     def remove_device(device: Device) -> str:

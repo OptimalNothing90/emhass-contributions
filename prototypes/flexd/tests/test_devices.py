@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from flexd.config import DeadlineRule, DeviceDefinition
 from tests.parts import load_config
-from flexd.devices import DeviceManager
+from flexd.devices import DeviceManager, past_instant
 from flexd.errors import Conflict, Unknown
 from flexd.localtime import (
     NoSuchTime,
@@ -86,6 +86,8 @@ class Home:
         return self.devices.announce(device, source="home", now=self.now, **kw)[0]
 
     def running(self, target="dishwasher", **kw):
+        if since := kw.get("started_at"):
+            kw["started_at"] = past_instant(since, "started_at", self.now)
         return self.devices.running(target, source="home", now=self.now, **kw)
 
     def view(self, target="dishwasher"):
