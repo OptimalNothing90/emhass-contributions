@@ -43,6 +43,7 @@ person), `parked`, `done`.
 | [R1](R1-release-check.md) | flexd 0.2.0, checked as a whole | this | A5, A2, A3, F3, E4, M2 | none | done (2026-12-25, `52803c3`) |
 | [M3](M3-whole-house-view.md) | The whole house on one page, cars first | this | M2, E4 | none | active (2026-12-25, `feat/whole-house-view`) |
 | [A6](A6-choose-program.md) | flexd suggests the program as well as the time | this | R1 | none | active (2026-12-25, `feat/choose-program`) |
+| [A7](A7-watch-only.md) | A machine nobody can control is recognised, with the time it still runs | this | A3, M3 | none | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 F4, F6 and F5 are conditions for E2 on real hardware. Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can
