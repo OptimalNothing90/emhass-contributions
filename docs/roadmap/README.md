@@ -31,7 +31,7 @@ person), `parked`, `done`.
 | [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A4 | owner | active (2026-12-25, `feat/appliance-clients`) |
 | [A5](A5-chains-and-exclusive.md) | Washer before dryer, and one at a time | this | A4 | none | done (2026-12-25, `91ae9fb`) |
 | [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | ready |
-| [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | A4 | none | active (2026-12-25, `feat/flexd-what-if`) |
+| [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | A4 | none | done (2026-12-25, `f49643d`) |
 | [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | done (2026-12-25, verdict: build it, [audit](../../audits/2026-12-22-evcc-optimizer-backend.md)) |
 | [E4](E4-evcc-backend-ready.md) | The evcc backend is ready for a real car | this | F5, F6, A1 | owner | gate (code on main 2026-12-25, `13208f0`; the owner has [the guide](../../prototypes/flexd/docs/evcc.md) and decides) |
 | [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1510) |
