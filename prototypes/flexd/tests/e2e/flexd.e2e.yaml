@@ -19,3 +19,9 @@ extra_runtime_params:
 devices:
   - id: washer
     programs: [{energy_wh: 1000, duration_min: 90}]
+  - id: dryer
+    programs: [{energy_wh: 2000, duration_min: 120}]
+  - id: dishwasher
+    programs: [{profile_w: [2100, 600, 0, 100, 100, 0, 2100, 50], step_min: 15}]
+power_groups:
+  - {id: cellar, max_power_w: 1500, members: [washer, dryer]}

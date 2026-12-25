@@ -1,0 +1,306 @@
+"""A household on the audit's July day: flexd's own parts around a stand-in for EMHASS."""
+
+import asyncio
+import math
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from flexd.aggregator import PowerGroup
+from flexd.config import load_config
+from flexd.devices import DeviceManager
+from flexd.emhass_driver import NoSolution, PlanRejected
+from flexd.joint import JointPlanner, Schedule
+from flexd.plan_view import PlanView
+from flexd.registry import Registry
+from tests.test_scheduler import make_scheduler
+
+TZ = ZoneInfo("Europe/Berlin")
+SEVEN = datetime(2026, 7, 6, 7, 0, tzinfo=TZ)
+STEP = timedelta(minutes=15)
+HORIZON = 96
+# the audit's 2 h program, 1.31 kWh (audits/2026-12-25-appliance-model.md)
+ECO = [2100, 600, 100, 100, 100, 100, 2100, 50]
+PRICE = [22, 21, 20, 19, 20, 24, 31, 36, 34, 29, 25, 22]
+PRICE += [20, 19, 21, 25, 31, 38, 41, 39, 34, 30, 27, 24]
+SELL = 0.08
+
+
+def device(name, watts, step_min=15, **kw):
+    program = {"profile_w": list(watts), "step_min": step_min}
+    return {"id": name, "programs": [program], **kw}
+
+
+def forecasts(anchor, noise=None, horizon=HORIZON):
+    clock = [(anchor + i * STEP).astimezone(TZ) for i in range(horizon)]
+    hours = [t.hour + t.minute / 60 for t in clock]
+    sun = [3000 * math.sin(math.pi * (h - 8) / 9) if 8 <= h <= 17 else 0 for h in hours]
+    if noise is not None:
+        sun = [s * noise.uniform(0.85, 1.15) for s in sun]
+    return {
+        "pv_power_forecast": sun,
+        "load_power_forecast": [1200.0 if 17 <= h < 22 else 300.0 for h in hours],
+        "load_cost_forecast": [PRICE[int(h)] / 100 for h in hours],
+        "prod_price_forecast": [SELL] * horizon,
+    }
+
+
+def bill(grid, prices):
+    pairs = zip(grid, prices, strict=True)
+    return sum(g * (p if g > 0 else SELL) for g, p in pairs) / 4000
+
+
+class Solver:
+    """EMHASS as flexd needs it: puts the sequences where the house pays least, within
+    windows, availability, groups and the grid limit, leaving out those with a reward
+    when it has to. Exact for a few loads; for many the best of NODES tries."""
+
+    NODES = 4000
+
+    def __init__(self, limit=17000):
+        self.limit = limit
+        self.status = "Optimal"
+        self.payloads: list[dict] = []
+        self.errors: list = []  # raised by the next calls, None for a normal answer
+        self.meanwhile = None  # called while a solve is under way
+        self.anchor = None
+        self.spoil = lambda records: records
+
+    async def dry_run(self, payload, *, timeout_s):
+        self.payloads.append(payload)
+        if self.meanwhile is not None:
+            self.meanwhile()
+        if error := self.errors.pop(0) if self.errors else None:
+            raise error
+        return self.spoil(self.solve(payload))
+
+    def solve(self, p):
+        n = p["prediction_horizon"]
+        base = [
+            a - b
+            for a, b in zip(
+                p["load_power_forecast"], p["pv_power_forecast"], strict=True
+            )
+        ]
+        prices = p["load_cost_forecast"]
+        loads = p["nominal_power_of_deferrable_loads"]
+        rewards = p.get("deferrable_load_max_cost") or [0] * len(loads)
+        masks = p.get("def_availability") or [None] * len(loads)
+        limits = []
+        for group in p.get("deferrable_load_groups") or []:
+            most = group["max_power"]
+            most = most if isinstance(most, list) else [most] * n
+            limits.append((group["names"], most))
+        limits.append((None, self.limit))
+        options = []
+        for i, watts in enumerate(loads):
+            first = p["start_timesteps_of_each_deferrable_load"][i]
+            end = p["end_timesteps_of_each_deferrable_load"][i]
+            if not isinstance(watts, list):  # a demand: the first steps of its window
+                on = round(p["operating_hours_of_each_deferrable_load"][i] * 4)
+                options.append([(first, [watts] * on)])
+                continue
+            mask = masks[i] or [1] * n
+            places = [
+                (k, watts)
+                for k in range(first, end - len(watts) + 1)
+                if all(mask[k : k + len(watts)])
+            ]
+            options.append(places)
+        best = [math.inf, None]
+        nodes = 0
+
+        def fits(chosen, i, k, watts):
+            for names, most in limits:
+                if names is not None and f"deferrable{i}" not in names:
+                    continue
+                for t, w in enumerate(watts, start=k):
+                    drawn = w
+                    for j, place in chosen.items():
+                        if place and (names is None or f"deferrable{j}" in names):
+                            offset = t - place[0]
+                            if 0 <= offset < len(place[1]):
+                                drawn += place[1][offset]
+                    allowed = most[t] if names is not None else most - max(0, base[t])
+                    if drawn > allowed + 0.01:
+                        return False
+            return True
+
+        def go(i, chosen, grid, penalty):
+            nonlocal nodes
+            nodes += 1
+            if i == len(loads):
+                cost = bill(grid, prices) + penalty
+                if cost < best[0] - 1e-9:
+                    best[:] = [cost, dict(chosen)]
+                return
+            tries = []
+            for k, watts in options[i]:
+                if fits(chosen, i, k, watts):
+                    after = list(grid)
+                    for t, w in enumerate(watts, start=k):
+                        after[t] += w
+                    tries.append((bill(after, prices) + penalty, k, watts, after))
+            tries.sort(key=lambda t: t[:2])
+            if rewards[i]:
+                out = penalty + rewards[i]
+                tries.append((bill(grid, prices) + out, None, None, grid))
+            for bound, k, watts, after in tries:
+                if bound >= best[0] - 1e-9 or (
+                    nodes > self.NODES and best[1] is not None
+                ):
+                    continue
+                chosen[i] = None if k is None else (k, watts)
+                go(i + 1, chosen, after, penalty + (rewards[i] if k is None else 0))
+                del chosen[i]
+
+        go(0, {}, base, 0.0)
+        if best[1] is None:
+            raise NoSolution("EMHASS found no plan (Infeasible)")
+        records = []
+        for t in range(n):
+            row = {
+                "timestamp": (self.anchor() + t * STEP).isoformat(),
+                "optim_status": self.status,
+                "unit_load_cost": prices[t],
+                "unit_prod_price": SELL,
+            }
+            grid = base[t]
+            for i, place in best[1].items():
+                inside = place and 0 <= t - place[0] < len(place[1])
+                row[f"P_deferrable{i}"] = (
+                    float(place[1][t - place[0]]) if inside else 0.0
+                )
+                grid += row[f"P_deferrable{i}"]
+            records.append(row | {"P_grid": grid})
+        return records
+
+
+class LiveDriver:
+    """The live solve and the dry run on one Solver."""
+
+    def __init__(self, solver, house):
+        self.solver, self.house = solver, house
+        self.live: list[dict] = []
+        self.live_errors: list = []
+
+    async def dry_run(self, payload, *, timeout_s):
+        assert timeout_s > 0
+        return await self.solver.dry_run(payload, timeout_s=timeout_s)
+
+    async def run_cycle(self, payload, last_generated_at=None):
+        self.live.append(payload)
+        if error := self.live_errors.pop(0) if self.live_errors else None:
+            raise error
+        try:
+            records = await self.solver.dry_run(payload, timeout_s=300)
+        except NoSolution as exc:
+            raise PlanRejected(str(exc)) from exc
+        finally:
+            self.solver.payloads.pop()  # so that `payloads` are the dry runs
+        return {"generated_at": self.house.now.isoformat(), "plan": records}
+
+
+class House:
+    """flexd with its data directory; restart() is a new process on the same files."""
+
+    def __init__(self, path, devices, now=SEVEN, solver=None, **config):
+        import yaml
+
+        path.mkdir(exist_ok=True)
+        self.path, self.now, self.noise = path, now, None
+        self.extra: dict = {}  # more runtime parameters
+        self.solver = solver or Solver()
+        self.solver.anchor = self.anchor
+        self.driver = LiveDriver(self.solver, self)
+        text = {"timezone": str(TZ), "timestep_min": 15, "horizon_steps": HORIZON}
+        file = path / "flexd.yaml"
+        file.write_text(yaml.safe_dump(text | {"devices": devices} | config), "utf-8")
+        self.cfg = load_config(file)
+        self.restart()
+
+    def anchor(self):
+        stamp = round(self.now.timestamp() / STEP.total_seconds())
+        return datetime.fromtimestamp(stamp * STEP.total_seconds(), UTC)
+
+    def restart(self):
+        cfg = self.cfg
+        self.registry = Registry(self.path / "demands.json")
+        self.view = PlanView(self.path / "adopted.json", 2 * STEP, STEP)
+        self.planner = JointPlanner(
+            driver=self.driver,
+            step=STEP,
+            horizon_steps=HORIZON,
+            groups=tuple(
+                PowerGroup(g.id, g.max_power_w, frozenset(g.members))
+                for g in cfg.power_groups
+            ),
+            min_saving=cfg.min_saving,
+            schedule=Schedule.from_json(self.view.schedule),
+        )
+        self.scheduler = make_scheduler(
+            self.registry,
+            self.driver,
+            self.view,
+            timestep_min=15,
+            horizon_steps=HORIZON,
+            clock=lambda: self.now,
+            joint=self.planner,
+            planning_budget_s=cfg.planning_budget_s,
+            runtime_params_provider=self,
+            fixed_loads=cfg.fixed_loads,
+        )
+        self.asked = 0  # how often a new solve was asked for
+        self.scheduler.notify_change = self.notify
+        self.devices = DeviceManager(
+            cfg.devices,
+            tz=cfg.timezone,
+            registry=self.registry,
+            planner=self.planner,
+            on_change=self.notify,
+        )
+
+    def notify(self):
+        self.asked += 1
+
+    async def fetch(self, now, first_step_start):  # the runtime params provider
+        return forecasts(first_step_start, self.noise) | self.extra
+
+    def cycle(self):
+        return asyncio.run(self.scheduler.run_once())
+
+    def announce(self, *names, **kw):
+        for name in names:
+            self.devices.announce(name, source="home", now=self.now, **kw)
+
+    def report(self, what, name, **kw):
+        return getattr(self.devices, what)(name, now=self.now, **kw)
+
+    def at(self, hour, minute=0, day=6, second=0):
+        self.now = datetime(2026, 7, day, hour, minute, second, tzinfo=TZ)
+
+    def view_of(self, name):
+        return self.devices.newest(name, self.now)
+
+    def start(self, name):
+        at = self.view_of(name)["start_at"]
+        return None if at is None else datetime.fromisoformat(at)
+
+    def runs(self):
+        """name -> (start, end) of everything that is live and has a time."""
+        found = {}
+        for need in self.devices.needs(self.now):
+            if need.get("start_at"):
+                times = (need["start_at"], need["ready_at"])
+                found[need["device"]] = tuple(map(datetime.fromisoformat, times))
+        return found
+
+    def sent(self, payload=None):
+        """The sequences of the last live payload as (first step, end, powers)."""
+        p = payload or self.driver.live[-1]
+        rows = zip(
+            p["start_timesteps_of_each_deferrable_load"],
+            p["end_timesteps_of_each_deferrable_load"],
+            p["nominal_power_of_deferrable_loads"],
+            strict=True,
+        )
+        return [row for row in rows if isinstance(row[2], list)]

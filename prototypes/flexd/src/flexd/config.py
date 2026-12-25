@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,7 +22,7 @@ from pydantic import (
 from flexd.access import split_host
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
 from flexd.localtime import parse_window
-from flexd.models import ID_PATTERN
+from flexd.models import ID_PATTERN, MAX_POWER_W
 from flexd.needs import Program
 
 log = logging.getLogger(__name__)
@@ -218,6 +219,17 @@ class DeviceDefinition(BaseModel):
         return self
 
 
+class PowerGroupConfig(BaseModel):
+    """Loads that together must not draw more than `max_power_w`, on the average of each
+    step. A planning rule: it protects no circuit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=ID_PATTERN)
+    max_power_w: float = Field(gt=0, le=MAX_POWER_W)
+    members: list[str] = Field(min_length=1)  # ids of devices or demands
+
+
 class RuntimeParamsProviderConfig(BaseModel):
     """Source of fresh EMHASS runtime parameters, read before every solve (see
     flexd.runtime_params). Exactly one of `path` / `url`."""
@@ -283,6 +295,12 @@ class FlexdConfig(BaseModel):
     standing_demands: list[StandingDefinition] = []
     templates: list[TemplateDefinition] = []
     devices: list[DeviceDefinition] = []
+    power_groups: list[PowerGroupConfig] = Field(default=[], max_length=16)  # EMHASS's
+    # shown start times stay until others save the house more than this, in the currency
+    # of the prices
+    min_saving: float = Field(default=0.02, ge=0, allow_inf_nan=False)
+    # the time a cycle with machines in it may take, all its solves together
+    planning_budget_s: float = Field(default=300.0, ge=30, allow_inf_nan=False)
 
     @field_validator("allowed_hosts", mode="before")
     @classmethod
@@ -374,6 +392,34 @@ def _clean_token(name: str, value) -> str | None:
     return value or None
 
 
+def _check_power_groups(cfg: FlexdConfig) -> None:
+    """A member that never fits makes its group a mistake, not a limit."""
+    step = timedelta(minutes=cfg.timestep_min)
+    needs = {d.id: min(max(p.on_grid(step)) for p in d.programs) for d in cfg.devices}
+    needs |= {
+        d.id: 0 if d.modulating else d.nominal_power_w
+        for d in (*cfg.standing_demands, *cfg.templates)
+    }
+    seen = set()
+    for group in cfg.power_groups:
+        if group.id in seen:
+            raise ValueError(f"duplicate power group id {group.id!r}")
+        seen.add(group.id)
+        for member in group.members:
+            if member not in needs:
+                log.warning(
+                    "power group %s: %r is no device, template or standing demand; it "
+                    "counts only while a demand has this id",
+                    group.id,
+                    member,
+                )
+            elif needs[member] > group.max_power_w:
+                raise ValueError(
+                    f"power group {group.id}: {member} alone draws "
+                    f"{needs[member]:.0f} W, more than {group.max_power_w:.0f} W"
+                )
+
+
 def load_config(path: Path | str) -> FlexdConfig:
     try:
         text = Path(path).read_text(encoding="utf-8")
@@ -451,6 +497,7 @@ def load_config(path: Path | str) -> FlexdConfig:
                 "machine would be planned twice"
             )
         device_ids.add(device.id)
+    _check_power_groups(cfg)
     for sd in cfg.standing_demands:
         # raises at boot if neither hours nor energy given
         spare_h = sd.whole_steps_h(cfg.timestep_min) - sd.effective_daily_hours

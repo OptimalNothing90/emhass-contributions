@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from flexd.aggregator import grid_anchor
 from flexd.emhass_driver import PlanRejected
+from flexd.registry import Registry
 from flexd.scheduler import Scheduler
 from tests.conftest import (
     PROVIDER_DOC,
@@ -34,7 +35,7 @@ class FakeView:
         self.generated_at = None
         self.raw_plan = None
 
-    def adopt(self, plan, mapping, now):
+    def adopt(self, plan, mapping, now, schedule=None):
         self.adopted.append((plan, mapping))
 
     def on_hours_elapsed(self, i, s, u):
@@ -373,7 +374,7 @@ class RecordingStanding:
 
 
 class RecordingView(FakeView):
-    def adopt(self, plan, mapping, now):
+    def adopt(self, plan, mapping, now, schedule=None):
         self.adopted.append((plan, mapping, now))
 
 
@@ -1251,3 +1252,14 @@ async def test_refused_payload_reason_names_the_status_not_the_token(
     reason = read_crumb(tmp_path)["reason"]
     assert "HTTP 400" in reason
     assert "token" not in reason
+
+
+async def test_more_loads_than_emhass_takes_is_a_rejection_with_a_reason(tmp_path):
+    registry = Registry(tmp_path / "demands.json", max_demands=200)
+    for i in range(101):
+        registry.upsert(make_demand(id=f"pump-{i}"))
+    driver = FakeDriver(result=PLAN)
+    scheduler = make_scheduler(registry, driver, FakeView())
+    assert await scheduler.run_once() == "rejected"
+    assert "101 loads" in scheduler.last_reason
+    assert driver.calls == []

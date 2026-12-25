@@ -108,3 +108,11 @@ standing_demands:
 #   - id: dryer
 #     programs: [{energy_wh: 2000, duration_min: 120}]
 #     quiet: ["22:00-06:00"]
+# members (devices or demands) together stay below this in the plan, on the average of a
+# step; no protection for a circuit
+# power_groups:
+#   - {id: cellar, max_power_w: 3500, members: [dishwasher, dryer]}
+# shown start times stay unless others save more than this, in the currency of the prices
+# min_saving: 0.02
+# seconds for one cycle, all its calculations together
+# planning_budget_s: 300

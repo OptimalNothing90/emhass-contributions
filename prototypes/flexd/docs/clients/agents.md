@@ -38,6 +38,10 @@ needs `modulating: false`. `priority` and `flexibility` have no counterpart in E
 than the default is refused with `422`.
 Oversized bodies (above 64 KiB) are refused with `413`.
 
+A dishwasher or washing machine is not a demand but a [device](../devices.md): announce it with
+`POST /api/v1/devices/dishwasher/announce`, read `start_at` and `latest_start`, and report `set`, `running`
+and `done`.
+
 ## 2. Read the plan for that demand
 
 ```bash

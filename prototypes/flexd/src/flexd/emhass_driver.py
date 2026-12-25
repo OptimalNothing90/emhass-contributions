@@ -20,6 +20,8 @@ log = logging.getLogger(__name__)
 
 OPTIM_TIMEOUT_S = 300.0
 ACTION = "naive-mpc-optim"
+MAX_RETRY_AFTER_S = 5.0
+MAX_REASON_CHARS = 500
 # Upstream's version policy (docs/plan_output_schema.md): a minor version only adds
 # columns, a major one removes, renames or redefines them. Consumers pin to the major.
 SUPPORTED_SCHEMA_MAJOR = "1"
@@ -29,12 +31,35 @@ NEXT_SECOND_S = 1.1  # EMHASS stamps runs and plans with whole seconds
 AUTH_NOT_CONFIGURED = "API authentication is not configured"
 
 
+# EMHASS calls all of these "ok" (upstream last_run.OK_OPTIM_STATUSES)
+SOUND = {"Optimal", "Optimal (Incumbent)"}  # the second: best one when time was up
+DEGRADED = {"Optimal (Relaxed)", "Optimal_Inaccurate"}  # on/off rules may be broken
+
+
 class PlanRejected(Exception):
     """Plan response failed a contract guard; do not adopt."""
 
 
+class NoSolution(PlanRejected):
+    """The dry run was solved and there is no plan for it. A timeout is not this: no
+    result is no proof that nothing fits."""
+
+
 class TokenProblem(PlanRejected):
     """EMHASS's API token check turned the request away, whatever the payload."""
+
+
+def solver_status(records: list[dict]) -> str:
+    """The one `optim_status` all records carry; "" when they carry none or several."""
+    found = {rec.get("optim_status") for rec in records}
+    return found.pop() or "" if len(found) == 1 else ""
+
+
+def _json(resp: httpx.Response) -> object:
+    try:
+        return resp.json()
+    except ValueError:
+        return None
 
 
 class EmhassDriver:
@@ -68,10 +93,7 @@ class EmhassDriver:
         resp = await client.get(f"{self._base}/api/v1/{what}", timeout=10.0)
         self._check_token_accepted(resp)
         resp.raise_for_status()
-        try:
-            body = resp.json()
-        except ValueError:
-            body = None
+        body = _json(resp)
         if not isinstance(body, dict):
             raise PlanRejected(f"EMHASS answered /api/v1/{what} without a JSON object")
         return body
@@ -101,9 +123,7 @@ class EmhassDriver:
         raise PlanRejected(msg)
 
     async def run_cycle(
-        self,
-        runtimeparams: dict,
-        last_generated_at: str | None = None,
+        self, runtimeparams: dict, last_generated_at: str | None = None
     ) -> dict:
         """POST the optim, GET the plan, enforce the adopt-guards.
 
@@ -137,14 +157,7 @@ class EmhassDriver:
             msg = f"plan status is {plan.get('status')!r} (no-run or invalid)"
             log.warning(msg)
             raise PlanRejected(msg)
-        version = plan.get("emhass_schema_version")
-        if str(version).split(".")[0] != SUPPORTED_SCHEMA_MAJOR:
-            msg = (
-                f"unsupported emhass schema version {version!r}, flexd reads "
-                f"{SUPPORTED_SCHEMA_MAJOR}.x"
-            )
-            log.warning(msg)
-            raise PlanRejected(msg)
+        self._check_schema(plan.get("emhass_schema_version"))
         if not plan.get("generated_at"):
             msg = "ok plan without generated_at"
             log.warning(msg)
@@ -175,6 +188,53 @@ class EmhassDriver:
                     log.warning(msg)
                     raise PlanRejected(msg)
         return plan
+
+    def _check_schema(self, version: object) -> None:
+        if str(version).split(".")[0] != SUPPORTED_SCHEMA_MAJOR:
+            msg = (
+                f"unsupported emhass schema version {version!r}, flexd reads "
+                f"{SUPPORTED_SCHEMA_MAJOR}.x"
+            )
+            log.warning(msg)
+            raise PlanRejected(msg)
+
+    async def dry_run(self, runtimeparams: dict, *, timeout_s: float) -> list[dict]:
+        """Solve without a trace: EMHASS keeps nothing, so neither its live plan nor
+        flexd's changes. The plan records; their `optim_status` says how good they are
+        (solver_status). NoSolution, or PlanRejected when nothing was solved."""
+        url = f"{self._base}/api/v1/dry-run/{ACTION}"
+        async with (
+            asyncio.timeout(timeout_s),
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout_s, connect=10.0), headers=self._headers
+            ) as client,
+        ):
+            resp = await client.post(url, json=runtimeparams)
+            if resp.status_code == 429:  # one dry run at a time on an EMHASS
+                try:
+                    pause = float(resp.headers.get("Retry-After", 1))
+                except ValueError:
+                    pause = 1.0
+                await asyncio.sleep(min(max(pause, 0.0), MAX_RETRY_AFTER_S))
+                resp = await client.post(url, json=runtimeparams)
+        self._check_token_accepted(resp)
+        if resp.status_code == 404:
+            raise PlanRejected("this EMHASS has no dry run; it needs v0.18.7 or later")
+        if resp.status_code == 429:
+            raise PlanRejected("EMHASS is busy with another dry run")
+        body = _json(resp)
+        if not isinstance(body, dict) or not isinstance(body.get("errors"), list):
+            resp.raise_for_status()
+            raise PlanRejected("EMHASS answered the dry run without its JSON object")
+        why = "; ".join(map(str, body["errors"]))[:MAX_REASON_CHARS]
+        if body.get("status") == "infeasible":
+            raise NoSolution("EMHASS found no plan" + (f" ({why})" if why else ""))
+        if body.get("status") != "ok":
+            raise PlanRejected(f"dry run is {body.get('status')!r} ({why})")
+        self._check_schema(body.get("schema_version"))
+        if not isinstance(body.get("plan"), list) or not body["plan"]:
+            raise PlanRejected("the dry run has no plan records")
+        return body["plan"]
 
     async def healthy(self) -> bool:
         try:

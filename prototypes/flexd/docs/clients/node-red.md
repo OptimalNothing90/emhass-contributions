@@ -225,7 +225,8 @@ means — the Simple-API is identical regardless of which client calls it.
 `POST /simple/demands/dishwasher/done?source=node-red`, triggered as soon as the machine has started
 (not when it ends: flexd would plan the same run again, see the
 [audit](../../../../audits/2026-12-25-appliance-model.md)). Use `on` only to start such a machine, never
-to stop it.
+to stop it. Better, register it as a [device](../devices.md): then flexd tells when to start it, and `POST
+/simple/devices/dishwasher/running?source=node-red` keeps the run in the plan.
 Not included above to keep the flow minimal; it's the same pattern as register with a different
 URL and no query parameters beyond `source`.
 

@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -15,11 +16,15 @@ import httpx
 from flexd.aggregator import build_runtimeparams, grid_anchor
 from flexd.emhass_driver import PlanRejected
 from flexd.fixed_loads import check_complete
+from flexd.joint import JointPlanner, Proposal, Schedule, check_solution
 from flexd.models import utcnow
+from flexd.needs import ProgramNeed
 from flexd.plan_view import PlanStartMoved, verify_plan_structure
 from flexd.runtime_params import MAX_ERROR_BODY_CHARS, StaleInputs
 
 log = logging.getLogger(__name__)
+
+LIVE_SHARE = 1 / 3  # of a cycle's time that dry runs must leave
 
 
 class Scheduler:
@@ -42,6 +47,8 @@ class Scheduler:
         cycle_offset_s: float = 5.0,
         fixed_loads: int = 0,
         solve_without_demands: bool = False,
+        joint: JointPlanner | None = None,
+        planning_budget_s: float = 300.0,
     ):
         self._registry = registry
         self._driver = driver
@@ -64,6 +71,13 @@ class Scheduler:
         self._ts_round = ts_round  # grid anchor rule, must equal EMHASS method_ts_round
         self._fixed_loads = fixed_loads  # see flexd.fixed_loads
         self._solve_without_demands = solve_without_demands
+        self._joint = joint or JointPlanner(
+            driver=driver,
+            step=timedelta(minutes=timestep_min),
+            horizon_steps=horizon_steps,
+        )
+        # a whole cycle: dry runs, retries and the live solve
+        self._budget_s = planning_budget_s
         # run_forever fires this many seconds after each grid boundary
         self.cycle_offset_s = float(cycle_offset_s)
         self.debounce_s = 10.0
@@ -94,35 +108,18 @@ class Scheduler:
                 # nothing to deliver to: drain so the queue is never perpetual
                 self._registry.clear_delivered(self._registry.pending_clear_ids())
             demands = self._demands_at(now)
-            payload = None
+            house = self._machines_at(now)
+            self._payload = None
             reason = None
-            if not demands and not self._solve_without_demands:
+            until = time.monotonic() + self._budget_s
+            if not demands and not house and not self._solve_without_demands:
                 result = "skipped"
             else:
                 try:
                     for attempt in (1, 2):
-                        payload, mapping = build_runtimeparams(
-                            demands,
-                            now=now,
-                            extra=await self._fresh_extra(now),
-                            timestep_min=self._timestep_min,
-                            horizon_steps=self._horizon,
-                            ts_round=self._ts_round,
-                            fixed_loads=self._fixed_loads,
-                        )
-                        plan = await self._driver.run_cycle(
-                            payload, last_generated_at=self._view.generated_at
-                        )
-                        # structural match against what was submitted, before anything is
-                        # credited or adopted (raises PlanRejected)
                         try:
-                            verify_plan_structure(
-                                plan,
-                                mapping,
-                                timedelta(minutes=self._timestep_min),
-                                anchor=grid_anchor(
-                                    now, self._timestep_min, self._ts_round
-                                ),
+                            plan, mapping, schedule = await self._solve(
+                                demands, house, now, until
                             )
                             break
                         except PlanStartMoved as exc:
@@ -134,6 +131,7 @@ class Scheduler:
                             if self._clock_injected or not pinned:
                                 now = max(now, self._clock())
                             demands = self._demands_at(now)
+                            house = self._machines_at(now)
                     # The old plan was served until this instant; credit it up to here,
                     # then make the new plan effective from here (Codex review finding 4).
                     # The cycle's `now` stays the payload anchor; the switch instant is the
@@ -144,11 +142,18 @@ class Scheduler:
                         switch_at = max(now, self._clock())
                     else:
                         switch_at = now
-                    self._standing.accrue(
-                        now=switch_at, elapsed_lookup=self._view.on_hours_elapsed
-                    )
-                    self._view.adopt(plan, mapping, now=switch_at)
-                    result = "ok"
+                    self._check_still_asked(demands, house, switch_at)
+                    if plan is None:
+                        result = "skipped"  # nothing within the horizon yet
+                    else:
+                        self._standing.accrue(
+                            now=switch_at, elapsed_lookup=self._view.on_hours_elapsed
+                        )
+                        self._view.adopt(
+                            plan, mapping, now=switch_at, schedule=schedule.to_json()
+                        )
+                        result = "ok"
+                    self._joint.schedule, self._joint.problem = schedule, None
                 except StaleInputs as exc:
                     # no solve on old inputs; the adopted plan stays as it is
                     log.warning("runtime params stale; cycle skipped: %s", exc)
@@ -179,9 +184,11 @@ class Scheduler:
                 except httpx.HTTPError as exc:
                     log.error("emhass unreachable: %s", exc)
                     result = "down"
-            self._write_crumb(now, payload, result, reason)
+            self._write_crumb(now, self._payload, result, reason)
             self.last_result = result
             self.last_reason = reason
+            if result not in ("ok", "skipped"):
+                self._joint.problem = reason or "EMHASS cannot be reached"
             if self._on_cycle_end is not None:
                 to_deliver = self._registry.pending_clear_ids()
                 try:
@@ -192,6 +199,100 @@ class Scheduler:
                 except Exception:
                     log.exception("on_cycle_end failed; swept ids kept for redelivery")
             return result
+
+    def _machines_at(self, now: datetime) -> list[ProgramNeed]:
+        return [n for n in self._registry.program_needs(now) if n.is_live]
+
+    def _check_still_asked(self, demands: list, house: list, now: datetime) -> None:
+        """Drop a result for a house that is not this one any more: a machine changed, or
+        a device's power. What the demands still need may change with every reading of a
+        meter; a plan that is a little off there is better than none. A change from here
+        on is caught when a time is read (JointPlanner.times)."""
+        power = {d.id: d.power for d in demands}
+        after = self._registry.list_active(now=now) if house else []
+        if [n.planned for n in self._machines_at(now)] != [
+            n.planned for n in house
+        ] or any(power.get(d.id, d.power) != d.power for d in after):
+            self.notify_change()  # it may have been the clock's change
+            raise PlanRejected(
+                "something was announced, set or reported while EMHASS was planning; "
+                "planning again"
+            )
+
+    async def _solve(
+        self, demands: list, house: list, now: datetime, until: float
+    ) -> tuple[dict | None, dict, Schedule]:
+        """(plan, mapping, start times), checked against what was submitted. No plan when
+        there is nothing to solve. Raises PlanRejected."""
+        extra = await self._fresh_extra(now)
+        anchor = grid_anchor(now, self._timestep_min, self._ts_round)
+        step = timedelta(minutes=self._timestep_min)
+
+        def build(sequences, groups):
+            try:
+                return build_runtimeparams(
+                    demands,
+                    now=now,
+                    extra=extra,
+                    timestep_min=self._timestep_min,
+                    horizon_steps=self._horizon,
+                    ts_round=self._ts_round,
+                    fixed_loads=self._fixed_loads,
+                    sequences=sequences,
+                    groups=groups,
+                )
+            except ValueError as exc:  # more than EMHASS takes in one request
+                raise PlanRejected(str(exc)) from exc
+
+        proposals = await self._joint.plan(
+            house,
+            now=now,
+            anchor=anchor,
+            build=build,
+            # the live solve needs its share
+            until=until - self._budget_s * LIVE_SHARE,
+        )
+        for number, proposal in enumerate(proposals, start=1):
+            if not (demands or proposal.sequences or self._solve_without_demands):
+                return None, {}, proposal.schedule
+            try:
+                plan, mapping = await self._solve_live(
+                    build, proposal, step, anchor, until
+                )
+                return plan, mapping, proposal.schedule
+            except PlanStartMoved:
+                raise
+            except PlanRejected as exc:
+                if number == len(proposals):
+                    raise
+                log.warning("%s; solving without the starts shown before", exc)
+        raise AssertionError("the planner proposed nothing")
+
+    async def _solve_live(
+        self, build, proposal: Proposal, step: timedelta, anchor: datetime, until: float
+    ) -> tuple[dict, dict]:
+        self._payload, mapping = build(proposal.sequences, proposal.groups)
+        try:
+            async with asyncio.timeout(until - time.monotonic()):
+                plan = await self._driver.run_cycle(
+                    self._payload, last_generated_at=self._view.generated_at
+                )
+        except TimeoutError as exc:
+            raise PlanRejected(
+                f"EMHASS needs longer than planning_budget_s ({self._budget_s:.0f} s)"
+            ) from exc
+        verify_plan_structure(plan, mapping, step, anchor=anchor)
+        if proposal.sequences:
+            check_solution(
+                plan["plan"],
+                self._payload,
+                mapping,
+                proposal.sequences,
+                proposal.groups,
+                step,
+                anchor,
+            )
+        return plan, mapping
 
     def _demands_at(self, now: datetime) -> list:
         # ORDER MATTERS: materialize accrues the OLD plan's on-hours into the standing

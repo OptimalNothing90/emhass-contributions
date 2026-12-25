@@ -8,6 +8,7 @@ flexd controls no machine. The household starts it and says so; what nobody repo
 flexd does not claim to know.
 """
 
+import math
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Literal
@@ -22,7 +23,7 @@ from pydantic import (
     model_validator,
 )
 
-from flexd.localtime import latest_start, quiet_blocks
+from flexd.localtime import is_quiet, latest_start, quiet_blocks
 from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W
 
 MAX_DURATION_MIN = 24 * 60
@@ -83,6 +84,23 @@ class Program(BaseModel):
         if self.profile_w is not None:
             return sum(self.profile_w) / len(self.profile_w)
         return self.energy_wh / (self.duration_min / 60)
+
+    def on_grid(self, step: timedelta, offset: timedelta = timedelta(0)) -> list[float]:
+        """Mean watts per grid step when the program begins `offset` after the start of the
+        first one. The energy is the program's own; the outer steps may be partly idle. A
+        negative offset leaves out what lies before the first step."""
+        powers = self.profile_w or [self.mean_w]
+        entry = self.duration / len(powers)
+        count = math.ceil((offset + self.duration) / step - 1e-9)
+        out = [0.0] * max(0, count)
+        for i, watts in enumerate(powers):
+            begin, end = offset + i * entry, offset + (i + 1) * entry
+            for k in range(max(0, int(begin / step)), len(out)):
+                overlap = min(end, (k + 1) * step) - max(begin, k * step)
+                if overlap <= timedelta(0):
+                    break
+                out[k] += watts * (overlap / step)
+        return out
 
     @property
     def is_estimate(self) -> bool:
@@ -154,6 +172,11 @@ class ProgramNeed(BaseModel):
         return self.state in LIVE
 
     @property
+    def is_fixed(self) -> bool:
+        """The household has decided: no plan moves it."""
+        return self.is_live and self.state is not State.OPEN
+
+    @property
     def planned(self) -> tuple:
         """What a plan depends on; equal tuples can be planned alike."""
         return (
@@ -174,6 +197,15 @@ class ProgramNeed(BaseModel):
         if self.not_before is not None and latest < self.not_before:
             return None
         return latest
+
+    def may_start(self, at: datetime) -> bool:
+        """Would a run from `at` on be in time and outside every quiet window?"""
+        earliest, latest = self.not_before or at, self.latest_start
+        return (
+            latest is not None
+            and earliest <= at <= latest
+            and not is_quiet(self.quiet, at, at + self.program.duration)
+        )
 
     @property
     def start(self) -> datetime | None:

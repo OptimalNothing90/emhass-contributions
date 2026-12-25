@@ -37,6 +37,12 @@ NOTES = {
         "begun in one piece. LesIT1's pool case (10 h in a 10 h window, offset 1200 s) "
         "gives 10.0 h in the test. The reply in issue #1 is written and not posted yet."
     ),
+    "A4": (
+        "All machines are planned together, and each gets a start time from one plan. "
+        "Named power limits, calm times, and a reason for the machine that does not fit. "
+        "Tested with EMHASS's own solver and in a compose run that takes three machines "
+        "through a day against v0.21.0."
+    ),
     "F5": (
         "flexd can be opened to the home network: one switch per port, an optional API "
         "token, foreign web pages and unknown host names refused, and a bundled broker "

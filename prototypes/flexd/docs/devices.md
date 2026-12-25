@@ -1,15 +1,11 @@
 # Machines with a program
 
 Dishwasher, washing machine and dryer can often wait, but they have a hard end: the dishes have to be
-ready to unload at breakfast. flexd keeps the list of these machines and of what they need. **The
-household starts them.** flexd switches nothing here, and nobody should switch the mains of such a
+ready to unload at breakfast. flexd keeps the list of these machines and of what they need, plans them
+together with everything else in the house, and says when to start each one. **The household starts
+them.** flexd switches nothing here, and nobody should switch the mains of such a
 machine; the manuals forbid it
 ([evidence](../../../audits/2026-12-25-appliance-model.md#how-the-machines-can-be-controlled)).
-
-**State of this feature:** flexd registers needs and tells the last possible start. It does not plan a
-good start time yet, so `start_at` stays empty until somebody has taken a time, and these needs are not
-part of EMHASS's plan. That is the next package on the
-[roadmap](../../../docs/roadmap/A4-joint-start-times.md).
 
 | Device | Use |
 |---|---|
@@ -57,6 +53,8 @@ time.
 Under `needs/` you can use the id of the need or of the device; the device means its newest need. Times
 are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer always has dates and offsets.
 
+- `start_at` is the suggestion while the need is `open`, then the time that was taken or reported. `null` with
+  a `reason` when there is none.
 - While a device has a need that has not ended, **announcing again changes nothing** and returns that need.
 - `latest_start` is the last moment to be ready in time, with quiet windows counted in. flexd computes it by
   itself, also while EMHASS is down. It is an upper bound and not a reservation: two machines can have the
@@ -78,6 +76,43 @@ Any client may report on any device; `source` only records who announced it.
 
 One machine has one run at a time. A report on an old need counts for the current one. Repeating "it runs"
 is the same run, also up to half an hour after its time was up; after `done` it is a new one.
+
+## How the times come about
+
+Announcing a machine starts a new plan, about ten seconds later. Until it is there, `reason` is `planning`.
+flexd asks EMHASS where each program costs least, with all machines, demands and forecasts in one
+calculation, so two machines do not both get the same cheap hour unless the house can take it. This needs
+EMHASS `v0.18.7` or later, because flexd tries plans out with a dry run.
+
+- **All times belong together.** They come from one plan. When you take another time than the suggested one,
+  the others disappear until the next plan has taken that into account. A shift within the same step
+  (`timestep_min`) only hides those that would now pass a power limit.
+- **Times stay calm.** flexd keeps the ones it has shown unless others save the house more than
+  `min_saving` (default 0.02, in the currency of your prices).
+- **When not everything fits**, flexd looks for the choice with the most machines, then the earlier deadlines.
+  The machine that is left out gets a `reason` that names the others. A machine that is `set` or `running`
+  is never moved.
+- A suggestion whose step has begun means "now". When that step is over and nobody has started, the next plan
+  names another time.
+- EMHASS plans `horizon_steps` ahead. A machine that cannot start within that time gets its suggestion later.
+- When EMHASS is down or takes too long, the last times stay as long as they are still possible.
+  `planning_budget_s` (default 300) limits one cycle, all its calculations together.
+
+A program without a profile is planned with its mean power. Its cost is an estimate, and so is what it adds
+to a power limit.
+
+## Power limits
+
+```yaml
+power_groups:
+  - {id: cellar, max_power_w: 3500, members: [washer, dryer, pool-pump]}   # devices or demands
+```
+
+flexd plans the members so that together they stay below the limit. A member can be in several groups. **This
+is planning and protects no circuit.** The limit holds for the average of a step: two heating elements of 2 kW
+that are each on for half of a quarter of an hour count as 2 kW, although for minutes they draw 4 kW.
+Fuses and breakers have to cope without flexd. When what you have set or started yourself is above the limit,
+flexd adds nothing to it and leaves it alone.
 
 ## One value per URL
 

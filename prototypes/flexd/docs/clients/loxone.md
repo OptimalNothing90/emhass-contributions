@@ -133,12 +133,11 @@ deadline, call `done` first, then `start` again.
 
 ## Worked example: dishwasher
 
-> **Do not let flexd control a washing program yet.** flexd plans a one-off demand again every
-> cycle without subtracting what already ran, and it may split it
-> ([audit](../../../../audits/2026-12-25-appliance-model.md)). Until flexd plans
-> start times ([A4](../../../../docs/roadmap/A4-joint-start-times.md)), register the machine as a
-> [device](../devices.md) to know its last possible start, or use `on` only
-> to *start* a machine, never to stop it, and withdraw the demand as soon as the machine has
+> **For a machine with a program use a [device](../devices.md), not a demand.** flexd then tells when to
+> start it and keeps the run in one piece. A demand, as used below, is planned again every cycle without
+> subtracting what already ran, and it may be split
+> ([audit](../../../../audits/2026-12-25-appliance-model.md)). If you use one all the same, let `on`
+> only *start* the machine, never stop it, and withdraw the demand as soon as the machine has
 > **started**. Never switch the mains of a dishwasher or washing machine.
 
 1. Physical dishwasher start button (or a Loxone program-start sensor) triggers the Virtual

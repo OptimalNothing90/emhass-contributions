@@ -32,6 +32,9 @@ class _Adopted:
     plan: dict
     mapping: dict
     adopted_at: datetime
+    # the start times planned with it (joint.Schedule), in the same file and swap: a plan
+    # and times of another one could contradict each other
+    schedule: dict | None = None
     # the record of the plan before it that covers the time up to this plan's first step
     lead: dict | None = None
 
@@ -60,6 +63,9 @@ def _records_step(records: list[dict], default: timedelta) -> timedelta:
     if len(records) >= 2:
         return _parse(records[1]["timestamp"]) - _parse(records[0]["timestamp"])
     return default  # single-record plans: trust the configured grid, not a 30-min guess
+
+
+OFF_BELOW_W = 1.0  # what a solver leaves behind is not a device that runs
 
 
 def verify_plan_structure(
@@ -125,7 +131,7 @@ def verify_plan_structure(
             if nominal is None or least is None:
                 continue  # adopted by an earlier version
             slack = max(1.0, 0.01 * nominal)
-            if value > nominal + slack or slack < value < least - slack:
+            if value > nominal + slack or OFF_BELOW_W <= value < least - slack:
                 raise PlanStructureError(
                     f"plan record {i} runs {demand_id} at {value:.0f} W; it can only "
                     f"run at {least:.0f} to {nominal:.0f} W. EMHASS drops the on/off "
@@ -168,6 +174,7 @@ class PlanView:
                 mapping=raw["mapping"],
                 adopted_at=_parse(raw["adopted_at"]),
                 lead=raw.get("lead"),
+                schedule=raw.get("schedule"),
             )
         except Exception as exc:
             log.warning(
@@ -177,11 +184,13 @@ class PlanView:
             )
             self._adopted = None  # corrupt view is recoverable: next cycle re-adopts
 
-    def adopt(self, plan: dict, mapping: dict, now: datetime) -> None:
+    def adopt(
+        self, plan: dict, mapping: dict, now: datetime, schedule: dict | None = None
+    ) -> None:
         # one reference swap: readers see either the previous adoption whole or this
         # one whole, never plan and mapping from different adoptions
         lead = self._lead(plan, now)
-        self._adopted = _Adopted(plan, mapping, adopted_at=now, lead=lead)
+        self._adopted = _Adopted(plan, mapping, now, schedule, lead)
         tmp = self._path.with_suffix(".tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(
@@ -191,6 +200,7 @@ class PlanView:
                         "mapping": mapping,
                         "adopted_at": now.isoformat(),
                         "lead": lead,
+                        "schedule": schedule,
                     }
                 )
             )
@@ -278,6 +288,8 @@ class PlanView:
                 start = _parse(rec["timestamp"])
                 end = _parse(snap.lead["until"]) if is_lead else start + step
                 watts = float(rec.get(f"P_deferrable{entry['slot']}", 0))
+                if watts < OFF_BELOW_W:
+                    watts = 0.0
                 out.append((start, end, watts, nominal))
         return out
 
@@ -307,6 +319,11 @@ class PlanView:
     def mapped_ids(self) -> set[str]:
         snap = self._adopted
         return set(snap.mapping) if snap else set()
+
+    @property
+    def schedule(self) -> dict | None:
+        snap = self._adopted
+        return snap.schedule if snap else None
 
     @property
     def generated_at(self) -> str | None:

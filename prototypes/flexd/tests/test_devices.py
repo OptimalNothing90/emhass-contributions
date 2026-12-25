@@ -25,7 +25,6 @@ from flexd.registry import OwnershipError, Registry, RegistryFull
 from flexd.transports import devices_api
 from flexd.transports.devices_api import create_devices_router
 from tests.conftest import make_demand
-from tests.test_scheduler import FakeDriver, FakeView, make_scheduler
 
 TZ = ZoneInfo("Europe/Berlin")
 MONDAY = datetime(2026, 7, 6, 7, 0, tzinfo=TZ)
@@ -548,12 +547,13 @@ def test_a_file_from_before_and_a_broken_entry(home):
     assert [d.id for d in home.registry.list_active(now=MONDAY)] == ["car"]
 
 
-async def test_needs_of_devices_do_not_reach_emhass_yet(home):
-    home.announce()
-    driver = FakeDriver()
-    s = make_scheduler(home.registry, driver, FakeView())
-    assert await s.run_once(now=home.now) == "skipped"
-    assert driver.calls == []
+def test_a_skipped_time_is_over_once_the_clock_has_jumped():
+    """At 03:05 the 02:30 that never was lies behind: tomorrow's is meant."""
+    just_after = datetime(2027, 3, 28, 3, 5, tzinfo=TZ)
+    found = next_local("02:30", just_after, TZ)
+    assert found == datetime(2027, 3, 29, 2, 30, tzinfo=TZ)
+    with pytest.raises(NoSuchTime):
+        next_local("02:30", datetime(2027, 3, 28, 1, 59, tzinfo=TZ), TZ)
 
 
 # -- REST and plain text ----------------------------------------------------------------------------

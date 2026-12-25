@@ -28,6 +28,8 @@ not mutate the returned payload.
 
 import logging
 import math
+from collections.abc import Sequence as Many
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from flexd.fixed_loads import (
@@ -106,6 +108,39 @@ def reachable_wh(
     return max(wanted, k * p_min * step_h)
 
 
+# what EMHASS v0.21.0 takes in one request (utils.MAX_DEFERRABLE_LOADS, MAX_LOAD_STEPS)
+MAX_LOADS = 100
+MAX_LOAD_STEPS = 100_000
+
+
+@dataclass(frozen=True)
+class Sequence:
+    """A program in a request: its powers per step and its window, in steps of the plan.
+    A window of exactly its length holds it in place."""
+
+    id: str  # the device, for the power groups
+    powers: tuple[float, ...]
+    start: int
+    end: int
+    blocked: frozenset[int] = frozenset()  # steps of the window it must not touch
+    reward: float = 0.0  # above 0: may be left out, at the price of this reward
+
+
+@dataclass(frozen=True)
+class PowerGroup:
+    """Members (device or demand ids) that together stay below `max_power_w`, given once
+    or for every step."""
+
+    id: str
+    max_power_w: float | tuple[float, ...]
+    members: frozenset[str]
+
+    def is_exceeded(self, watts: float, step: int = 0) -> bool:
+        limit = self.max_power_w
+        limit = limit[step] if isinstance(limit, tuple) else limit
+        return watts > limit + max(1.0, 0.001 * limit)
+
+
 def pin_fits(pin: float, total: float, least: float, most: float) -> bool:
     """Can a modulating load draw `pin` Wh in step 0 and still reach exactly `total`?
     The rest has to be 0, or at least one step at minimum power, and at most what the
@@ -125,12 +160,16 @@ def build_runtimeparams(
     horizon_steps: int,
     ts_round: str = "nearest",
     fixed_loads: int = 0,
+    sequences: Many[Sequence] = (),
+    groups: Many[PowerGroup] = (),
 ) -> tuple[dict, dict]:
     """Returns (payload, mapping).
 
     With `fixed_loads` the first slots belong to loads flexd does not manage: `extra`
     holds their per-load lists (flexd.fixed_loads; ValueError when they do not fit) and
-    the demands follow behind. The mapping never names a fixed slot.
+    the demands follow behind, then the programs (`sequences`). The mapping names demands
+    only; sequence i is slot fixed_loads + len(demands) + i. Nothing is published for the
+    others.
 
     mapping: demand id -> {slot, clamped, truncated, unschedulable, nominal_power_w,
     anchor, revision}. `anchor` is the ISO instant of step 0 (the same for every
@@ -259,9 +298,29 @@ def build_runtimeparams(
             "revision": d.revision,
         }
 
+    for seq in sequences:
+        nominal.append(list(seq.powers))
+        op_hours.append(len(seq.powers) * step_h)  # not read: the list says it all
+        semi_cont.append(True)
+        min_power.append(0)
+        one_block.append(False)
+        running_block.append(False)
+        starts.append(seq.start)
+        ends.append(seq.end)
+        currents.append(0)
+    count = fixed_loads + len(nominal)
+    # EMHASS counts them itself when flexd is not told of any
+    in_use = payload.get("set_use_battery", True)
+    batteries = payload.get("number_of_batteries", 0) if in_use else 0
+    if count > MAX_LOADS or (count + batteries) * horizon_steps > MAX_LOAD_STEPS:
+        raise ValueError(
+            f"{count} loads over {horizon_steps} steps are more than EMHASS takes "
+            f"({MAX_LOADS} loads, {MAX_LOAD_STEPS} load and battery steps)"
+        )
+
     payload.update(
         {
-            "number_of_deferrable_loads": fixed_loads + len(ordered),
+            "number_of_deferrable_loads": count,
             "nominal_power_of_deferrable_loads": nominal,
             "operating_hours_of_each_deferrable_load": op_hours,
             "treat_deferrable_load_as_semi_cont": semi_cont,
@@ -287,6 +346,54 @@ def build_runtimeparams(
                 payload[key] = value
             else:
                 payload[key] = value + payload.get(
-                    key, [APPENDED.get(key)] * len(ordered)
+                    key, [APPENDED.get(key)] * len(nominal)
                 )
+    _add_sequence_lists(payload, sequences, fixed_loads + len(ordered), horizon_steps)
+    slots = [*(d.id for d in ordered), *(q.id for q in sequences)]
+    limits = [
+        {
+            "names": [
+                f"deferrable{k}"
+                for k, member in enumerate(slots, start=fixed_loads)
+                if member in g.members
+            ],
+            "max_power": list(g.max_power_w)
+            if isinstance(g.max_power_w, tuple)
+            else g.max_power_w,
+        }
+        for g in groups
+    ]
+    limits = [g for g in limits if g["names"]]
+    if limits:
+        own = payload.get("deferrable_load_groups") or []
+        payload["deferrable_load_groups"] = [*own, *limits]
     return payload, mapping
+
+
+def _add_sequence_lists(
+    payload: dict, sequences: Many[Sequence], before: int, horizon_steps: int
+) -> None:
+    """Lists only programs need, at full length. A program that has to run carries no
+    reward and no startup penalty: the first would make it optional, the second makes
+    EMHASS v0.21.0 fail on a sequence (davidusb-geek/emhass#1507)."""
+    if not sequences:
+        return
+
+    def append(key: str, neutral, tail: list) -> None:
+        payload[key] = (payload.get(key) or [neutral] * before)[:before] + tail
+
+    append("deferrable_load_max_cost", 0, [q.reward for q in sequences])
+    append("set_deferrable_startup_penalty", 0, [0] * len(sequences))
+    if any(q.reward for q in sequences):
+        # the default gap of 1 % would let EMHASS leave out a program that fits
+        payload["lp_solver_mip_rel_gap"] = 0
+        # "self-consumption" weighs an import a thousand times, more than any reward
+        payload["costfun"] = "profit"
+    if any(q.blocked for q in sequences):
+        masks = [
+            [int(k not in q.blocked) for k in range(horizon_steps)]
+            if q.blocked
+            else None
+            for q in sequences
+        ]
+        append("def_availability", None, masks)

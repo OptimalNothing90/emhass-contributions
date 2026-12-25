@@ -20,7 +20,7 @@ of the quickstart.
 
 - [Quickstart](docs/quickstart.md) — zero to a running system in about 10 minutes.
 - [Machines with a program](docs/devices.md): dishwasher, washing machine and dryer in one registry,
-  with the last moment to start each one.
+  with a time to start each one, planned together, and the last moment to do it.
 - [Who can reach what](docs/exposure.md): ports, token, broker users.
 - Client guides: [Loxone](docs/clients/loxone.md) · [Home Assistant](docs/clients/home-assistant.md) ·
   [Node-RED](docs/clients/node-red.md) · [ioBroker](docs/clients/iobroker.md) ·
@@ -158,5 +158,10 @@ Behaviour that changes for existing installations:
 - A time of day that the spring clock change skips is refused in template rules (`422`), and in autumn
   the next occurrence counts. Before, both moved the finish time by up to a day.
 
+- More than 100 loads, or more than 100,000 load and battery steps, end the cycle as `rejected` with the reason.
+  Before, EMHASS refused the request with a text only its log explained.
+- A solver's leftover below 1 W no longer counts as `on`.
+- A cycle ends after `planning_budget_s` (300), retries included. Before, each request had 300 seconds.
+
 New, and nothing changes until you use it: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`,
-`devices`, `api_token`.
+`devices`, `power_groups`, `api_token`.

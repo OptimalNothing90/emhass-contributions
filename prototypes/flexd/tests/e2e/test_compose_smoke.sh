@@ -5,7 +5,8 @@
 # token check on; a second phase gives flexd a wrong token and expects the token reason.
 # The last phases share EMHASS with a thermal load flexd does not manage (fixed_loads),
 # with and without a demand, and with a battery only (tests/e2e/check_fixed.py). In between a
-# solve without a solution after a good one: nothing may look planned that is not.
+# solve without a solution after a good one: nothing may look planned that is not. Then
+# three machines get their times together (tests/e2e/check_machines.py).
 # Requires docker compose; not part of pytest CI (manual + release gate).
 # KEEP=1 leaves the bundle running for manual inspection.
 set -euo pipefail
@@ -101,10 +102,16 @@ status_body="$(curl -fsS "$FLEXD"/simple/status)"
   exit 1
 }
 
-# a machine is registered; it must not change the plan checked below
+# a machine beside them; it must not change what the demands get
 curl -fsS -X POST "$FLEXD/simple/devices/washer/announce?source=e2e&ready_by=$(date -u -d '+5 hours' +%Y-%m-%dT%H:%M:%SZ)" >/dev/null
 curl -fsS -X POST "$FLEXD"/api/v1/cycle >/dev/null
 python tests/e2e/check_plan.py "$FLEXD" 30
+start="$(curl -fsS "$FLEXD"/simple/devices/washer/start_at_in_min)"
+echo "washer: start in $start min, $(curl -fsS "$FLEXD"/simple/devices/washer/reason)"
+[ "$start" -ge 0 ] && [ "$start" -le 210 ] || {
+  echo "FAIL: the washer should have a start time" >&2
+  exit 1
+}
 assert_not_logged "$TOKEN"
 
 # wrong token: same stack, flexd recreated; the adopted plan must stay the old one
@@ -238,6 +245,8 @@ echo "block of two steps: waiting at $waiting, running at $running"
   exit 1
 }
 withdraw e2e-block
+# three machines at once, then through a whole day
+python tests/e2e/check_machines.py "$FLEXD" "$EMHASS" "$TOKEN"
 shared_phase flexd.fixed.yaml thermal
 shared_phase flexd.battery.yaml battery
 

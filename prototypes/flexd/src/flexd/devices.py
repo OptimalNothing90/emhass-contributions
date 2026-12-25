@@ -6,6 +6,7 @@ whoever says so. `source` records who announced it.
 """
 
 import threading
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -31,12 +32,32 @@ class WrongState(Exception):
 
 
 class DeviceManager:
-    def __init__(self, definitions: list[DeviceDefinition], *, tz: str, registry):
+    def __init__(
+        self,
+        definitions: list[DeviceDefinition],
+        *,
+        tz: str,
+        registry,
+        planner=None,
+        on_change=None,
+    ):
         self._defs = {d.id: d for d in definitions}
         self._tz = ZoneInfo(tz)
         self._registry = registry
+        self._planner = planner  # flexd.joint; None: no times are suggested
+        self._on_change = on_change  # called when there is something new to plan
         # find-then-write must be one step: a button pressed twice is two requests
         self._lock = threading.Lock()
+
+    @contextmanager
+    def _changing(self, now: datetime):
+        """One change at a time; a new solve when it concerns the plan."""
+        with self._lock:
+            before = self._registry.snapshot(now).generation
+            yield
+            changed = self._registry.snapshot(now).generation != before
+        if changed and self._on_change is not None:
+            self._on_change()
 
     # -- announce ----------------------------------------------------------------------
     def announce(
@@ -51,7 +72,7 @@ class DeviceManager:
     ) -> tuple[ProgramNeed, bool]:
         """(need, is it new). Times are ISO 8601 with an offset or HH:MM. While the device
         has a need that has not ended, pressing again changes nothing."""
-        with self._lock:
+        with self._changing(now):
             defn = self._device(device_id)
             chosen = self._program(defn, program)
             last = self._newest(device_id, now)
@@ -125,9 +146,14 @@ class DeviceManager:
         )
 
     # -- reports -----------------------------------------------------------------------
-    def _newest(self, device_id: str, now: datetime) -> ProgramNeed | None:
-        needs = [n for n in self._registry.program_needs(now) if n.device == device_id]
-        return max(needs, key=lambda n: n.revision, default=None)
+    def _newest(
+        self, device_id: str, now: datetime, house: list[ProgramNeed] | None = None
+    ) -> ProgramNeed | None:
+        """The one that is live, else the last one."""
+        if house is None:
+            house = self._registry.program_needs(now)
+        needs = [n for n in house if n.device == device_id]
+        return max(needs, key=lambda n: (n.is_live, n.revision), default=None)
 
     def _find(self, target: str, now: datetime) -> ProgramNeed | None:
         """The newest one of a device, or by the id of a need; None when a known device
@@ -147,7 +173,7 @@ class DeviceManager:
 
     def set(self, target: str, *, start: str, now: datetime) -> ProgramNeed:
         """The household has taken this time, for instance as the machine's own delay."""
-        with self._lock:
+        with self._changing(now):
             need = self._require(target, now)
             if need.state not in (State.OPEN, State.SET, State.MISSED):
                 raise WrongState(f"{need.id} is {need.state}; its start cannot be set")
@@ -182,7 +208,7 @@ class DeviceManager:
         """It runs, since `started_at` or now. Always accepted, also after `missed` and
         without an announcement: a registry that says otherwise is wrong. Repeating the
         report changes nothing."""
-        with self._lock:
+        with self._changing(now):
             at = now
             if started_at is not None:
                 try:
@@ -242,7 +268,7 @@ class DeviceManager:
         )
 
     def done(self, target: str, *, now: datetime) -> ProgramNeed:
-        with self._lock:
+        with self._changing(now):
             need = self._require(target, now)
             if need.state is State.CANCELLED:
                 raise WrongState(f"{need.id} is cancelled")
@@ -257,7 +283,7 @@ class DeviceManager:
             )
 
     def cancel(self, target: str, *, now: datetime) -> ProgramNeed:
-        with self._lock:
+        with self._changing(now):
             need = self._require(target, now)
             if need.state is State.CANCELLED:
                 return need
@@ -269,15 +295,18 @@ class DeviceManager:
 
     # -- what clients see --------------------------------------------------------------
     def devices(self, now: datetime) -> list[dict]:
+        house = self._registry.program_needs(now)
+        times = self._start_times(house, now)
         return [
             {
                 "id": d.id,
                 "name": d.name or d.id,
                 "programs": [p.id for p in d.programs],
                 "default_program": d.default_program,
-                "need": self.newest(d.id, now),
+                "need": need and self.describe(need, now, times),
             }
             for d in self._defs.values()
+            for need in [self._newest(d.id, now, house)]
         ]
 
     def newest(self, device_id: str, now: datetime) -> dict | None:
@@ -289,22 +318,35 @@ class DeviceManager:
         """Every need in the house, both kinds, the earliest deadline first."""
         house = self._registry.snapshot(now)  # both kinds from one moment
         energy = [self.describe_demand(d) for d in house.demands]
-        programs = [self.describe(n, now) for n in house.programs if ended or n.is_live]
+        times = self._start_times(house.programs, now)
+        programs = [
+            self.describe(n, now, times) for n in house.programs if ended or n.is_live
+        ]
         return sorted(
             energy + programs,
             key=lambda n: (datetime.fromisoformat(n["ready_by"]), n["id"]),
         )
 
-    def describe(self, need: ProgramNeed, now: datetime) -> dict:
+    def describe(
+        self, need: ProgramNeed, now: datetime, times: dict | None = None
+    ) -> dict:
+        """`times` from _start_times; an answer about several needs has to read them once,
+        so that all are from one plan."""
         program, latest = need.program, need.latest_start
+        if times is None:
+            times = self._start_times(self._registry.program_needs(now), now)
+        start, reason = times.get(need.id) or (
+            need.start if need.is_live else None,
+            self._reason(need, now),
+        )
         return {
             "id": need.id,
             "device": need.device,
             "source": need.source,
             "state": need.state,
-            # the suggestion; until flexd plans start times, only a taken time is known
-            "start_at": self.iso(need.start) if need.is_live else None,
-            "ready_at": self.iso(need.end) if need.is_live else None,
+            # while open the suggestion, then the time that was taken or reported
+            "start_at": self.iso(start),
+            "ready_at": self.iso(start and start + program.duration),
             "latest_start": self.iso(latest),
             "ready_by": self.iso(need.ready_by),
             "not_before": self.iso(need.not_before),
@@ -313,7 +355,7 @@ class DeviceManager:
             "misses_ready_by": need.misses_ready_by,
             "execution_unknown": need.execution_unknown,
             "estimate": program.is_estimate,
-            "reason": self._reason(need, now),
+            "reason": reason,
             "requirement": {
                 "kind": "program",
                 "program": program.id,
@@ -325,6 +367,9 @@ class DeviceManager:
                 ),
             },
         }
+
+    def _start_times(self, house: list[ProgramNeed], now: datetime) -> dict:
+        return {} if self._planner is None else self._planner.times(house, now)
 
     def _reason(self, need: ProgramNeed, now: datetime) -> str | None:
         if need.state is State.OPEN:

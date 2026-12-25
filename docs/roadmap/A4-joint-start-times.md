@@ -66,3 +66,42 @@ machine while a solve is running.
 - For the audit's single machine, `start_at` is the start that trying every start finds.
 - The compose smoke test takes three devices through a day against EMHASS `v0.21.0`.
 - Demands that do not use this send the same payload as before (test).
+
+## Outcome
+
+2026-12-25, branch `feat/joint-start-times`.
+
+- `python -m pytest -q`: `828 passed, 1 skipped`. `tests/test_joint.py` has a test for every line above, on a
+  small exact solver. `tests/test_real_emhass.py` (the skipped file) needs `pip install emhass==0.21.0` and Python 3.10 to
+  3.12. There it runs the joint planner on EMHASS's own code, and EMHASS's own `treat_runtimeparams` on the
+  payload: `6 passed`.
+- `bash tests/e2e/test_compose_smoke.sh` against `ghcr.io/davidusb-geek/emhass:v0.21.0`: `E2E OK`, with
+  `three machines: {'dishwasher': '18:00-20:00', 'dryer': '18:00-20:00', 'washer': '16:02-17:32'}` and
+  `a day in 31 cycles, 12 s: {'dishwasher': '11:15', 'dryer': '14:30', 'washer': '10:45'} another schedule 2 times`.
+  That day has a new forecast error of up to 15 % in every quarter of an hour.
+- Codex review with `gpt-6.3-astra`, A1's registry included: 18 findings, each checked. Fixed: one answer about
+  several needs reads one plan; a late start within its step no longer meets the next machine; power groups
+  hold without a machine too; a 24 h program had no weight in the diagnosis; equal deadlines count the same;
+  a missing status is no proof; leftovers of a relaxed solve; the budget covers the live solve; plan and
+  times share one file; the 1 W per step no longer breaks a limit that is met exactly; the count of batteries; 02:30 asked for
+  at 03:05 on the day of the spring change.
+- `simplify` on the diff after that review: 14 small items taken, about 40 lines. Source: 1,108 lines added,
+  70 removed. The planner itself is `joint.py`, 580 lines.
+
+Decisions:
+
+- The live solve gets the chosen starts as fixed windows. The plan flexd adopts and the times it shows are
+  the same plan.
+- Every step of a program is sent with at least 1 W. With that, EMHASS's own windows and limits hold for phases without
+  power, and the start can be read back without doubt.
+- A result is dropped when a machine, or the power of a device, has changed during the solve. A demand's remaining energy
+  does not count: clients report it every minute, and a slow computer would never finish a plan.
+- After a report within the same step the other times stay unless a power limit would break. Hiding them on every
+  press of a button a few minutes late would help nobody.
+- When not everything fits, "more machines" and "earlier deadline" are weights in EMHASS's objective. The number of machines
+  always wins; among sets of the same size the sum of the deadline ranks decides.
+
+Left for Q1: one place that checks a plan (`verify_plan_structure` and `check_solution`), and the 1 W next to the
+other EMHASS encodings in `aggregator.py`.
+
+Not checked: a real machine; a house whose `costfun` is not `profit`; solve times on a Raspberry Pi.

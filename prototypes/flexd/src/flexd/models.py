@@ -126,3 +126,8 @@ class Demand(BaseModel):
             # and may carry any ttl_s, including one lifted by refresh() (review finding 2).
             raise ValueError(f"ttl_s must not exceed {MAX_TTL_S:.0f} s (one year)")
         return self
+
+    @property
+    def power(self) -> tuple:
+        """What the device can draw; a plan made for another answer is no plan for it."""
+        return self.nominal_power_w, self.p_min_w, self.modulating, self.interruptible

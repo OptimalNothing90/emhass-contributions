@@ -52,7 +52,8 @@ def next_local(hhmm: str, now: datetime, tz: ZoneInfo) -> datetime:
     for _ in range(2):
         instants = at_local(day, hhmm, tz)
         if not instants:
-            if max(_readings(day, hhmm, tz)) > now:
+            shown = now.astimezone(tz)
+            if shown.date() < day or shown.time() < time(*parse_hhmm(hhmm)):
                 raise NoSuchTime(
                     f"{hhmm} does not exist on {day}: the clock is set forward over it"
                 )

@@ -17,9 +17,11 @@ import uvicorn
 from pydantic import ValidationError
 
 from flexd.access import AccessGuard
+from flexd.aggregator import PowerGroup
 from flexd.config import load_config
 from flexd.devices import DeviceManager
 from flexd.emhass_driver import EmhassDriver
+from flexd.joint import JointPlanner, Schedule
 from flexd.plan_view import PlanView
 from flexd.registry import Registry
 from flexd.runtime_params import RuntimeParamsProvider
@@ -189,6 +191,17 @@ async def run() -> None:
             )
         await bridge.publish_off(demand_id)
 
+    planner = JointPlanner(
+        driver=driver,
+        step=timedelta(minutes=cfg.timestep_min),
+        horizon_steps=cfg.horizon_steps,
+        groups=tuple(
+            PowerGroup(g.id, g.max_power_w, frozenset(g.members))
+            for g in cfg.power_groups
+        ),
+        min_saving=cfg.min_saving,
+        schedule=Schedule.from_json(view.schedule),
+    )
     scheduler = Scheduler(
         registry=registry,
         driver=driver,
@@ -203,6 +216,8 @@ async def run() -> None:
         cycle_offset_s=cfg.cycle_offset_s,
         fixed_loads=cfg.fixed_loads,
         solve_without_demands=cfg.solve_without_demands,
+        joint=planner,
+        planning_budget_s=cfg.planning_budget_s,
         # without a broker there is nothing to deliver to — avoid a perpetual redelivery queue
         on_cycle_end=on_cycle_end if cfg.mqtt.enabled else None,
         on_demand_off=_publish_off if cfg.mqtt.enabled else None,
@@ -220,7 +235,13 @@ async def run() -> None:
         templates=templates,
         default_ttl_s=cfg.default_ttl_s,
     )
-    devices = DeviceManager(cfg.devices, tz=cfg.timezone, registry=registry)
+    devices = DeviceManager(
+        cfg.devices,
+        tz=cfg.timezone,
+        registry=registry,
+        planner=planner,
+        on_change=scheduler.notify_change,
+    )
     app.include_router(create_devices_router(devices))
     if cfg.evcc_optimizer.enabled:
         log.info("evcc optimizer endpoint on: POST /optimize/charge-schedule")
