@@ -20,8 +20,11 @@ person), `parked`, `done`.
 | [S1](S1-skills-v0210.md) | Public skills match v0.21.0 | this | none | none | active (2026-12-25, `fix/skills-emhass-v0210`) |
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | ready |
 | [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | blocked |
-| [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | blocked |
+| [A1](A1-flexd-appliance-run.md) | flexd runs an appliance program exactly once | this | F4 | none | blocked |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
+| [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | blocked |
+| [A2](A2-appliance-clients.md) | Start real appliances without cutting their power | this | A1 | owner | blocked |
+| [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | blocked |
 | [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | active (2026-12-22, `spike/evcc-optimizer-backend`) |
 | [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1510) |
 | [U2](U2-openapi-action-bodies.md) | `/action/*` bodies in `openapi.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1511) |
@@ -94,6 +97,9 @@ Decision of 2026-12-22, replacing section 3 and 4 of
   meter in evcc is the precondition for E2 on real hardware.
 - **EMHASS core gets no coupling code** (upstream issue #789). Adapters live in flexd.
 
+- **Appliances:** the machine keeps the timer, flexd gives one start time and never cuts power. Evidence:
+  [`audits/2026-12-25-appliance-model.md`](../../audits/2026-12-25-appliance-model.md).
+
 Evidence: [`audits/2026-12-22-evcc-0321-delta.md`](../../audits/2026-12-22-evcc-0321-delta.md)
 (evcc side), [`audits/2026-12-22-ev-gap-v0210.md`](../../audits/2026-12-22-ev-gap-v0210.md)
 (EMHASS side), [`audits/2026-12-22-flexd-compat-v0210.md`](../../audits/2026-12-22-flexd-compat-v0210.md)
@@ -104,6 +110,8 @@ Evidence: [`audits/2026-12-22-evcc-0321-delta.md`](../../audits/2026-12-22-evcc-
 - Soft departure target per battery with a reported shortfall (EV requirements R3, R16). Wait for
   U5 and U6: they show how the maintainer wants per-battery constraints to look.
 - Energy used while the car is away (R5) and grid eligibility per battery (R21).
+- Expected appliance runs: machines return every few days, so their habit belongs in the load forecast and
+  has to leave it once a run is armed. Needs A3's history of runs.
 - flexd's permanent home (community organisation or upstream `examples/`). Needs a working E2 or a
   second user in production.
 - Board ideas without a sponsor: AG-8, AG-9, AM-4, CE-7, REL-1.

@@ -128,11 +128,17 @@ deadline, call `done` first, then `start` again.
 
 ## Worked example: dishwasher
 
+> **Do not let flexd control a washing program yet.** flexd plans a one-off demand again every
+> cycle without subtracting what already ran, and it may split it
+> ([audit](../../../../audits/2026-12-25-appliance-model.md)). Until package A1 is done: use `on` only
+> to *start* a machine, never to stop it, and withdraw the demand as soon as the machine has
+> **started**. Never switch the mains of a dishwasher or washing machine.
+
 1. Physical dishwasher start button (or a Loxone program-start sensor) triggers the Virtual
    Output from step 1 (or step 5, if you're using the template) — this registers the demand.
-2. The two Virtual Inputs from step 3 drive a relay or a smart plug's on/off state, gated by the
-   watchdog from step 4.
-3. When the dishwasher's program-end contact fires, a second Virtual Output calls
+2. When `on` from step 3 becomes `1` and the watchdog from step 4 agrees, Loxone gives the start
+   signal once: a remote start command, or a notification to start the machine by hand.
+3. As soon as the machine is running, a second Virtual Output calls
    `/simple/demands/dishwasher/done?source=loxone` — the demand is withdrawn and its topics
    clear.
 

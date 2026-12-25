@@ -89,12 +89,15 @@ correction (REST rejects `energy_target_wh: 0`).
 
 ## 3. Automation: `on` → switch / EV mode
 
+For a device that may be switched on and off at any time, such as a pool pump. For machines with a
+program see section 4.
+
 ```yaml
 automation:
-  - alias: "flexd dishwasher setpoint -> switch"
+  - alias: "flexd pool pump -> switch"
     trigger:
       - platform: mqtt
-        topic: "flexd/plan/demands/dishwasher/on"
+        topic: "flexd/plan/demands/pool/on"
     condition:
       - condition: state
         entity_id: sensor.flexd_plan_state
@@ -103,13 +106,19 @@ automation:
       - service: >-
           {{ 'switch.turn_on' if trigger.payload == '1' else 'switch.turn_off' }}
         target:
-          entity_id: switch.<your-dishwasher-switch>
+          entity_id: switch.<your-pool-pump-switch>
 ```
 
 The `condition` gate is the fail-safe check from below, inlined: don't act on the `on` topic
 unless `flexd/plan/state` currently says `ok`.
 
 ## 4. Home Connect dishwasher walkthrough
+
+> **Do not let flexd control a washing program yet.** flexd plans a one-off demand again every
+> cycle without subtracting what already ran, and it may split it
+> ([audit](../../../../audits/2026-12-25-appliance-model.md)). Until package A1 is done: use `on` only
+> to *start* a machine, never to stop it, and withdraw the demand as soon as the machine has
+> **started**. Never switch the mains of a dishwasher or washing machine.
 
 This is the reference flow for BSH Home Connect appliances (Neff/Bosch/Siemens) using a
 [trigger template](../../flexd.yaml.example). It requires **remote start enabled on the
@@ -192,15 +201,15 @@ refresh, not a new deadline.
              entity_id: <your-dishwasher-entity>
    ```
 
-3. **Program finished** — when Home Connect reports the program has ended, withdraw the demand
-   so it doesn't linger in flexd's registry:
+3. **Program started** — when Home Connect reports that the program is running, withdraw the demand.
+   Waiting for the end would let flexd plan the same run again:
 
    ```yaml
    automation:
-     - alias: "Home Connect dishwasher finished -> flexd delete"
+     - alias: "Home Connect dishwasher started -> flexd delete"
        trigger:
          - platform: event
-           event_type: home_connect_program_finished  # confirm against your integration version
+           event_type: home_connect_program_started  # confirm against your integration version
        action:
          - service: mqtt.publish
            data:

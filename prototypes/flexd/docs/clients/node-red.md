@@ -142,7 +142,10 @@ means — the Simple-API is identical regardless of which client calls it.
   sitting idle.
 
 **Withdraw** — add a mirror of the register `http request` node pointed at
-`POST /simple/demands/dishwasher/done?source=node-red`, triggered by your program-end signal.
+`POST /simple/demands/dishwasher/done?source=node-red`, triggered as soon as the machine has started
+(not when it ends: flexd would plan the same run again, see the
+[audit](../../../../audits/2026-12-25-appliance-model.md)). Use `on` only to start such a machine, never
+to stop it.
 Not included above to keep the flow minimal; it's the same pattern as register with a different
 URL and no query parameters beyond `source`.
 

@@ -10,6 +10,7 @@ Schema and plan-output audits against the upstream EMHASS source pinned in `../u
 - `2026-12-22-ev-model-choice.md` — the car as deferrable load or as second battery, measured on v0.21.0. Script and table in `ev-model/`.
 - `2026-12-22-evcc-0321-delta.md` — evcc 0.317.1 to 0.321.1: optimizer control, handover interfaces, breaking changes.
 - `2026-12-22-flexd-compat-v0210.md` — flexd and the public skills against EMHASS v0.21.0.
+- `2026-12-25-appliance-model.md` — dishwasher, washer, dryer: which EMHASS model fits, what flexd lacks, how such machines can be started.
 - `reproducer.py` — re-runs both audits against the current submodule pin. (Pending — TODO Task: port from loxonesmarthome session output.)
 
 ## Reproducing an audit

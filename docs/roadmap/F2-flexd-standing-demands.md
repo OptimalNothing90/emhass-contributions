@@ -33,7 +33,8 @@ runs at 05:50 instead of 05:20.
    offset is above the tolerance.
 4. Anchor `next_cycle_delay` on the last boundary and step forward only when that target has
    passed.
-5. Map `interruptible: false` to `set_deferrable_load_single_constant`. Check what a partly
+5. For standing demands, map `interruptible: false` to `set_deferrable_load_single_constant` (programs
+   with a profile are A1 and use a sequence). Check what a partly
    delivered demand does then: re-requesting only the remainder must not move the block to the next
    day.
 6. Draft the reply to LesIT1: what changed, which commit, and what to compare next week.
@@ -44,4 +45,6 @@ runs at 05:50 instead of 05:20.
   05:20 for a 05:05 start.
 - Tests cover a window that opens at local midnight and one that spans it, and the DST change days.
 - `python -m pytest -q` passes in `prototypes/flexd`; the compose smoke test passes.
+- A test covers `interruptible: false` with half the demand delivered. Code merges to `main` before the
+  gate; only the reply waits.
 - `.tmp/F2-post.md` exists and has been shown to the owner.
