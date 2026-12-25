@@ -28,6 +28,7 @@ not mutate the returned payload.
 
 import logging
 import math
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from flexd.fixed_loads import (
@@ -37,6 +38,7 @@ from flexd.fixed_loads import (
     fixed_lists,
 )
 from flexd.models import Demand
+from flexd.programs import Sequence
 
 log = logging.getLogger(__name__)
 
@@ -115,12 +117,14 @@ def build_runtimeparams(
     horizon_steps: int,
     ts_round: str = "nearest",
     fixed_loads: int = 0,
+    sequences: Iterable[Sequence] = (),
 ) -> tuple[dict, dict]:
     """Returns (payload, mapping).
 
     With `fixed_loads` the first slots belong to loads flexd does not manage: `extra`
     holds their per-load lists (flexd.fixed_loads; ValueError when they do not fit) and
-    the demands follow behind. The mapping never names a fixed slot.
+    the demands follow behind. `sequences` (machine programs with a decided start) come
+    last. The mapping names demands only: nothing is published for the others.
 
     mapping: demand id -> {slot, clamped, truncated, unschedulable, nominal_power_w,
     anchor, revision}. `anchor` is the ISO instant of step 0 (the same for every
@@ -242,9 +246,19 @@ def build_runtimeparams(
             "revision": d.revision,
         }
 
+    for seq in sequences:
+        nominal.append(seq.powers)
+        op_hours.append(len(seq.powers) * step_h)  # EMHASS goes by the list
+        semi_cont.append(True)
+        min_power.append(0)
+        one_block.append(False)
+        starts.append(seq.start)
+        ends.append(seq.end)
+        currents.append(0)
+
     payload.update(
         {
-            "number_of_deferrable_loads": fixed_loads + len(ordered),
+            "number_of_deferrable_loads": fixed_loads + len(nominal),
             "nominal_power_of_deferrable_loads": nominal,
             "operating_hours_of_each_deferrable_load": op_hours,
             "treat_deferrable_load_as_semi_cont": semi_cont,
@@ -266,6 +280,6 @@ def build_runtimeparams(
                 payload[key] = value
             else:
                 payload[key] = value + payload.get(
-                    key, [APPENDED.get(key)] * len(ordered)
+                    key, [APPENDED.get(key)] * len(nominal)
                 )
     return payload, mapping

@@ -12,7 +12,9 @@ import yaml
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
+from flexd.localtime import parse_window
 from flexd.models import ID_PATTERN
+from flexd.programs import Program
 
 log = logging.getLogger(__name__)
 
@@ -120,6 +122,46 @@ class TemplateDefinition(BaseModel):
     modulating: bool = False  # see Demand.modulating
     default_finish_in_h: float = Field(default=8, gt=0)
     deadline_rules: list[DeadlineRule] = []
+    # what a start suggestion needs (flexd.start_times): the course of power, or at
+    # least the length; and the daily windows in which the machine must not run
+    profile_w: list[float] | None = None
+    profile_step_min: float | None = None
+    duration_min: float | None = None
+    quiet: list[str] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_profile(cls, data):
+        """A profile already says how much and how strong."""
+        if isinstance(data, dict) and data.get("profile_w"):
+            try:
+                watts = [float(w) for w in data["profile_w"]]
+                hours = float(data["profile_step_min"]) / 60
+            except (KeyError, TypeError, ValueError):
+                return data  # Program below names the problem
+            derived = {"nominal_power_w": max(watts), "energy_wh": sum(watts) * hours}
+            return {**derived, **data}
+        return data
+
+    @field_validator("quiet")
+    @classmethod
+    def _windows(cls, v: list[str]) -> list[str]:
+        for window in v:
+            parse_window(window)
+        return v
+
+    @model_validator(mode="after")
+    def _program_is_whole(self):
+        self.program  # raises at boot, not when somebody loads the machine
+        return self
+
+    @property
+    def program(self) -> Program | None:
+        if self.profile_w is not None or self.profile_step_min is not None:
+            return Program(profile_w=self.profile_w, step_min=self.profile_step_min)
+        if self.duration_min is not None:
+            return Program(energy_wh=self.energy_wh, duration_min=self.duration_min)
+        return None
 
     _block = model_validator(mode="after")(_one_block_is_not_modulating)
 
@@ -177,6 +219,12 @@ class EvccOptimizerConfig(BaseModel):
     enabled: bool = False
 
 
+class StartSuggestionsConfig(BaseModel):
+    """Suggest start times for machines with a program (flexd.start_times). Off."""
+
+    enabled: bool = False
+
+
 class FlexdConfig(BaseModel):
     emhass_url: str = "http://localhost:5000"
     # EMHASS's API token (EMHASS_API_TOKEN there); None sends no Authorization header
@@ -208,6 +256,7 @@ class FlexdConfig(BaseModel):
     # solve on every cycle even with nothing registered: for the fixed loads and a battery
     solve_without_demands: bool = False
     evcc_optimizer: EvccOptimizerConfig = EvccOptimizerConfig()
+    start_suggestions: StartSuggestionsConfig = StartSuggestionsConfig()
     standing_demands: list[StandingDefinition] = []
     templates: list[TemplateDefinition] = []
 
@@ -247,6 +296,7 @@ _ENV_MAP = {
     "FLEXD_STALE_AFTER_CYCLES": ("stale_after_cycles",),
     "FLEXD_CYCLE_OFFSET_S": ("cycle_offset_s",),
     "FLEXD_EVCC_OPTIMIZER_ENABLED": ("evcc_optimizer", "enabled"),
+    "FLEXD_START_SUGGESTIONS_ENABLED": ("start_suggestions", "enabled"),
     "FLEXD_RUNTIME_PARAMS_PATH": ("runtime_params_provider", "path"),
     "FLEXD_RUNTIME_PARAMS_URL": ("runtime_params_provider", "url"),
     "FLEXD_RUNTIME_PARAMS_MAX_AGE_S": ("runtime_params_provider", "max_age_s"),

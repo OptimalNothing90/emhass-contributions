@@ -18,13 +18,16 @@ from pydantic import ValidationError
 from flexd.config import load_config
 from flexd.emhass_driver import EmhassDriver
 from flexd.plan_view import PlanView
+from flexd.programs import RunStore
 from flexd.registry import Registry
 from flexd.runtime_params import RuntimeParamsProvider
 from flexd.scheduler import Scheduler
 from flexd.standing import StandingManager
+from flexd.start_times import StartAdvisor
 from flexd.templates import TemplateManager
 from flexd.transports.evcc_optimizer import create_evcc_router
 from flexd.transports.mqtt_bridge import MqttBridge
+from flexd.transports.programs import ACTIONS, create_programs_router
 from flexd.transports.rest_api import create_app
 
 log = logging.getLogger("flexd")
@@ -42,6 +45,7 @@ async def mqtt_loop(
     make_bridge,
     bridge_holder: dict,
     protocol: str = "3.1.1",
+    actions: tuple[str, ...] = (),
     client_factory=aiomqtt.Client,
     retry_s: float = MQTT_RETRY_S,
     sleep=asyncio.sleep,
@@ -71,6 +75,8 @@ async def mqtt_loop(
                 await client.subscribe(f"{base_topic}/demands/+/+/delete")
                 await client.subscribe(f"{base_topic}/demands/+/+/refresh")
                 await client.subscribe(f"{base_topic}/templates/+/+/start")
+                for action in actions:
+                    await client.subscribe(f"{base_topic}/programs/+/+/{action}")
                 async for message in client.messages:
                     try:
                         await bridge_holder["bridge"].handle_message(
@@ -177,6 +183,8 @@ async def run() -> None:
             )
         await bridge.publish_off(demand_id)
 
+    suggest = cfg.start_suggestions.enabled
+    runs = RunStore(cfg.data_dir / "runs.json") if suggest else None
     scheduler = Scheduler(
         registry=registry,
         driver=driver,
@@ -191,6 +199,7 @@ async def run() -> None:
         cycle_offset_s=cfg.cycle_offset_s,
         fixed_loads=cfg.fixed_loads,
         solve_without_demands=cfg.solve_without_demands,
+        runs=runs,
         # without a broker there is nothing to deliver to — avoid a perpetual redelivery queue
         on_cycle_end=on_cycle_end if cfg.mqtt.enabled else None,
         on_demand_off=_publish_off if cfg.mqtt.enabled else None,
@@ -218,6 +227,18 @@ async def run() -> None:
                 horizon=timedelta(minutes=cfg.timestep_min * cfg.horizon_steps),
             )
         )
+    advisor = None
+    if suggest:
+        log.info("start suggestions on: POST /api/v1/suggestions, /api/v1/runs")
+        advisor = StartAdvisor(
+            scheduler=scheduler,
+            driver=driver,
+            registry=registry,
+            runs=runs,
+            templates=templates,
+            tz=cfg.timezone,
+        )
+        app.include_router(create_programs_router(advisor))
     server = uvicorn.Server(
         uvicorn.Config(
             app,
@@ -237,6 +258,7 @@ async def run() -> None:
             standing=standing,
             templates=templates,
             message_expiry=cfg.mqtt.protocol == "5",
+            advisor=advisor,
         )
 
     tasks = [server.serve(), scheduler.run_forever()]
@@ -249,6 +271,7 @@ async def run() -> None:
                 password=cfg.mqtt.password,
                 base_topic=cfg.mqtt.base_topic,
                 protocol=cfg.mqtt.protocol,
+                actions=ACTIONS if suggest else (),
                 make_bridge=make_bridge,
                 bridge_holder=bridge_holder,
             )

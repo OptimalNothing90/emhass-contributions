@@ -15,8 +15,10 @@ from paho.mqtt.properties import Properties
 
 from flexd.models import Demand, utcnow
 from flexd.registry import OwnershipError, RegistryFull
+from flexd.start_times import Conflict
 from flexd.templates import TemplateRunWithdrawn
 from flexd.transports import live_demand_view, reject_standing_squat
+from flexd.transports.programs import ACTIONS, REFUSED, error_of, perform
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +35,7 @@ class MqttBridge:
         standing=None,
         templates=None,
         message_expiry: bool = False,
+        advisor=None,
     ):
         self._client = client
         self._base = base_topic.rstrip("/")
@@ -43,6 +46,8 @@ class MqttBridge:
         self._templates = templates  # template intake
         self._expiry = message_expiry  # the connection speaks MQTT 5
         self._timer: asyncio.Task | None = None
+        self._advisor = advisor  # start_times.StartAdvisor, None when switched off
+        self._tasks: set[asyncio.Task] = set()  # keeps running answers alive
 
     # -- intake ---------------------------------------------------------------
     async def handle_message(self, topic: str, payload: str) -> None:
@@ -78,6 +83,13 @@ class MqttBridge:
                     json.dumps({"error": detail}),
                     retain=False,
                 )
+            return
+        # {base}/programs/{source}/{machine}/{ask|confirm|running|finished|cancel}
+        if len(parts) == 4 and parts[0] == "programs" and self._advisor is not None:
+            # an answer takes several solves; other messages must not wait for it
+            task = asyncio.create_task(self._program_action(*parts[1:], payload))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
             return
         # {base}/demands/{source}/{id}/{set|delete|refresh}
         if len(parts) != 4 or parts[0] != "demands":
@@ -153,6 +165,31 @@ class MqttBridge:
                 json.dumps({"error": detail}),
                 retain=False,
             )
+
+    async def _program_action(
+        self, source: str, machine: str, action: str, payload: str
+    ) -> None:
+        """Replies on .../answer (not retained): the answer, the run, or `error`."""
+        if action not in ACTIONS:
+            return
+        try:
+            data = json.loads(payload) if payload.strip() else {}
+            if not isinstance(data, dict):
+                raise ValueError("payload must be a JSON object")
+            reply = await perform(self._advisor, action, machine, source, data)
+        except (Conflict, *REFUSED) as exc:
+            reply = error_of(exc)
+        except Exception as exc:
+            log.exception("program action %s for %s failed", action, machine)
+            reply = {"error": f"{type(exc).__name__} in flexd; see its log"}
+        try:
+            await self._client.publish(
+                f"{self._base}/programs/{source}/{machine}/answer",
+                json.dumps({"action": action, **reply}),
+                retain=False,
+            )
+        except Exception as exc:  # broker gone meanwhile
+            log.warning("mqtt answer for %s could not be sent: %s", machine, exc)
 
     # -- publish ----------------------------------------------------------------
     async def publish_plan(

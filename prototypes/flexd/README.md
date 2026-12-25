@@ -19,6 +19,8 @@ token when one is set (`FLEXD_EMHASS_TOKEN`), which EMHASS `v0.18.10` and later 
 of the quickstart.
 
 - [Quickstart](docs/quickstart.md) — zero to a running system in about 10 minutes.
+- [Start times](docs/start-times.md) for dishwasher, washing machine and dryer: when to start, and
+  the last moment to be ready in time.
 - Client guides: [Loxone](docs/clients/loxone.md) · [Home Assistant](docs/clients/home-assistant.md) ·
   [Node-RED](docs/clients/node-red.md) · [ioBroker](docs/clients/iobroker.md) ·
   [LLM agents](docs/clients/agents.md)
@@ -139,4 +141,8 @@ Behaviour that changes for existing installations:
   are now checked against the number of batteries and no longer refused.
 - MQTT has a new topic per demand, `valid_until`. `mqtt.protocol: "5"` adds message expiry.
 
-New and off by default: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`.
+- A time of day that the spring clock change skips is refused in template rules, and in autumn the
+  next occurrence counts. Before, both moved the finish time.
+
+New and off by default: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`,
+`start_suggestions`.

@@ -60,6 +60,10 @@ extra_runtime_params:
 # be able to command the house battery (GET /api/state shows "controllable": false).
 # evcc_optimizer:
 #   enabled: true
+# off by default: suggest start times for machines with a program (docs/start-times.md).
+# The household starts the machine; flexd switches nothing.
+# start_suggestions:
+#   enabled: true
 # recurring daily loads owned by flexd config; daily_energy_wh wins over daily_hours when both given
 # non-modulating loads run in whole timesteps; a remainder of a few minutes counts as delivered
 standing_demands:
@@ -75,10 +79,11 @@ standing_demands:
 # still active is a pure refresh — the deadline is computed once, at first trigger.
 # templates:
 #   - id: dishwasher
-#     type: generic
-#     nominal_power_w: 2000
-#     energy_wh: 1400
-#     interruptible: false
+#     # mean power in W per profile_step_min; without a profile give nominal_power_w,
+#     # energy_wh and duration_min, and start suggestions are estimates
+#     profile_w: [2100, 600, 100, 100, 100, 100, 2100, 50]
+#     profile_step_min: 15
+#     # quiet: ["22:00-06:00"]     # start suggestions never run it then
 #     default_finish_in_h: 8
 #     deadline_rules:
 #       - if_started_between: "06:00-12:00"

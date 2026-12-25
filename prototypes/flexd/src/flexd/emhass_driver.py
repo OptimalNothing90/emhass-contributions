@@ -22,6 +22,8 @@ ACTION = "naive-mpc-optim"
 # EMHASS stamps runs with whole seconds. A solve within the same second as the one before
 # it cannot be told from "nothing new", so it is repeated once after this pause.
 SAME_SECOND_PAUSE_S = 1.1
+MAX_RETRY_AFTER_S = 5.0
+MAX_REASON_CHARS = 500
 # Upstream's version policy (docs/plan_output_schema.md): a minor version only adds
 # columns, a major one removes, renames or redefines them. Consumers pin to the major.
 SUPPORTED_SCHEMA_MAJOR = "1"
@@ -32,6 +34,10 @@ AUTH_NOT_CONFIGURED = "API authentication is not configured"
 
 class PlanRejected(Exception):
     """Plan response failed a contract guard; do not adopt."""
+
+
+class NoSolution(PlanRejected):
+    """EMHASS ran the dry run and found no plan, or refused the request."""
 
 
 class TokenProblem(PlanRejected):
@@ -133,14 +139,7 @@ class EmhassDriver:
             msg = f"plan status is {plan.get('status')!r} (no-run or invalid)"
             log.warning(msg)
             raise PlanRejected(msg)
-        version = plan.get("emhass_schema_version")
-        if str(version).split(".")[0] != SUPPORTED_SCHEMA_MAJOR:
-            msg = (
-                f"unsupported emhass schema version {version!r}, flexd reads "
-                f"{SUPPORTED_SCHEMA_MAJOR}.x"
-            )
-            log.warning(msg)
-            raise PlanRejected(msg)
+        self._check_schema(plan.get("emhass_schema_version"))
         if not plan.get("generated_at"):
             msg = "ok plan without generated_at"
             log.warning(msg)
@@ -171,6 +170,50 @@ class EmhassDriver:
                     log.warning(msg)
                     raise PlanRejected(msg)
         return plan
+
+    async def dry_run(self, runtimeparams: dict, *, timeout_s: float) -> list[dict]:
+        """Solve without a trace: the plan records, or PlanRejected with the reason.
+        EMHASS keeps nothing, so neither its live plan nor flexd's changes."""
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout_s, connect=5.0), headers=self._headers
+        ) as client:
+            url = f"{self._base}/api/v1/dry-run/{ACTION}"
+            resp = await client.post(url, json=runtimeparams)
+            if resp.status_code == 429:  # one dry run at a time on an EMHASS
+                try:
+                    pause = float(resp.headers.get("Retry-After", 1))
+                except ValueError:
+                    pause = 1.0
+                await asyncio.sleep(min(max(pause, 0.0), MAX_RETRY_AFTER_S))
+                resp = await client.post(url, json=runtimeparams)
+        self._check_token_accepted(resp)
+        if resp.status_code == 404:
+            raise PlanRejected("this EMHASS has no dry run; it needs v0.18.7 or later")
+        if resp.status_code == 429:
+            raise PlanRejected("EMHASS is busy with another dry run")
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("errors"), list):
+            resp.raise_for_status()
+            raise PlanRejected("EMHASS answered the dry run without its JSON object")
+        if body.get("status") != "ok":
+            why = "; ".join(map(str, body["errors"]))[:MAX_REASON_CHARS]
+            raise NoSolution(
+                f"dry run is {body.get('status')!r}" + (f" ({why})" if why else "")
+            )
+        self._check_schema(body.get("schema_version"))
+        return body.get("plan") or []
+
+    def _check_schema(self, version: object) -> None:
+        if str(version).split(".")[0] != SUPPORTED_SCHEMA_MAJOR:
+            msg = (
+                f"unsupported emhass schema version {version!r}, flexd reads "
+                f"{SUPPORTED_SCHEMA_MAJOR}.x"
+            )
+            log.warning(msg)
+            raise PlanRejected(msg)
 
     async def healthy(self) -> bool:
         try:

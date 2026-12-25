@@ -1,10 +1,11 @@
 """Trigger templates: appliance recipes with start-time-dependent deadlines."""
 
 import logging
-from datetime import UTC, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from flexd.config import TemplateDefinition
+from flexd.localtime import at_local, next_local
 from flexd.models import Demand
 
 log = logging.getLogger(__name__)
@@ -59,23 +60,7 @@ class TemplateManager:
                     "re-triggered; trigger again to start a new run"
                 ) from exc
 
-        local = now.astimezone(self._tz)
-        rule = self._match_rule(defn, local.time())
-
-        if rule is None:
-            deadline = now + timedelta(hours=defn.default_finish_in_h)
-            window_start = None
-        else:
-            deadline = self._next_occurrence(local, _to_time(rule.finish_by))
-            window_start = None
-            if rule.not_before is not None:
-                # next occurrence, like finish_by: a rule 20:00-06:00 with not_before
-                # 01:00 triggered at 22:00 means 01:00 tomorrow, not 01:00 this morning
-                # (#1 Medium 3). An occurrence at or past the deadline is dropped.
-                nb = self._next_occurrence(local, _to_time(rule.not_before))
-                if nb < deadline:
-                    window_start = nb
-
+        window_start, deadline = self.times(defn, now)
         demand = Demand(
             id=template_id,
             source=source,
@@ -91,6 +76,29 @@ class TemplateManager:
         )
         return self._registry.upsert(demand, now=now)
 
+    def get(self, template_id: str) -> TemplateDefinition:
+        return self._defs[template_id]
+
+    def times(
+        self, defn: TemplateDefinition, now: datetime
+    ) -> tuple[datetime | None, datetime]:
+        """(earliest start, finish time) the household's rules give at `now`.
+        NoSuchTime when a rule names a time the clock change skips."""
+        rule = self._match_rule(defn, now.astimezone(self._tz).time())
+        if rule is None:
+            return None, now + timedelta(hours=defn.default_finish_in_h)
+        deadline = next_local(rule.finish_by, now, self._tz)
+        opens = None if rule.not_before is None else self._rule_start(rule, now)
+        if opens is not None and opens >= deadline:
+            log.warning(
+                "template %s: not_before %s lies after finish_by %s; ignored",
+                defn.id,
+                rule.not_before,
+                rule.finish_by,
+            )
+            opens = None
+        return opens, deadline
+
     def _match_rule(self, defn: TemplateDefinition, t: time):
         for rule in defn.deadline_rules:
             a, b = (
@@ -105,12 +113,17 @@ class TemplateManager:
         )
         return None
 
-    def _next_occurrence(self, local_now: datetime, target: time) -> datetime:
-        # nonexistent local times (DST spring-forward) resolve via fold-0: shifted
-        # forward one hour — accepted for appliance deadlines
-        candidate = local_now.replace(
-            hour=target.hour, minute=target.minute, second=0, microsecond=0
-        )
-        if candidate <= local_now:
-            candidate += timedelta(days=1)
-        return candidate.astimezone(UTC)
+    def _rule_start(self, rule, now: datetime) -> datetime | None:
+        """`not_before` of the evening (or morning) the rule is about: the first one
+        after its bracket began. None when it has passed: 21:30 asked for at 22:00."""
+        begin = rule.if_started_between[0]
+        today = now.astimezone(self._tz).date()
+        past = [
+            t
+            for day in (today - timedelta(days=1), today)
+            for t in at_local(day, begin, self._tz)
+            if t <= now
+        ]
+        since = max(past, default=now) - timedelta(seconds=1)
+        opens = next_local(rule.not_before, since, self._tz)
+        return opens if opens > now else None

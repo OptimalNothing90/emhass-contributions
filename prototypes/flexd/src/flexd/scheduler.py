@@ -42,6 +42,7 @@ class Scheduler:
         cycle_offset_s: float = 5.0,
         fixed_loads: int = 0,
         solve_without_demands: bool = False,
+        runs=None,
     ):
         self._registry = registry
         self._driver = driver
@@ -64,6 +65,7 @@ class Scheduler:
         self._ts_round = ts_round  # grid anchor rule, must equal EMHASS method_ts_round
         self._fixed_loads = fixed_loads  # see flexd.fixed_loads
         self._solve_without_demands = solve_without_demands
+        self._runs = runs  # programs.RunStore: decided starts, part of every plan
         # run_forever fires this many seconds after each grid boundary
         self.cycle_offset_s = float(cycle_offset_s)
         self.debounce_s = 10.0
@@ -101,19 +103,14 @@ class Scheduler:
             demands = self._registry.list_active(now=now)
             payload = None
             reason = None
-            if not demands and not self._solve_without_demands:
+            runs = self._runs.active(now) if self._runs is not None else []
+            if not (demands or runs or self._solve_without_demands):
                 result = "skipped"
             else:
                 try:
                     for attempt in (1, 2):
-                        payload, mapping = build_runtimeparams(
-                            demands,
-                            now=now,
-                            extra=await self._fresh_extra(now),
-                            timestep_min=self._timestep_min,
-                            horizon_steps=self._horizon,
-                            ts_round=self._ts_round,
-                            fixed_loads=self._fixed_loads,
+                        payload, mapping = self.payload(
+                            demands, runs, now=now, extra=await self.fresh_extra(now)
                         )
                         plan = await self._driver.run_cycle(
                             payload, last_generated_at=self._view.generated_at
@@ -124,10 +121,8 @@ class Scheduler:
                             verify_plan_structure(
                                 plan,
                                 mapping,
-                                timedelta(minutes=self._timestep_min),
-                                anchor=grid_anchor(
-                                    now, self._timestep_min, self._ts_round
-                                ),
+                                self.step,
+                                anchor=self.anchor(now),
                             )
                             break
                         except PlanStartMoved as exc:
@@ -197,15 +192,45 @@ class Scheduler:
                     log.exception("on_cycle_end failed; swept ids kept for redelivery")
             return result
 
-    async def _fresh_extra(self, now: datetime) -> dict:
+    @property
+    def step(self) -> timedelta:
+        return timedelta(minutes=self._timestep_min)
+
+    @property
+    def horizon_steps(self) -> int:
+        return self._horizon
+
+    def anchor(self, now: datetime) -> datetime:
+        return grid_anchor(now, self._timestep_min, self._ts_round)
+
+    def payload(
+        self, demands, runs, *, now: datetime, extra: dict, candidate=None
+    ) -> tuple[dict, dict]:
+        """(payload, mapping) for these demands and decided runs. `candidate` is one more
+        programs.Sequence in the last slot, for a what-if."""
+        anchor = self.anchor(now)
+        sequences = [r.sequence(anchor, self.step, self._horizon) for r in runs]
+        return build_runtimeparams(
+            demands,
+            now=now,
+            extra=extra,
+            timestep_min=self._timestep_min,
+            horizon_steps=self._horizon,
+            ts_round=self._ts_round,
+            fixed_loads=self._fixed_loads,
+            sequences=[s for s in (*sequences, candidate) if s is not None],
+        )
+
+    async def fresh_extra(self, now: datetime) -> dict:
         """Static extra_runtime_params under the provider document (provider wins);
         raises StaleInputs. flexd's own keys are filtered by build_runtimeparams."""
         if self._provider is None:
             extra = self._extra
         else:
             # the same step 0 build_runtimeparams anchors on
-            first_step = grid_anchor(now, self._timestep_min, self._ts_round)
-            fresh = await self._provider.fetch(now=now, first_step_start=first_step)
+            fresh = await self._provider.fetch(
+                now=now, first_step_start=self.anchor(now)
+            )
             extra = {**self._extra, **fresh}
         if self._fixed_loads:
             try:
