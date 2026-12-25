@@ -1,11 +1,12 @@
-# A2: start real appliances without cutting their power
+# A2: from a suggested time to a running machine
 
 Branch `feat/appliance-clients` in this repo. Needs A1. Gate `owner` for the hardware test. Size M.
 
 ## Why
 
-A1 yields one start time. This package brings it to the machine. The user loads the machine, picks a
-program and arms it; from there on nobody should have to think about it.
+A1 answers with a time. The household does the rest, and this package shows how with as few steps as
+possible: load the machine, press one button, done. All of it lives in the user's automation; flexd does
+not talk to any machine.
 
 ## Start here
 
@@ -16,22 +17,21 @@ program and arms it; from there on nobody should have to think about it.
 
 ## Steps
 
-1. Home Connect through Home Assistant: remote start becomes active, template starts, `start_at` becomes
-   a delay, one start command. The machine holds the timer. Move the start only when the saving is above
-   A1's threshold. Door opened or arming lapsed: cancel the run and tell the user.
-2. Machines without remote start: a notification with the start time and the delay to set, plus "I have
-   started it" and "not today" as answers.
+1. Notification, for any machine: "Best start 01:15. Set the delay to 3 h. Latest start 03:40", with the
+   answers "I set it", "start now" and "not today". The first two confirm the run.
+2. Home Connect through Home Assistant: remote start becomes active, ask, send the best start as the
+   machine's own delay, confirm. The machine keeps the timer, so nothing depends on flexd afterwards.
+   Door opened or arming lapsed: cancel and tell the user.
 3. The same two paths for Node-RED without Home Assistant, as an importable flow.
-4. Loxone: button and status, using the plain-text API.
-5. Dryer: default window only while somebody is home and awake. Night or absence need an explicit
-   setting. Say why, with the source.
-6. Try the flows against a simulated machine: a small MQTT or HTTP stand-in that arms, starts, finishes
-   and opens its door.
+4. Loxone: a button, best and latest time on the panel, using the plain-text API.
+5. Dryer: quiet windows default to night and absence. Say why, with the source.
+6. Try the flows against a stand-in machine that arms, starts, finishes and opens its door.
 
 ## Done when
 
-- Each guide's flow was run against the stand-in from arming to `finished`, and once with the door
-  opened. Log excerpts are in `## Outcome`.
+- Each guide's flow was run against the stand-in from loading to finished, and once with the door opened.
+  Log excerpts are in `## Outcome`.
+- With flexd stopped after the delay was set, the stand-in still runs on time.
 - No guide switches the mains of a machine (`grep` for smart plug and relay in `docs/clients`, result in
   `## Outcome`).
-- `gate`: the owner has started one real program through it, or has declined.
+- `gate`: the owner has started one real program this way, or has declined.

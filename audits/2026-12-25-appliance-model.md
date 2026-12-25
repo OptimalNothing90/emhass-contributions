@@ -3,8 +3,8 @@
 Dishwasher, washing machine, dryer: needed spontaneously, returning every few days, and often able to
 wait some hours. Date 2026-12-25, EMHASS 0.21.0 from PyPI, synthetic data, no appliance hardware.
 
-**Result.** Plan a program as a *sequence load* (a list of powers as nominal power), let flexd own the
-life of the run, and give the appliance one start time. **flexd must not control such a machine today:**
+**Result.** Plan a program as a *sequence load* (a list of powers as nominal power), and answer with a start
+time instead of a setpoint per step. **flexd must not control such a machine today:**
 a 1.4 kWh dishwasher job was given 11.0 kWh in a rolling simulation, because one-off demands never count
 what they already received.
 
@@ -40,8 +40,8 @@ machine's peak is infeasible. A grid limit of 1.5 kW without PV ran for 119 s.
 ## The start time wanders
 
 With 15 % PV noise the planned start moved 12.8 times in 15 solves. Keeping the old start unless the new
-one saves more than 0.02 EUR moved it 0 times and cost nothing. No EMHASS parameter does this, so flexd
-has to. A startup penalty on a sequence load raises a `TypeError` in 0.21.0
+one saves more than 0.02 EUR moved it 0 times and cost nothing. No EMHASS parameter does this. A run
+that the household has confirmed therefore gets a fixed window. A startup penalty on a sequence load raises a `TypeError` in 0.21.0
 (davidusb-geek/emhass#1507, fix in #1508).
 
 ## A machine nobody has loaded yet
@@ -91,4 +91,4 @@ From documentation, not tried on a device.
 The EMHASS runs call the function behind the dry-run route, as in `ev-model/run.py`. The 11.0 kWh run uses
 flexd's own `TemplateManager`, `Registry` and `build_runtimeparams` and solves every 30 minutes; it was
 run twice with the same result. Not run: flexd's scheduler and transports, Docker, any appliance
-interface. The scripts are not published; package A1 turns the rolling run into a test.
+interface. The scripts are not published; package A1 covers the case with tests.

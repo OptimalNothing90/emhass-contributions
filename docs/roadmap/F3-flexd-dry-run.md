@@ -1,6 +1,6 @@
 # F3: flexd answers what-if questions through dry-run
 
-Branch `feat/flexd-what-if` in this repo. Needs F1. Card FLEXD-1. Size M.
+Branch `feat/flexd-what-if` in this repo. Needs A1, which brings the dry-run call and its checks. Card FLEXD-1. Size M.
 
 ## Why
 
@@ -18,8 +18,8 @@ listed this as blocked; it is unblocked.
 
 ## Steps
 
-1. Driver method for the dry run. It checks `status == "ok"` and `schema_version`, and hands the
-   records to the existing structure check.
+1. Reuse A1's dry-run call. A1 asks for one program; this package generalises the question to any
+   demand, such as a car.
 2. Route `POST /api/v1/what-if`: the same demand body as registration, solved together with the
    active demands. The answer names the slots for the new demand and every other demand whose slots
    moved. Registry, ledger and adopted plan stay untouched.

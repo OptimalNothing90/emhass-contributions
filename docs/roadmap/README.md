@@ -20,10 +20,10 @@ person), `parked`, `done`.
 | [S1](S1-skills-v0210.md) | Public skills match v0.21.0 | this | none | none | done (2026-12-25, `2c7a276`) |
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | ready |
 | [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | blocked |
-| [A1](A1-flexd-appliance-run.md) | flexd runs an appliance program exactly once | this | F4 | none | blocked |
+| [A1](A1-start-suggestions.md) | Ask for a good start time, ready by a fixed hour | this | F4 | none | blocked |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | blocked |
-| [A2](A2-appliance-clients.md) | Start real appliances without cutting their power | this | A1 | owner | blocked |
+| [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A1 | owner | blocked |
 | [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | blocked |
 | [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | active (2026-12-22, `spike/evcc-optimizer-backend`) |
 | [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1510) |
@@ -32,7 +32,7 @@ person), `parked`, `done`.
 | [U4](U4-cookbook-ev-models.md) | evcc cookbook shows the v0.21 EV options | fork | E1 | post | ready |
 | [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | ready |
 | [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | ready |
-| [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | F1 | none | ready |
+| [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | A1 | none | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked |
 
 Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can
@@ -97,7 +97,8 @@ Decision of 2026-12-22, replacing section 3 and 4 of
   meter in evcc is the precondition for E2 on real hardware.
 - **EMHASS core gets no coupling code** (upstream issue #789). Adapters live in flexd.
 
-- **Appliances:** the machine keeps the timer, flexd gives one start time and never cuts power. Evidence:
+- **Appliances:** the household announces a need with a hard finish time, flexd answers with start times,
+  the household starts the machine. flexd controls nothing here and nobody cuts the power. Evidence:
   [`audits/2026-12-25-appliance-model.md`](../../audits/2026-12-25-appliance-model.md).
 
 Evidence: [`audits/2026-12-22-evcc-0321-delta.md`](../../audits/2026-12-22-evcc-0321-delta.md)

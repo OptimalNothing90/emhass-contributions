@@ -15,8 +15,8 @@ the wrong place. A metering socket that stays on, or a meter in the circuit, see
 ## Steps
 
 1. Input: power readings per machine over MQTT, REST and the simple API.
-2. Detect start and end from the readings, with quiet phases inside a program. Report them to A1's calls,
-   so that a machine without any interface still has a true start and end.
+2. Detect start and end from the readings, with quiet phases inside a program. Report them to A1's
+   confirm calls, so that the plan knows about a machine without any interface that was started by hand.
 3. Store the profile of each finished run. Offer a typical one per machine and program: the user can name
    the program; otherwise group runs by duration and energy.
 4. Use the learned profile when a template has none. Never replace one that the user wrote.
