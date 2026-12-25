@@ -18,7 +18,7 @@ person), `parked`, `done`.
 | [F1](F1-flexd-emhass-v0210.md) | flexd works against EMHASS v0.21.0 | this | Docker for the E2E | none | done (2026-12-22, `232cbb0`) |
 | [E1](E1-ev-model-choice.md) | Measure both EV models and choose one | this | none | none | done (2026-12-22, [audit](../../audits/2026-12-22-ev-model-choice.md)) |
 | [S1](S1-skills-v0210.md) | Public skills match v0.21.0 | this | none | none | done (2026-12-25, `2c7a276`) |
-| [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | ready |
+| [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | active (2026-12-25, `docs/ev-requirements-v0210`) |
 | [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | blocked |
 | [A1](A1-start-suggestions.md) | Ask for a good start time, ready by a fixed hour | this | F4 | none | blocked |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
