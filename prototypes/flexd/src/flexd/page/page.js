@@ -319,6 +319,7 @@ function card(device) {
       lines.push(
         at ? h("p.big", {}, soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : h("p.big", {}, t("no_time")),
         at && !soon && h("p", {}, t("delay", span(minutesTo(at)))),
+        at && h("p", {}, t("ready_at", when(need.ready_at))),
         !at && reason(need),
         need.latest_start && h("p.quiet", {}, `${t("latest_start", when(need.latest_start))} (${distance(need.latest_start)})`),
         takeIt, h("div.row", {}, itRuns(), notToday),
@@ -335,7 +336,7 @@ function card(device) {
         h("div.row", {}, button("finished", ".main", report("done")), notToday));
     }
     lines.push(
-      h("p.quiet", {}, `${t("program")}: ${need.requirement.program}`),
+      h("p.quiet", {}, `${t("program")}: ${need.requirement.program}, ${span(need.requirement.duration_min)}`),
       need.start_at && why(device, need),
       need.state === "open" && need.start_at && others(device, need, (start) => report("set", { start })),
     );
@@ -402,11 +403,15 @@ function onDemand(device, need, name, path, show) {
 
 // what the run costs at its time and at others
 const why = (device, need) => onDemand(device, need, "why", "explain", ({ costs, because }) => {
+  // a house without sun of its own needs no column for it
+  const sun = ["planned", "now", "latest"].some((name) => costs[name]?.sun_share);
   const line = (name, start) => costs[name] && h("tr", {}, h("th", { scope: "row" }, t(`start_${name}`)), h("td", {}, start),
-    h("td", {}, number(costs[name].cost, 2)), h("td", {}, `${number(100 * (costs[name].sun_share ?? 0), 0)} %`));
+    h("td", {}, number(costs[name].cost, 2)), sun && h("td", {}, `${number(100 * (costs[name].sun_share ?? 0), 0)} %`));
+  const same = costs.same_cost;
   return costs.planned
-    ? table(["what", "start", "cost", "sun"],
-        [line("planned", when(need.start_at)), line("now", t("now")), need.latest_start && line("latest", when(need.latest_start))])
+    ? h("div", {}, table(["what", "start", "cost", ...(sun ? ["sun"] : [])],
+        [line("planned", when(need.start_at)), line("now", t("now")), need.latest_start && line("latest", when(need.latest_start))]),
+      same && h("p", {}, t("same_cost", when(same.from), when(same.until))))
     : h("div", {}, ...because.map((said) => h("p", { lang: "en" }, said)));
 });
 

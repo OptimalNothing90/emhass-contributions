@@ -211,6 +211,38 @@ def test_with_emhass_down(browser, tmp_path):
         page.get_by_text("does not answer").wait_for()
 
 
+def test_the_card_says_how_long_and_until_when(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    with visit(browser, house) as page:
+        page.get_by_role("button", name="It is loaded").click()
+        page.get_by_text("Best start 10:45").wait_for()
+        page.get_by_text("Ready 12:45").wait_for()
+        page.get_by_text("Program: default, 2 h").wait_for()
+
+
+@pytest.mark.parametrize("sun", [True, False])
+def test_costs_with_and_without_own_sun(browser, tmp_path, sun):
+    house = House(tmp_path, [device("washer", ECO)])
+    if not sun:
+        house.extra = {"pv_power_forecast": [0] * 96}
+
+    def with_same_cost(route):  # what `explain` adds when many starts cost the same
+        answer = route.fetch()
+        body = answer.json()
+        same = {"from": body["start_at"], "until": body["latest_start"]}
+        body["costs"]["same_cost"] = same
+        route.fulfill(response=answer, json=body)
+
+    with visit(browser, house) as page:
+        if not sun:
+            page.route("**/explain", with_same_cost)
+        page.get_by_role("button", name="It is loaded").click()
+        page.get_by_text("Why then?").click()
+        page.get_by_role("row", name="At this time").wait_for()
+        assert page.get_by_text("Own sun").count() == sun
+        assert page.get_by_text("costs the same").count() == (not sun)
+
+
 def test_another_time_with_its_price(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)])
     with visit(browser, house) as page:
