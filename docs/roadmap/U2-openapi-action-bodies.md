@@ -33,3 +33,8 @@ davidusb-geek/emhass#1232 on 2026-10-31, with option 2 (one operation per action
   without a warning about unknown keys.
 - The full suite and the lint command from the upstream `AGENTS.md` pass.
 - The PR text is in `.tmp/U2-post.md` and has been shown to the owner.
+
+## Outcome
+
+2026-12-25, not started. Blizzeq opened davidusb-geek/emhass#1511 for the same issue on 2026-12-23.
+Reopen only if that pull request is closed without a merge.

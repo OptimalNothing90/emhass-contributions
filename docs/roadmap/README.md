@@ -19,18 +19,21 @@ person), `parked`, `done`.
 | [E1](E1-ev-model-choice.md) | Measure both EV models and choose one | this | none | none | done (2026-12-22, [audit](../../audits/2026-12-22-ev-model-choice.md)) |
 | [S1](S1-skills-v0210.md) | Public skills match v0.21.0 | this | none | none | active (2026-12-25, `fix/skills-emhass-v0210`) |
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | ready |
+| [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | blocked |
+| [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | blocked |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
 | [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | active (2026-12-22, `spike/evcc-optimizer-backend`) |
-| [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | ready |
-| [U2](U2-openapi-action-bodies.md) | `/action/*` bodies in `openapi.json` | fork | U1 merged | post | blocked |
-| [U3](U3-llms-full.md) | `llms-full.txt` carries the machine-readable contracts | fork | U1 merged | post | blocked |
+| [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1510) |
+| [U2](U2-openapi-action-bodies.md) | `/action/*` bodies in `openapi.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1511) |
+| [U3](U3-llms-full.md) | `llms-full.txt` carries the machine-readable contracts | fork | davidusb-geek/emhass#1510 merged | post | blocked |
 | [U4](U4-cookbook-ev-models.md) | evcc cookbook shows the v0.21 EV options | fork | E1 | post | ready |
 | [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | ready |
 | [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | ready |
 | [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | F1 | none | ready |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked |
 
-F1, E1, S1 and U1 share no files and can run at the same time.
+Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can
+run beside them.
 
 ## Protocol
 
@@ -41,7 +44,7 @@ F1, E1, S1 and U1 share no files and can run at the same time.
 3. **Re-check the ground.** Read the package file and open each pointer under "Start here". Line
    numbers are from `v0.21.0`; when the pin has moved, find the symbol again. When a finding no
    longer holds, record that in the package file and stop there if it removes the reason for the
-   package.
+   package. For a fork package, first search upstream for an open pull request on the same issue.
 4. **Work.** One branch, named in the package. Test first where code changes.
 5. **Prove.** Run every command under "Done when" and paste the decisive output line into the
    package file under `## Outcome`. A check that could not run is listed there as not run, and
@@ -110,5 +113,9 @@ Evidence: [`audits/2026-12-22-evcc-0321-delta.md`](../../audits/2026-12-22-evcc-
 | Signal | Then |
 |---|---|
 | evcc release that contains evcc-io/evcc#37274 | E2 becomes usable for people without a sponsor token; say so in its documentation |
+| davidusb-geek/emhass#1496 (battery power counted at the terminals) gets a fix | Run `audits/ev-model/run.py` again before U4 and U6 rely on its numbers |
+| davidusb-geek/emhass#1493 (EMHASS runs its own optimisations) ships | It is a second caller next to flexd; settle who solves |
+| davidusb-geek/emhass#1504 (delay cost for deferrable loads) ships | Use it so that a machine is not postponed for a fraction of a cent |
+| `evcc-io/optimizer` changes its `openapi.yaml` | Refresh the contract fixture of E2; per-battery efficiencies arrived this way |
 | evcc adds a level "loadpoints only" | Drop the read-only meter precondition in E2 |
 | New EMHASS release | Read the release notes for `EMHASS_SCHEMA_VERSION`, the API token and new per-load or per-battery runtime lists; those three broke flexd last time |

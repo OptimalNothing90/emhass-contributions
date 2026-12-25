@@ -33,3 +33,8 @@ maintainer accepted option 2 of davidusb-geek/emhass#1231 on 2026-10-31: the 15 
   full suite pass; the lint command from the upstream `AGENTS.md` is clean.
 - `git diff upstream/master --stat` shows no change under `src/emhass/*.py`.
 - The PR text is in `.tmp/U1-post.md`, links the issue, and has been shown to the owner.
+
+## Outcome
+
+2026-12-25, not started. Blizzeq opened davidusb-geek/emhass#1510 for the same issue on 2026-12-23.
+Reopen only if that pull request is closed without a merge.
