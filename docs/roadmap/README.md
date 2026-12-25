@@ -21,13 +21,13 @@ person), `parked`, `done`.
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | done (2026-12-25, `96117ec`) |
 | [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | done (2026-12-25, `f8ef240`) |
 | [F6](F6-flexd-plan-trust.md) | flexd uses only the plan it asked for | this | F4 | none | done (2026-12-25, `9112e22`) |
-| [A1](A1-appliance-registry.md) | One registry for every need in the house | this | F4, F6 | none | active (2026-12-25, `feat/appliance-registry`) |
-| [A4](A4-joint-start-times.md) | All needs planned together, a time for each | this | A1 | none | blocked |
+| [A1](A1-appliance-registry.md) | One registry for every need in the house | this | F4, F6 | none | done (2026-12-25, `45e9ca5`) |
+| [A4](A4-joint-start-times.md) | All needs planned together, a time for each | this | A1 | none | ready |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | ready |
-| [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
+| [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | active (2026-12-25, `fix/flexd-standing-seed`) |
 | [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A4 | owner | blocked |
 | [A5](A5-chains-and-exclusive.md) | Washer before dryer, and one at a time | this | A4 | none | blocked |
-| [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | blocked |
+| [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | ready |
 | [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | A4 | none | blocked |
 | [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | done (2026-12-25, verdict: build it, [audit](../../audits/2026-12-22-evcc-optimizer-backend.md)) |
 | [E4](E4-evcc-backend-ready.md) | The evcc backend is ready for a real car | this | F5, F6, A1 | owner | blocked |
