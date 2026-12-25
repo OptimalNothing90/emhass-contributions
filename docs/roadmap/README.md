@@ -23,8 +23,8 @@ person), `parked`, `done`.
 | [F6](F6-flexd-plan-trust.md) | flexd uses only the plan it asked for | this | F4 | none | done (2026-12-25, `9112e22`) |
 | [A1](A1-appliance-registry.md) | One registry for every need in the house | this | F4, F6 | none | done (2026-12-25, `45e9ca5`) |
 | [A4](A4-joint-start-times.md) | All needs planned together, a time for each | this | A1 | none | done (2026-12-25, `6f56576`) |
-| [Q1](Q1-one-small-flexd.md) | flexd gets smaller and says everything once | this | A4 | none | active (2026-12-25, `refactor/one-small-flexd`) |
-| [M1](M1-mcp-server.md) | Agents use flexd through MCP | this | Q1 | none | blocked |
+| [Q1](Q1-one-small-flexd.md) | flexd gets smaller and says everything once | this | A4 | none | done (2026-12-25, `f10da25`) |
+| [M1](M1-mcp-server.md) | Agents use flexd through MCP | this | Q1 | none | active (2026-12-25, `feat/flexd-mcp`) |
 | [M2](M2-admin-page.md) | A page to run flexd by hand | this | M1 | none | blocked |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | done (2026-12-25, `82b2e10`) |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | gate (code on main 2026-12-25, `736b166`; reply in issue 1 waits) |
