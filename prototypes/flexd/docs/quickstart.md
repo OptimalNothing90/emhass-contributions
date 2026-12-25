@@ -161,6 +161,7 @@ Everything flexd persists lives under `/data` (the `flexd-data` volume in the co
 | File | Contents |
 |---|---|
 | `demands.json` | the active demand registry, plus the ids whose retained MQTT topics still need clearing (written in the same snapshot as the withdrawal, so a crash between a withdraw and the next cycle cannot lose the clear) |
+| `devices.json` | the machines clients have added |
 | `standing_ledger.json` | per-day accounting for standing (recurring) demands |
 | `adopted_plan.json` | the last plan flexd accepted from EMHASS, with the machines' start times |
 | `emhass.json` | the step length and rounding EMHASS named last, for a start while it is away |

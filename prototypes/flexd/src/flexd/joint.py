@@ -27,16 +27,17 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from flexd.aggregator import PowerGroup, Sequence
+from flexd.config import DeviceDefinition
 from flexd.emhass_driver import NoSolution, PlanRejected
+from flexd.errors import Invalid
 from flexd.localtime import is_quiet
 from flexd.models import parse_generated_at
-from flexd.needs import JUST_NOW, ProgramNeed, State
+from flexd.needs import JUST_NOW, PLANNING, ProgramNeed, State
 from flexd.plan_check import PlanStartMoved, check_solution
 
 log = logging.getLogger(__name__)
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-PLANNING = "planning"
 COST_COLUMNS = ("P_grid", "unit_load_cost", "unit_prod_price")
 # a dry run that ends like this says nothing about what fits
 NO_ANSWER = (PlanRejected, TimeoutError, httpx.TimeoutException, httpx.HTTPStatusError)
@@ -124,6 +125,28 @@ class JointPlanner:
         # why the last cycle brought no schedule; None after one that did
         self.problem: str | None = None
 
+    def check_fits(self, name: str, device: DeviceDefinition) -> None:
+        """Invalid when a power limit would never let it run."""
+        least = device.least_peak_w(self._step)
+        for group in self.groups:
+            if name in group.members and group.is_exceeded(least):
+                raise Invalid(
+                    f"{name} draws {least:.0f} W; {group.id} allows "
+                    f"{group.max_power_w:.0f} W"
+                )
+
+    def limits_of(self, name: str) -> list[dict]:
+        """The power limits a device is under, and with whom it shares them."""
+        return [
+            {
+                "id": group.id,
+                "max_power_w": group.max_power_w,
+                "with": sorted(group.members - {name}),
+            }
+            for group in self.groups
+            if name in group.members
+        ]
+
     def adopted(self, schedule: Schedule) -> None:
         self.schedule, self.problem = schedule, None
 
@@ -184,23 +207,18 @@ class JointPlanner:
     ) -> bool:
         """Does it stay within the power limits beside the others, at the times they
         really have? A machine started late in its step reaches into the next one."""
-        own = self._draws(need, start)
+        own = need.program.draws(start, EPOCH, self._step)
         for group in self.groups:
             if need.device not in group.members:
                 continue
             total = dict(own)
             for other, at in taken:
                 if other.device in group.members:
-                    for k, watts in self._draws(other, at).items():
+                    for k, watts in other.program.draws(at, EPOCH, self._step).items():
                         total[k] = total.get(k, 0.0) + watts
             if any(w and group.is_exceeded(total[k]) for k, w in own.items()):
                 return False
         return True
-
-    def _draws(self, need: ProgramNeed, start: datetime) -> dict[int, float]:
-        """Watts per step of the clock."""
-        first, offset = divmod(start - EPOCH, self._step)
-        return dict(enumerate(need.program.on_grid(self._step, offset), start=first))
 
     # -- one round -------------------------------------------------------------------
     async def plan(

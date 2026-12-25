@@ -76,8 +76,9 @@ class Running(BaseModel):
     program: str | None = None  # only for a run nobody announced
 
 
-def create_app(actions: Actions) -> FastAPI:
-    app = FastAPI(title="flexd", version="0.1.0")
+def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
+    """`routes` and `lifespan` of what shares the app (MCP)."""
+    app = FastAPI(title="flexd", version="0.1.0", routes=[*routes], lifespan=lifespan)
     app.add_middleware(BodyLimitMiddleware)
 
     @app.exception_handler(RequestValidationError)
@@ -135,6 +136,28 @@ def create_app(actions: Actions) -> FastAPI:
     @app.get("/api/v1/devices")
     def list_devices():
         return actions.list_devices()
+
+    @app.get("/api/v1/device-types")
+    def device_types():
+        return actions.device_types()
+
+    @app.put("/api/v1/devices/{device}")
+    def save_device(device: str, definition: dict, response: Response):
+        """The whole definition, as in flexd.yaml: 201 for a new device, 200 otherwise.
+        409 for one that flexd.yaml describes."""
+        saved, new = actions.save_device(device, definition)
+        response.status_code = 201 if new else 200
+        return saved
+
+    @app.delete("/api/v1/devices/{device}", status_code=204)
+    def remove_device(device: str):
+        actions.remove_device(device)
+        return Response(status_code=204)
+
+    @app.get("/api/v1/devices/{device}/explain")
+    def explain(device: str):
+        """The newest need of the device, what its run costs at other times, and why."""
+        return actions.explain(device)
 
     @app.get("/api/v1/needs")
     def list_needs(ended: bool = False):

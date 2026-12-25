@@ -1,15 +1,20 @@
 """The machines of a household: announce a need, take a time, report what happened.
 
-Devices come from flexd.yaml, their needs live in the registry (flexd.needs). Any client
+A device is described in flexd.yaml or was saved by a client; each has one owner, and what
+the file describes is only changed there. Needs live in the registry (flexd.needs). Any client
 may report on any device: they are the household's, and a machine that runs is running
 whoever says so. `source` records who announced it.
 """
 
 import logging
 import threading
+from collections.abc import Container
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from pydantic import ValidationError
 
 from flexd.config import DeadlineRule, DeviceDefinition, TemplateDefinition
 from flexd.errors import Conflict, Invalid, Unknown
@@ -21,17 +26,65 @@ from flexd.localtime import (
     rule_times,
 )
 from flexd.models import Demand, parse_generated_at
-from flexd.needs import JUST_NOW, Program, ProgramNeed, State, dated_quiet
+from flexd.needs import (
+    JUST_NOW,
+    PLANNING,
+    Program,
+    ProgramNeed,
+    State,
+    dated_quiet,
+)
+from flexd.storage import read_json, write_json
 
 log = logging.getLogger(__name__)
 
 MAX_AHEAD = timedelta(days=7)
+MAX_DEVICES = 100
 # a client may repeat "it runs" a little longer than the program should take
 STILL_THE_SAME = timedelta(minutes=30)
 
 
 class TemplateRunWithdrawn(Conflict):
     """The run was withdrawn while it was being triggered again. Trigger once more."""
+
+
+def _as_json(device: DeviceDefinition) -> dict:
+    return device.model_dump(mode="json", exclude_none=True)
+
+
+def _in_short(exc: ValidationError) -> str:
+    """Where and what, without repeating the input."""
+    return "; ".join(
+        f"{'.'.join(map(str, e['loc'])) or 'device'}: {e['msg']}" for e in exc.errors()
+    )
+
+
+def programs_in_short(definition: dict) -> list[dict]:
+    """How long and how much, instead of whole profiles."""
+    return [
+        {
+            "id": p.id,
+            "duration_min": round(p.duration / timedelta(minutes=1)),
+            "energy_wh": round(p.mean_w * (p.duration / timedelta(hours=1))),
+            "estimate": p.is_estimate,
+        }
+        for p in DeviceDefinition.model_validate(definition).programs
+    ]
+
+
+def _phase(
+    need: ProgramNeed, start: datetime | None, reason: str | None, now: datetime
+) -> str:
+    """The state, and for a machine that waits what it waits for: `planning`, `no-time`,
+    `suggested`, `now`, or `unconfirmed` when a time that was taken has come and nobody
+    said that it runs."""
+    if need.execution_unknown:
+        return "unconfirmed"
+    if need.state is not State.OPEN:
+        return need.state
+    if start is None:
+        return "planning" if reason == PLANNING else "no-time"
+    return "suggested" if start > now else "now"
 
 
 class DeviceManager:
@@ -42,12 +95,17 @@ class DeviceManager:
         tz: str,
         registry,
         templates: list[TemplateDefinition] = [],  # noqa: B006 - only read
+        path: Path | None = None,
+        reserved: Container[str] = (),
         default_ttl_s: int = 3600,
         deadline_rules: list[DeadlineRule] = [],  # noqa: B006 - only read
         planner=None,
         on_change=None,
     ):
-        self._defs = {d.id: d for d in definitions}
+        self._from_file = {d.id: d for d in definitions}
+        self._path = path  # None: nothing can be saved
+        self._reserved = reserved  # ids of templates and standing demands
+        self._saved = self._load()
         self._tz = ZoneInfo(tz)
         self._registry = registry
         self._templates, self._ttl_s = {t.id: t for t in templates}, default_ttl_s
@@ -56,6 +114,116 @@ class DeviceManager:
         self._on_change = on_change  # called when there is something new to plan
         # find-then-write must be one step: a button pressed twice is two requests
         self._lock = threading.Lock()
+
+    @property
+    def _defs(self) -> dict[str, DeviceDefinition]:
+        free = {k: d for k, d in self._saved.items() if k not in self._reserved}
+        return free | self._from_file
+
+    def knows(self, device_id: str) -> bool:
+        return device_id in self._defs
+
+    # -- the machines themselves -------------------------------------------------------
+    def _load(self) -> dict[str, DeviceDefinition]:
+        def check(raw: object) -> dict[str, DeviceDefinition]:
+            if not isinstance(raw, list):
+                raise TypeError("not a list of devices")
+            found: dict[str, DeviceDefinition] = {}
+            for entry in raw:
+                try:
+                    device = DeviceDefinition.model_validate(entry)
+                except ValidationError as exc:
+                    log.error("saved device skipped: %s", _in_short(exc))
+                    continue
+                if device.id in found:
+                    raise ValueError(f"device {device.id} is in it twice")
+                found[device.id] = device
+            return found
+
+        saved = {} if self._path is None else read_json(self._path, check) or {}
+        for name in saved:
+            if name in self._from_file or name in self._reserved:
+                log.error("saved device %s: flexd.yaml uses this id and counts", name)
+        return saved
+
+    def _write(self, saved: dict[str, DeviceDefinition]) -> None:
+        if self._path is None:
+            raise Conflict("flexd has no place to save devices")
+        kept = [_as_json(d) for d in saved.values()]
+        write_json(self._path, kept, backup=True)
+        self._saved = saved
+
+    def _check_saved(self, device_id: str) -> None:
+        if device_id in self._from_file:
+            raise Conflict(
+                f"device {device_id!r} is described in flexd.yaml; change it there"
+            )
+
+    def save_device(
+        self, device_id: str, definition: dict, *, now: datetime, keep: bool = False
+    ) -> tuple[dict, bool]:
+        """(device, is it new). Takes the place of the one before; `keep`: what is left
+        out stays as it is instead of going back to its default. A need that is under
+        way keeps the program it was announced with."""
+        with self._lock:
+            self._check_saved(device_id)
+            if keep and device_id in self._saved:
+                before = _as_json(self._saved[device_id])
+                other_type = definition.get("type", before.get("type")) != before.get(
+                    "type"
+                )
+                if other_type:  # brings its own programs
+                    before.pop("programs")
+                if other_type or "programs" in definition:
+                    before.pop("default_program")
+                definition = before | definition
+            if definition.get("id", device_id) != device_id:
+                raise Invalid(
+                    "an id cannot change; save a new device, remove the old one"
+                )
+            try:
+                defn = DeviceDefinition.model_validate(definition | {"id": device_id})
+            except ValidationError as exc:
+                raise Invalid(_in_short(exc)) from exc
+            runs = {n.id for n in self._registry.program_needs(now)}
+            if (
+                device_id in self._reserved
+                or device_id in runs
+                or self._registry.get(device_id)
+            ):
+                raise Conflict(
+                    f"{device_id!r} is the id of a demand, a template or a run"
+                )
+            if device_id not in self._saved and len(self._defs) >= MAX_DEVICES:
+                raise Conflict(f"flexd keeps at most {MAX_DEVICES} devices")
+            if self._planner is not None:
+                self._planner.check_fits(device_id, defn)
+            is_new = device_id not in self._saved
+            self._write(self._saved | {device_id: defn})
+            return self._describe_device(defn), is_new
+
+    def remove_device(self, device_id: str, *, now: datetime) -> None:
+        with self._lock:
+            self._check_saved(device_id)
+            self._device(device_id)
+            need = self._newest(device_id, now)
+            if need is not None and need.is_live:
+                raise Conflict(
+                    f"device {device_id!r} has a need that is {need.state}; report it "
+                    "done or cancel it first"
+                )
+            self._write({k: d for k, d in self._saved.items() if k != device_id})
+
+    def _describe_device(self, d: DeviceDefinition) -> dict:
+        return {
+            "id": d.id,
+            "name": d.name or d.id,
+            "programs": [p.id for p in d.programs],
+            "default_program": d.default_program,
+            # "file": described in flexd.yaml and read-only here
+            "origin": "file" if d.id in self._from_file else "saved",
+            "definition": _as_json(d),
+        }
 
     @contextmanager
     def _changing(self, now: datetime):
@@ -106,7 +274,8 @@ class DeviceManager:
         try:
             return self._defs[device_id]
         except KeyError:
-            raise Unknown(f"unknown device {device_id!r}") from None
+            known = ", ".join(sorted(self._defs)) or "none yet"
+            raise Unknown(f"unknown device {device_id!r}; known: {known}") from None
 
     @staticmethod
     def _program(defn: DeviceDefinition, name: str | None) -> Program:
@@ -114,7 +283,8 @@ class DeviceManager:
         for program in defn.programs:
             if program.id == name:
                 return program
-        raise Unknown(f"device {defn.id} has no program {name!r}")
+        known = ", ".join(p.id for p in defn.programs)
+        raise Unknown(f"device {defn.id} has no program {name!r}; it has: {known}")
 
     def _times(
         self,
@@ -215,18 +385,21 @@ class DeviceManager:
         for need in self._registry.program_needs(now):
             if need.id == target:
                 return need
-        raise Unknown(f"no need or device {target!r}")
+        raise Unknown(
+            f"no need or device {target!r}; devices: {', '.join(sorted(self._defs))}"
+        )
 
     def _require(self, target: str, now: datetime) -> ProgramNeed:
         need = self._find(target, now)
         if need is None:
-            raise Unknown(f"device {target!r} has announced nothing")
+            raise Unknown(f"device {target!r} has announced nothing; announce it first")
         return need
 
     def set(self, target: str, *, start: str, now: datetime) -> ProgramNeed:
         """The household has taken this time, for instance as the machine's own delay."""
         with self._changing(now):
             need = self._require(target, now)
+            self._device(need.device)  # may have been removed since
             if need.state not in (State.OPEN, State.SET, State.MISSED):
                 raise Conflict(f"{need.id} is {need.state}; its start cannot be set")
             newest = self._newest(need.device, now)
@@ -272,6 +445,7 @@ class DeviceManager:
                     raise Invalid("started_at lies in the future")
             need = self._find(target, now)
             if need is not None:
+                self._device(need.device)  # may have been removed since
                 # one machine, one run: a report on an old need is about the current one
                 newest = self._newest(need.device, now)
                 need = newest if newest.is_live else need
@@ -349,15 +523,16 @@ class DeviceManager:
         times = self._start_times(house, now)
         return [
             {
-                "id": d.id,
-                "name": d.name or d.id,
-                "programs": [p.id for p in d.programs],
-                "default_program": d.default_program,
+                **self._describe_device(d),
                 "need": need and self.describe(need, now, times),
             }
             for d in self._defs.values()
             for need in [self._newest(d.id, now, house)]
         ]
+
+    def find(self, target: str, now: datetime) -> ProgramNeed:
+        """By the id of a need, or of a device for its newest one."""
+        return self._require(target, now)
 
     def newest(self, device_id: str, now: datetime) -> dict | None:
         self._device(device_id)
@@ -387,6 +562,7 @@ class DeviceManager:
             "device": need.device,
             "source": need.source,
             "state": need.state,
+            "phase": _phase(need, start, reason, now),
             # while open the suggestion, then the time that was taken or reported
             "start_at": self.iso(start),
             "ready_at": self.iso(start and start + program.duration),
@@ -416,7 +592,7 @@ class DeviceManager:
 
     def _reason(self, need: ProgramNeed, now: datetime) -> str | None:
         if need.state is State.OPEN:
-            return "no start time planned yet"
+            return PLANNING
         if need.state is State.MISSED:
             return (
                 f"the last start to be ready by {self.iso(need.ready_by)} was "

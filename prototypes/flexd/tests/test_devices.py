@@ -67,7 +67,10 @@ class Home:
             self.path / "demands.json", max_demands=self.cfg.max_demands
         )
         self.devices = DeviceManager(
-            self.cfg.devices, tz=self.cfg.timezone, registry=self.registry
+            self.cfg.devices,
+            tz=self.cfg.timezone,
+            registry=self.registry,
+            path=self.path / "devices.json",
         )
 
     def needs(self, **kw):
@@ -158,7 +161,7 @@ def test_the_need_keeps_the_program_it_was_announced_with(home):
         ({"device": "toaster"}, Unknown, "unknown device"),
         ({"program": "turbo"}, Unknown, "no program 'turbo'"),
         ({"device": "machine-0"}, ValueError, "no deadline rule"),
-        ({"ready_by": "6.30"}, ValueError, "must look like"),
+        ({"ready_by": "6.30"}, ValueError, "must be HH:MM"),
         ({"ready_by": "2026-07-06T15:00:00"}, ValueError, "no timezone"),
         ({"ready_by": "2026-08-06T15:00:00Z"}, ValueError, "7 days"),
         ({"ready_by": "0001-01-01T00:00:00+01:00"}, ValueError, "out of range"),
@@ -700,3 +703,133 @@ def test_one_machine_is_not_configured_twice(tmp_path):
 def test_without_devices_nothing_is_there(tmp_path):
     home = Home(tmp_path, text="{}")
     assert home.devices.devices(home.now) == []
+
+
+# -- the machines themselves, over REST ---------------------------------------------------------
+
+DRYER = {"name": "Dryer", "programs": [{"energy_wh": 2000, "duration_min": 120}]}
+
+
+def test_devices_are_saved_changed_and_removed(client, home):
+    url = "/api/v1/devices/heat-dryer"
+    assert client.put(url, json=DRYER).status_code == 201
+    saved = client.put(url, json=DRYER | {"quiet": ["22:00-06:00"]})
+    assert saved.status_code == 200
+    assert saved.json()["origin"] == "saved"
+    assert saved.json()["definition"]["quiet"] == ["22:00-06:00"]
+    # the whole definition: what is left out is gone
+    assert client.put(url, json=DRYER).json()["definition"]["quiet"] == []
+    home.restart()
+    listed = {d["id"]: d for d in home.devices.devices(home.now)}
+    assert listed["heat-dryer"]["name"] == "Dryer"
+    assert listed["dishwasher"]["origin"] == "file"
+    assert client.get("/api/v1/device-types").json().keys() >= {"dishwasher", "dryer"}
+
+
+def test_a_device_in_use_stays_and_a_removed_one_is_gone(client):
+    url = "/api/v1/devices/heat-dryer"
+    client.put(url, json=DRYER)
+    body = {"source": "home", "ready_by": "18:00"}
+    assert client.post(f"{url}/announce", json=body).status_code == 201
+    refused = client.delete(url)
+    assert refused.status_code == 409 and "cancel it first" in refused.json()["detail"]
+    client.post("/api/v1/needs/heat-dryer/cancel")
+    assert client.delete(url).status_code == 204
+    assert client.delete(url).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "device, definition, status, words",
+    [
+        ("dishwasher", DRYER, 409, "flexd.yaml"),
+        ("car", DRYER, 409, "id of a demand"),
+        ("new", {}, 422, "programs: Field required"),
+        ("new", {"type": "toaster"}, 422, "type"),
+        ("new", {"type": []}, 422, "type"),
+        ("new", DRYER | {"id": "other"}, 422, "id cannot change"),
+        ("New One", DRYER, 422, "id"),
+    ],
+)
+def test_devices_that_cannot_be_saved(client, home, device, definition, status, words):
+    home.registry.upsert(
+        make_demand(
+            id="car",
+            deadline=MONDAY + timedelta(hours=9),
+            expires_at=MONDAY + timedelta(hours=9),
+        ),
+        now=MONDAY,
+    )
+    answer = client.put(f"/api/v1/devices/{device}", json=definition)
+    assert answer.status_code == status and words in answer.json()["detail"]
+
+
+def test_the_file_counts_when_both_describe_a_device(tmp_path):
+    saved = [{"id": "dishwasher", "name": "Old", "programs": DRYER["programs"]}]
+    (tmp_path / "devices.json").write_text(json.dumps(saved), "utf-8")
+    home = Home(tmp_path)
+    (found,) = [d for d in home.devices.devices(home.now) if d["id"] == "dishwasher"]
+    assert (found["name"], found["origin"]) == ("Dishwasher", "file")
+
+
+def test_a_removed_machine_has_no_runs_that_come_back(client, home):
+    url = "/api/v1/devices/heat-dryer"
+    client.put(url, json=DRYER)
+    late = client.post(f"{url}/announce", json={"source": "home", "ready_by": "08:00"})
+    assert late.json()["state"] == "missed"
+    client.delete(url)
+    run = f"/api/v1/needs/{late.json()['id']}"
+    assert client.post(f"{run}/set", json={"start": "now"}).status_code == 404
+    assert client.post(f"{run}/running", json={"source": "home"}).status_code == 404
+
+
+def test_one_id_is_one_thing(client, home):
+    need = client.post(
+        "/api/v1/devices/dishwasher/announce", json={"source": "home"}
+    ).json()["id"]
+    taken = client.put(f"/api/v1/devices/{need}", json=DRYER)
+    assert taken.status_code == 409 and "a run" in taken.json()["detail"]
+    client.put("/api/v1/devices/heat-dryer", json=DRYER)
+    demand = {
+        "id": "heat-dryer",
+        "source": "home",
+        "energy_target_wh": 1000,
+        "nominal_power_w": 1000,
+        "deadline": (MONDAY + timedelta(hours=5)).isoformat(),
+        "expires_at": (MONDAY + timedelta(hours=6)).isoformat(),
+    }
+    refused = client.post("/api/v1/demands", json=demand)
+    assert refused.status_code == 409 and "announce it" in refused.json()["detail"]
+
+
+def test_ids_of_the_file_win_over_saved_ones(tmp_path):
+    pool = "standing_demands: [{id: pool, nominal_power_w: 1, daily_hours: 1, "
+    pool += "window: '10:00-12:00'}]\n"
+    file = tmp_path / "flexd.yaml"
+    file.write_text(pool, "utf-8")
+    cfg = load_config(file)
+    saved = [{"id": name, "programs": DRYER["programs"]} for name in ("pool", "own")]
+    (tmp_path / "devices.json").write_text(json.dumps(saved), "utf-8")
+    cfg.data_dir = tmp_path
+    from flexd.main import Flexd
+
+    devices = Flexd(cfg, FakeDriver()).actions
+    assert [d["id"] for d in devices.list_devices()] == ["own"]
+    with pytest.raises(Conflict):
+        devices.save_device("pool", DRYER)
+
+
+@pytest.mark.parametrize(
+    "damaged, found",
+    [
+        ("{}", ["good"]),
+        ("[", ["good"]),
+        ('[{"id": "a"}, {"id": "b", "type": "dryer"}]', ["b"]),
+        ('[{"type": "dryer"}, {"type": "dryer"}]', ["good"]),
+    ],
+)
+def test_a_damaged_list_of_machines(tmp_path, damaged, found):
+    good = [{"id": "good", "programs": DRYER["programs"]}]
+    (tmp_path / "devices.json.bak").write_text(json.dumps(good), "utf-8")
+    (tmp_path / "devices.json").write_text(damaged, "utf-8")
+    listed = Home(tmp_path).devices.devices(MONDAY)
+    assert [d["id"] for d in listed if d["origin"] == "saved"] == found

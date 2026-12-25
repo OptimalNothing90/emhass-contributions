@@ -29,7 +29,7 @@ from pydantic import (
 )
 
 from flexd.access import split_host
-from flexd.device_types import DEVICE_TYPES
+from flexd.device_types import DEVICE_TYPES, DeviceType
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
 from flexd.localtime import minute_of_day, parse_window
 from flexd.models import ID_PATTERN, MAX_POWER_W
@@ -175,9 +175,9 @@ class DeviceDefinition(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["dishwasher", "washing-machine", "dryer"] | None = None
+    type: DeviceType | None = None
     id: str = Field(pattern=ID_PATTERN)  # the type when not given
-    name: str | None = None
+    name: str | None = Field(default=None, max_length=60)
     programs: list[Program] = Field(min_length=1)  # those of the type when not given
     default_program: str | None = None  # the first one when not given
     # when it has to be ready; the house's rules when not given, [] for none
@@ -187,9 +187,9 @@ class DeviceDefinition(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _from_type(cls, data):
-        if not isinstance(data, dict) or data.get("type") not in DEVICE_TYPES:
+        kind = data.get("type") if isinstance(data, dict) else None
+        if not isinstance(kind, str) or kind not in DEVICE_TYPES:
             return data
-        kind = data["type"]
         return {"id": kind, "programs": DEVICE_TYPES[kind]} | data
 
     @field_validator("quiet")
@@ -212,6 +212,10 @@ class DeviceDefinition(BaseModel):
                 f"{ids}"
             )
         return self
+
+    def least_peak_w(self, step: timedelta) -> float:
+        """What it draws at least once in a step, with its lightest program."""
+        return min(max(p.on_grid(step)) for p in self.programs)
 
 
 class PowerGroupConfig(BaseModel):
@@ -454,10 +458,13 @@ def _plain(value: Any) -> Any:
         return value.model_dump(mode="json", exclude_none=True)
     if isinstance(value, Path):
         return value.as_posix()
-    if isinstance(value, str) and "://" in value:
-        value = re.sub(r"//[^/@]*@", "//***@", value)
-        return re.sub(r"\?.*", "?***", value)
-    return value
+    return without_secrets(value) if isinstance(value, str) else value
+
+
+def without_secrets(text: str) -> str:
+    """Addresses in it lose the user and the query: tokens hide there."""
+    text = re.sub(r"(\w://)[^/@\s]*@", r"\1***@", text)
+    return re.sub(r"(\w://[^\s?'\"]*)\?[^\s'\"]*", r"\1?***", text)
 
 
 def reference() -> str:
@@ -525,7 +532,7 @@ def _clean_token(name: str, value) -> str | None:
 def _check_power_groups(cfg: FlexdConfig) -> None:
     """A member that never fits makes its group a mistake, not a limit."""
     step = timedelta(minutes=cfg.timestep_min)
-    needs = {d.id: min(max(p.on_grid(step)) for p in d.programs) for d in cfg.devices}
+    needs = {d.id: d.least_peak_w(step) for d in cfg.devices}
     needs |= {
         d.id: 0 if d.modulating else d.nominal_power_w
         for d in (*cfg.standing_demands, *cfg.templates)

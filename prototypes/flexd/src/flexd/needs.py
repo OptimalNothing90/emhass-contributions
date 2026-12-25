@@ -29,6 +29,7 @@ from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W
 MAX_DURATION_MIN = 24 * 60
 # "now" reaches flexd a little late
 JUST_NOW = timedelta(minutes=1)
+PLANNING = "planning"  # the reason while the next plan is awaited
 
 
 class Program(BaseModel):
@@ -101,6 +102,13 @@ class Program(BaseModel):
                     break
                 out[k] += watts * (overlap / step)
         return out
+
+    def draws(
+        self, start: datetime, origin: datetime, step: timedelta
+    ) -> dict[int, float]:
+        """Mean watts by step, counted from `origin`, when it begins at `start`."""
+        first, offset = divmod(start - origin, step)
+        return dict(enumerate(self.on_grid(step, offset), start=first))
 
     @property
     def is_estimate(self) -> bool:

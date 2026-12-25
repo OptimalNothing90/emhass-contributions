@@ -1,0 +1,353 @@
+"""flexd for agents: MCP over HTTP at /mcp, inside flexd (flexd.main), and over stdio with
+`flexd-mcp`. Each tool is one call into flexd.actions; what is added here is wording: times
+an agent can repeat to a person, and what to do next.
+
+Access is checked in front, by the same guard as for REST (flexd.access).
+"""
+
+import asyncio
+import functools
+import inspect
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from importlib.resources import files
+from typing import Annotated, Literal
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.tools import Tool
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from pydantic import ConfigDict, Field
+
+from flexd.actions import Actions
+from flexd.device_types import DEVICE_TYPES, DeviceType
+from flexd.devices import programs_in_short
+from flexd.errors import Refused
+
+GUIDE = files("flexd").joinpath("guide.md").read_text(encoding="utf-8")
+SOURCE = "agent"
+WAIT_S = 45.0  # for the plan after an announcement; clients give up after a minute
+
+READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+CHANGES = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=False,
+)
+REMOVES = CHANGES.model_copy(update={"destructive_hint": True})
+
+Device = Annotated[str, Field(description="id of the device, see overview")]
+When = Annotated[
+    str | None, Field(description="HH:MM (next occurrence) or ISO 8601 with offset")
+]
+
+NEXT = {  # by phase, see flexd.devices
+    "planning": "flexd is planning; call overview again in a minute.",
+    "no-time": "It has no time, see reason. Another program or ready_by may help (cancel, "
+    "then announce).",
+    "suggested": "Tell the person the start time; if nobody is there then, the machine's "
+    "own delay timer can start it. When they decide on a time, take_time.",
+    "now": "Now is the time: somebody should start it. Then report running.",
+    "set": "When somebody has started it, report running.",
+    "unconfirmed": "Nobody has said whether it runs or ran. Ask, then report running or "
+    "done.",
+    "running": "Nothing. It ends by itself; report done if it is ready earlier.",
+    "missed": "Too late for ready_by. Announce again with a later ready_by, or start it "
+    "now and report running.",
+    "done": "Announce the next load when there is one.",
+    "cancelled": "Announce it again when it is needed.",
+}
+
+
+def in_words(at: str, now: datetime) -> str:
+    """ "2026-12-26T02:15:00+01:00 (in 3 h 10 min)"."""
+    minutes = round((datetime.fromisoformat(at) - now) / timedelta(minutes=1))
+    if minutes == 0:
+        return f"{at} (now)"
+    days, rest = divmod(abs(minutes), 24 * 60)
+    parts = [(days, "d"), (rest // 60, "h"), (rest % 60, "min")]
+    text = " ".join(f"{n} {unit}" for n, unit in parts if n)
+    return f"{at} (in {text})" if minutes > 0 else f"{at} ({text} ago)"
+
+
+def _need(need: dict, now: datetime) -> dict:
+    """A need as an agent can use it; what does not apply is left out."""
+    waits = need["state"] in ("open", "missed")
+    times = {
+        "start": need["start_at"],
+        "ready": need["ready_at"],
+        "latest_start": need["latest_start"] if waits else None,
+        "ready_by": need["ready_by"],
+    }
+    said = {name: in_words(at, now) for name, at in times.items() if at}
+    return {
+        "device": need["device"],
+        "program": need["requirement"]["program"],
+        "state": need["state"],
+        **said,
+        **({"reason": need["reason"]} if need["reason"] else {}),
+        **({"estimate": True} if need["estimate"] else {}),
+        "next": NEXT[need["phase"]],
+    }
+
+
+@contextmanager
+def _refusals():
+    try:
+        yield
+    except Refused as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
+    tools: list[Tool] = []
+
+    def tool(annotations: ToolAnnotations):
+        """Adds a tool. A refusal of flexd becomes its answer. A plain function runs in a
+        thread of its own, like the REST handlers, because it writes files."""
+
+        def add(action):
+            @functools.wraps(action)
+            async def waiting_call(*args, **kw):
+                with _refusals():
+                    return await action(*args, **kw)
+
+            @functools.wraps(action)
+            def call(*args, **kw):
+                with _refusals():
+                    return action(*args, **kw)
+
+            made = Tool.from_function(
+                waiting_call if inspect.iscoroutinefunction(action) else call,
+                description=inspect.getdoc(action),
+                annotations=annotations,
+                structured_output=False,
+            )
+
+            class Strict(made.fn_metadata.arg_model):
+                """The SDK drops arguments it does not know. A mistyped not_before must
+                not become a run in the night."""
+
+                model_config = ConfigDict(extra="forbid")
+
+            made.fn_metadata.arg_model = Strict
+            tools.append(made)
+            return action
+
+        return add
+
+    async def settled(need_id: str, *, fresh: bool = False) -> dict:
+        """That need, once every machine has a time or a reason."""
+        await actions.wait_for_times(wait_s, fresh=fresh)
+        return _need(actions.need(need_id), actions.clock())
+
+    def waiting() -> dict[str, str | None]:
+        """Machines nobody has decided on yet, and their suggested starts."""
+        needs = [d["need"] for d in actions.list_devices() if d["need"]]
+        return {n["device"]: n["start_at"] for n in needs if n["state"] == "open"}
+
+    @tool(READS)
+    def overview() -> dict:
+        """All devices with their needs and start times, other energy needs, and whether
+        planning works. Start here."""
+        at, found = actions.clock(), actions.list_devices()
+        devices = [
+            {
+                "id": d["id"],
+                "name": d["name"],
+                "programs": d["programs"],
+                "default_program": d["default_program"],
+                **({"read_only": "from flexd.yaml"} if d["origin"] == "file" else {}),
+                "need": d["need"] and _need(d["need"], at),
+            }
+            for d in found
+        ]
+        energy = [
+            {
+                "id": n["id"],
+                "remaining_wh": round(n["requirement"]["remaining_wh"]),
+                "ready_by": in_words(n["ready_by"], at),
+            }
+            for n in actions.list_energy()
+        ]
+        state, problem = actions.status()
+        planning = {"skipped": "nothing to plan", "no-run": "no plan yet"}.get(
+            state, state
+        )
+        if any(d["need"] and d["need"]["phase"] == "planning" for d in found):
+            planning = "a new plan is on its way"
+        return {
+            "now": actions.devices.iso(at),
+            "planning": planning + (f": {problem}" if problem else ""),
+            "devices": devices,
+            **({"energy_needs": energy} if energy else {}),
+            **(
+                {}
+                if devices
+                else {"next": f"Add one: save_device, type {', '.join(DEVICE_TYPES)}."}
+            ),
+        }
+
+    @tool(CHANGES)
+    async def announce(
+        device: Device,
+        ready_by: When = None,
+        program: Annotated[
+            str | None, Field(description="default when left out")
+        ] = None,
+        not_before: When = None,
+    ) -> dict:
+        """The machine is loaded and shall run. Waits for the plan and answers with the
+        time to start it."""
+        times = {"ready_by": ready_by, "not_before": not_before}
+        need, new = await asyncio.to_thread(
+            actions.announce, device, source=SOURCE, program=program, **times
+        )
+        answer = await settled(need["id"])
+        if not new:
+            answer["note"] = (
+                "It was announced before, so nothing changed. To change program or "
+                "ready_by, cancel it first."
+            )
+        elif program is None:
+            others = [
+                p
+                for d in actions.list_devices()
+                for p in d["programs"]
+                if d["id"] == device and p != answer["program"]
+            ]
+            if others:
+                answer["program"] += f" (default; also: {', '.join(others)})"
+        return answer
+
+    @tool(CHANGES)
+    async def take_time(
+        device: Device,
+        start: Annotated[str, Field(description="HH:MM, ISO 8601, or now")],
+    ) -> dict:
+        """The person has decided on this start, suggested or not. Starts nothing. Waits
+        until the other machines are planned around it, and tells their times."""
+        before = waiting()
+        need = await asyncio.to_thread(actions.set_start, device, start)
+        others = before.keys() - {need["device"]}
+        moved = before.get(need["device"]) != need["start_at"]
+        answer = await settled(need["id"], fresh=moved and bool(others))
+        told = {}
+        for name, at in waiting().items():
+            was = before.get(name)
+            told[name] = at or "no time, see overview"
+            if was is not None:
+                told[name] += " (unchanged)" if was == at else f" (was {was})"
+        return answer | ({"other_starts": told} if told else {})
+
+    @tool(CHANGES)
+    def report(
+        device: Device,
+        state: Literal["running", "done"],
+        started_at: Annotated[
+            str | None, Field(description="ISO 8601 with offset; now when left out")
+        ] = None,
+    ) -> dict:
+        """The machine runs (also right without an announcement), or has finished."""
+        if state == "done":
+            run = actions.done(device)
+        else:
+            run = actions.running(device, source=SOURCE, started_at=started_at)
+        return _need(run, actions.clock())
+
+    @tool(REMOVES)
+    def cancel(device: Device) -> dict:
+        """The machine shall not run after all."""
+        return _need(actions.cancel(device), actions.clock())
+
+    @tool(READS)
+    async def explain(device: Device) -> dict:
+        """Why a machine has its time: cost of one run then, now, at the last moment and
+        hour by hour, price of a kWh, share of own sun if any, deadline, power limits."""
+        await actions.wait_for_times(wait_s, ask=False)
+        found = actions.explain(device)
+        return _need(found, actions.clock()) | {
+            "because": found["because"],
+            "costs": found["costs"],
+        }
+
+    @tool(CHANGES)
+    def save_device(
+        id: Annotated[str, Field(description="lower case, digits, hyphens")],
+        type: Annotated[
+            DeviceType | None,
+            Field(description="brings typical programs"),
+        ] = None,
+        name: str | None = None,
+        programs: Annotated[
+            list[dict] | None,
+            Field(
+                description="own programs instead: {id, energy_wh, duration_min, "
+                "peak_w?} or {id, profile_w: [mean W per step], step_min}"
+            ),
+        ] = None,
+        default_program: str | None = None,
+        deadline_rules: Annotated[
+            list[dict] | None,
+            Field(
+                description="ready by when: {if_started_between: '06:00-12:00', "
+                "finish_by: '15:00', not_before?}"
+            ),
+        ] = None,
+        quiet: Annotated[
+            list[str] | None, Field(description="must not run, e.g. 22:00-06:00")
+        ] = None,
+    ) -> dict:
+        """Add a machine or change one. What is left out stays as it is."""
+        given = {
+            "type": type,
+            "name": name,
+            "programs": programs,
+            "default_program": default_program,
+            "deadline_rules": deadline_rules,
+            "quiet": quiet,
+        }
+        wanted = {k: v for k, v in given.items() if v is not None}
+        saved, new = actions.save_device(id, wanted, keep=True)
+        return {
+            "added" if new else "changed": saved["definition"]
+            | {"programs": programs_in_short(saved["definition"])},
+            "next": f"When it is loaded, announce {id}.",
+        }
+
+    @tool(REMOVES)
+    def remove_device(device: Device) -> str:
+        """Forget a machine. Not possible while it has a need, or from flexd.yaml."""
+        actions.remove_device(device)
+        return f"{device} is removed."
+
+    server = MCPServer(
+        "flexd", title="flexd", instructions=GUIDE, log_level="WARNING", tools=tools
+    )
+
+    @server.resource("flexd://guide", mime_type="text/markdown")
+    def guide() -> str:
+        """Words and rules of flexd."""
+        return GUIDE
+
+    return server
+
+
+def http_parts(actions: Actions) -> dict:
+    """What an app needs to answer at /mcp: its `routes` and its `lifespan`; the one of a
+    mounted app never runs. Every request stands alone, so a restart of flexd cuts nobody
+    off. The guard in front of the app has checked host, origin and token."""
+    server = create_mcp(actions)
+    inner = server.streamable_http_app(
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=False
+        ),
+    )
+    return {
+        "routes": inner.routes,
+        "lifespan": lambda _: server.session_manager.run(),
+    }

@@ -113,6 +113,18 @@ echo "washer: start in $start min, $(curl -fsS "$FLEXD"/simple/devices/washer/re
   exit 1
 }
 assert_not_logged "$TOKEN"
+# an agent reads the same time over MCP
+mcp() { # tool, arguments
+  curl -fsS -X POST "$FLEXD/mcp" -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -d "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"tools/call\", \"params\": {\"name\": \"$1\", \"arguments\": $2}}"
+}
+explained="$(mcp explain '{"device": "washer"}')"
+echo "over MCP: $(echo "$explained" | cut -c1-400)"
+echo "$explained" | grep -q 'One run at this time costs about' || {
+  echo "FAIL: MCP does not explain the washer's time" >&2
+  exit 1
+}
 
 # wrong token: same stack, flexd recreated; the adopted plan must stay the old one
 generated_at() {

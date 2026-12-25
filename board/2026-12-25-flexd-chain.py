@@ -49,6 +49,11 @@ NOTES = {
         "set. `type: dishwasher` is enough for a machine; step length and rounding "
         "come from EMHASS. Smaller than before, routes, topics and files unchanged."
     ),
+    "M1": (
+        "Agents use flexd through MCP at /mcp: eight tools, 1,321 tokens. An agent that "
+        "knew only the address added a dryer, announced two machines and explained the "
+        "times without help. Devices can be managed over the API and MCP."
+    ),
     "F5": (
         "flexd can be opened to the home network: one switch per port, an optional API "
         "token, foreign web pages and unknown host names refused, and a bundled broker "

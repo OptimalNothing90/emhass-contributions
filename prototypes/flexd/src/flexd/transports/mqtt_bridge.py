@@ -130,8 +130,8 @@ class MqttBridge:
         if (
             state is None or state == "ok"
         ):  # an `ok` ages, the results of a cycle do not
-            state = self._actions.state(now)
-            reason = reason or self._actions.scheduler.last_reason
+            state, why = self._actions.status(now)
+            reason = reason or why
         self._state = state
         await self._client.publish(
             f"{self._base}/plan/state",

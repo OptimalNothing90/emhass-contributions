@@ -13,7 +13,7 @@ from datetime import datetime
 import httpx
 
 from flexd.aggregator import FLEXD_CANONICAL_KEYS, FLEXD_LEGACY_ALIASES
-from flexd.config import RuntimeParamsProviderConfig
+from flexd.config import RuntimeParamsProviderConfig, without_secrets
 from flexd.fixed_loads import PER_LOAD_KEYS, check_lists
 from flexd.models import parse_generated_at
 
@@ -77,7 +77,8 @@ class RuntimeParamsProvider:
         self._path = cfg.path
         self._url = cfg.url
         self.max_age_s = cfg.max_age_s
-        self.source = str(cfg.path if cfg.path is not None else cfg.url)
+        # for people: reasons travel to every client
+        self.source = without_secrets(str(cfg.path or cfg.url))
         # what flexd sends as prediction_horizon; every forecast list must match it
         self._horizon_steps = horizon_steps
         # per-load lists are as long as this instead (flexd.fixed_loads)
@@ -241,7 +242,7 @@ class RuntimeParamsProvider:
             try:
                 return self._path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                raise StaleInputs(f"{self._path}: unreadable ({exc})") from exc
+                raise StaleInputs(f"{self.source}: unreadable ({exc})") from exc
         try:
             async with asyncio.timeout(FETCH_TIMEOUT_S):
                 async with httpx.AsyncClient(timeout=FETCH_TIMEOUT_S) as client:
@@ -250,14 +251,14 @@ class RuntimeParamsProvider:
                     return resp.text
         except TimeoutError as exc:
             raise StaleInputs(
-                f"{self._url}: fetch timed out after {FETCH_TIMEOUT_S}s"
+                f"{self.source}: fetch timed out after {FETCH_TIMEOUT_S}s"
             ) from exc
         except httpx.HTTPStatusError as exc:
             # the body is the relay's own explanation; keep it readable but bounded
             body = exc.response.text[:MAX_ERROR_BODY_CHARS].strip()
             detail = f": {body}" if body else ""
             raise StaleInputs(
-                f"{self._url}: HTTP {exc.response.status_code}{detail}"
+                f"{self.source}: HTTP {exc.response.status_code}{detail}"
             ) from exc
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
-            raise StaleInputs(f"{self._url}: unreachable ({exc})") from exc
+            raise StaleInputs(f"{self.source}: unreachable ({exc})") from exc

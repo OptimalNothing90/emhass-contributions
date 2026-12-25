@@ -30,6 +30,7 @@ from flexd.runtime_params import RuntimeParamsProvider
 from flexd.scheduler import Scheduler
 from flexd.standing import StandingManager
 from flexd.storage import read_json, write_json
+from flexd.transports import mcp_server
 from flexd.transports.evcc_optimizer import create_evcc_router
 from flexd.transports.mqtt_bridge import MqttLink
 from flexd.transports.rest_api import create_app
@@ -154,6 +155,8 @@ class Flexd:
                 tz=cfg.timezone,
                 registry=registry,
                 templates=cfg.templates,
+                path=cfg.data_dir / "devices.json",
+                reserved={d.id for d in (*cfg.standing_demands, *cfg.templates)},
                 default_ttl_s=cfg.default_ttl_s,
                 deadline_rules=cfg.deadline_rules,
                 planner=planner,
@@ -166,7 +169,7 @@ class Flexd:
 
     def web_app(self) -> FastAPI:
         cfg = self.cfg
-        app = create_app(self.actions)
+        app = create_app(self.actions, **mcp_server.http_parts(self.actions))
         if cfg.evcc_optimizer.enabled:
             log.info("evcc optimizer endpoint on: POST /optimize/charge-schedule")
             horizon = timedelta(minutes=cfg.timestep_min * cfg.horizon_steps)
@@ -241,6 +244,7 @@ async def _run_once() -> bool:
         watch.cancel()
         parts.cancel()  # MQTT says goodbye
         await asyncio.gather(parts, return_exceptions=True)
+        await flexd.scheduler.stop()  # or it goes on beside the next one
         # a refresh inside the debounce window must reach the disk
         flexd.actions.registry.flush()
 

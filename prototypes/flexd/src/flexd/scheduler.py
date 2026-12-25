@@ -26,7 +26,12 @@ from flexd.storage import write_json
 
 log = logging.getLogger(__name__)
 
+TOGETHER_S = 0.5  # two machines announced one after the other share a solve
 LIVE_SHARE = 1 / 3  # of a cycle's time that dry runs must leave
+
+
+class Outdated(PlanRejected):
+    """The house has changed since the question. The next cycle asks again."""
 
 
 class Scheduler:
@@ -69,7 +74,7 @@ class Scheduler:
         self._ts_round = ts_round  # grid anchor rule, must equal EMHASS method_ts_round
         self._fixed_loads = fixed_loads  # see flexd.fixed_loads
         self._solve_without_demands = solve_without_demands
-        self._joint = joint or JointPlanner(
+        self.planner = joint or JointPlanner(
             driver=driver,
             step=self._step,
             horizon_steps=horizon_steps,
@@ -81,6 +86,7 @@ class Scheduler:
         self.debounce_s = 10.0
         self._change_timer: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task] = set()
+        self._next: asyncio.Task | None = None  # see next_cycle
         self.last_result: str = "no-run"
         # why the last cycle was stale_inputs or rejected; None on every other result
         self.last_reason: str | None = None
@@ -94,18 +100,24 @@ class Scheduler:
     async def run_once(self, now: datetime | None = None) -> str:
         """One cycle. One at a time: EMHASS has a single place for its result."""
         async with self._cycle_lock:
+            # this cycle sees every change so far
+            self._next = None
+            if self._change_timer is not None:
+                self._change_timer.cancel()
             live = now is None or self._clock_injected
             now = now or self._clock()
             self._registry.sweep(now=now)
             if self._on_cycle_end is None:  # nobody to deliver to
                 self._registry.clear_delivered(self._registry.pending_clear_ids())
             self._payload, self._solved_at = None, now
+            outdated = False
             try:
                 result, reason = await self._cycle(now, live), None
             except StaleInputs as exc:
                 result, reason = "stale_inputs", str(exc)
             except PlanRejected as exc:
                 result, reason = "rejected", str(exc)
+                outdated = isinstance(exc, Outdated)
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
                 result, reason = "down", None
@@ -124,7 +136,8 @@ class Scheduler:
                 result, reason = "down", None
             if result not in ("ok", "skipped"):
                 log.warning("cycle %s: %s", result, reason or "see above")
-                self._joint.failed(reason or "EMHASS cannot be reached")
+                if not outdated:  # else its machines are simply still being planned
+                    self.planner.failed(reason or "EMHASS cannot be reached")
             self.last_result, self.last_reason = result, reason
             self._write_crumb(result, reason)
             await self._deliver(result, reason)
@@ -157,7 +170,7 @@ class Scheduler:
                 now=switch_at, elapsed_lookup=self._view.on_hours_elapsed
             )
             self._view.adopt(plan, mapping, now=switch_at, schedule=schedule.to_json())
-        self._joint.adopted(schedule)
+        self.planner.adopted(schedule)
         # without a plan nothing lies within the horizon yet
         return "skipped" if plan is None else "ok"
 
@@ -189,7 +202,7 @@ class Scheduler:
             n.planned for n in house
         ] or any(power.get(d.id, d.power) != d.power for d in after):
             self.notify_change()  # it may have been the clock's change
-            raise PlanRejected(
+            raise Outdated(
                 "something was announced, set or reported while EMHASS was planning; "
                 "planning again"
             )
@@ -218,7 +231,7 @@ class Scheduler:
             except ValueError as exc:  # more than EMHASS takes in one request
                 raise PlanRejected(str(exc)) from exc
 
-        proposals = await self._joint.plan(
+        proposals = await self.planner.plan(
             house,
             now=now,
             anchor=anchor,
@@ -323,7 +336,7 @@ class Scheduler:
             return
         call()
 
-    def _background(self, work: Coroutine, what: str) -> None:
+    def _background(self, work: Coroutine, what: str) -> asyncio.Task:
         async def logged():
             try:
                 await work
@@ -333,6 +346,7 @@ class Scheduler:
         task = asyncio.ensure_future(logged())
         self._tasks.add(task)  # the loop itself keeps no reference
         task.add_done_callback(self._tasks.discard)
+        return task
 
     def notify_change(self) -> None:
         """Something is new: solve again, once for all changes within debounce_s."""
@@ -350,6 +364,32 @@ class Scheduler:
             self._arm()  # one solve after the running one, however many changes come
         else:
             self._background(self.run_once(), "solving after a change")
+
+    def next_cycle(self) -> asyncio.Task:
+        """The next cycle, for somebody who waits for its times. It begins almost at
+        once; everybody who asks before it does shares it."""
+
+        async def begin() -> None:
+            await asyncio.sleep(TOGETHER_S)
+            if self._next is asyncio.current_task():
+                await self.run_once()
+            else:  # another cycle has begun since and saw the same; wait for its end
+                async with self._cycle_lock:
+                    pass
+
+        if self._next is None:
+            self._next = self._background(begin(), "solving for a waiting client")
+        return self._next
+
+    async def stop(self) -> None:
+        """Leave EMHASS and the files to somebody else."""
+        if self._change_timer is not None:
+            self._change_timer.cancel()
+        self.notify_change = lambda: None  # what still runs must not start anything
+        tasks = [*self._tasks]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def notify_off(self, demand_id: str) -> None:
         """Tell MQTT consumers now that a demand is gone. Nothing without MQTT: the other

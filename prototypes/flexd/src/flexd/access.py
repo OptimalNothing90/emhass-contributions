@@ -86,12 +86,12 @@ class AccessGuard:
         self._hosts = {normal(h) for h in allowed_hosts}
 
     async def __call__(self, scope, receive, send):
-        # /healthz says nothing about the house and is what container checks call
-        path = scope["path"].removeprefix(scope.get("root_path", ""))
-        if scope["type"] != "http" or path == "/healthz":
+        if scope["type"] != "http":  # the start and stop of the app
             await self._app(scope, receive, send)
             return
-        refusal = self._refuse(scope)
+        # /healthz says nothing about the house and is what container checks call
+        path = scope["path"].removeprefix(scope.get("root_path", ""))
+        refusal = None if path == "/healthz" else self._refuse(scope)
         if refusal is None:
             await self._app(scope, receive, send)
             return

@@ -15,7 +15,9 @@ def parse_hhmm(value: str) -> tuple[int, int]:
     hour, _, minute = value.partition(":")
     ok = len(value) == 5 and hour.isdecimal() and minute.isdecimal()
     if not ok or int(hour) > 23 or int(minute) > 59:
-        raise Invalid(f"time of day must look like '06:30', got {value!r}")
+        raise Invalid(
+            f"a time must be HH:MM, like '06:30', or ISO 8601 with offset, got {value!r}"
+        )
     return int(hour), int(minute)
 
 

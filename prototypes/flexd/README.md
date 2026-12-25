@@ -3,7 +3,7 @@
 flexd is a small sidecar that sits between EMHASS and everything in your house that has a
 flexible load: an EV charger, a dishwasher, a water heater, a pool pump. Consumers (Loxone,
 Home Assistant, ioBroker, Node-RED, LLM agents) register demands — how much energy, by when —
-over REST, a plain-value Simple-API, or MQTT. On every cycle flexd folds all currently active
+over REST, a plain-value Simple-API, MQTT, or MCP for agents. On every cycle flexd folds all currently active
 demands into a single EMHASS `naive-mpc-optim` call, so the whole house is optimized together
 instead of each device fighting for capacity on its own, then republishes a setpoint per demand.
 EMHASS remains the only solver; flexd never optimizes and never actuates. flexd recommends,
@@ -184,6 +184,11 @@ Behaviour that changes for existing installations:
 - An HTTP redirect from EMHASS's address counts as `down`, as before; a damaged `demands.json` is kept as
   `demands.json.broken` while flexd goes on with its backup.
 - Files of versions before 2026-10-17 (`pending_clear.json`) are no longer taken over.
+
+- `GET /api/v1/devices` also has `definition` and `origin`, a need also has `phase`. Errors about an unknown device or
+  program name the ones there are.
+- flexd answers at `/mcp` for agents ([guide](docs/clients/agents.md)), behind the same token and host checks as
+  the REST API.
 
 New, and nothing changes until you use it: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`,
 `devices`, `power_groups`, `api_token`. Every setting that is a single value has an environment name now.

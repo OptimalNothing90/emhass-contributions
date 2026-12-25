@@ -48,6 +48,12 @@ A program needs a duration, because without it nobody can say when to start. If 
 give the longest. There can be any number of devices; `max_demands` limits what is needed at the same
 time.
 
+**Without the file:** clients can add machines too, `PUT /api/v1/devices/dryer` with the same definition as JSON, for
+example `{"type": "dryer", "name": "Dryer"}`. It replaces the whole definition; `DELETE` removes the machine once
+it has no open need. `GET /api/v1/devices` shows every machine with its `definition` and `origin`: `file` is
+changed in `flexd.yaml` only, `saved` lies in `devices.json` in flexd's data folder. When both describe the
+same id, the file counts. `GET /api/v1/device-types` lists the types with their programs.
+
 ## Announce, start, report
 
 | What happens | Call |
@@ -57,6 +63,7 @@ time.
 | It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at` |
 | It has finished | `POST /api/v1/needs/dishwasher/done` |
 | Not today | `POST /api/v1/needs/dishwasher/cancel` |
+| Why this time | `GET /api/v1/devices/dishwasher/explain`: what one run costs then, now, at the last moment and at each full hour, how much of it is your own sun, and the limits it is under |
 | Overview | `GET /api/v1/devices`, `GET /api/v1/needs` (`?ended=true` adds the last seven days) |
 
 Under `needs/` you can use the id of the need or of the device; the device means its newest need. Times
@@ -79,6 +86,9 @@ are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer alwa
 | `running` | reported. It ends by itself after the program's duration |
 | `done`, `cancelled` | ended |
 | `missed` | the last possible start passed while the need was open |
+
+`phase` says the same in more detail for a machine that waits: `planning`, `suggested`, `now` (its step has begun),
+`no-time` (see `reason`), and `unconfirmed` when a time that was taken has come without a report.
 
 **A machine that runs is always accepted**: after `missed`, without an announcement, and beyond any limit.
 Any client may report on any device; `source` only records who announced it.

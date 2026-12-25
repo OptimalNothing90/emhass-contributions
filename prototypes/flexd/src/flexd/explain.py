@@ -1,0 +1,101 @@
+"""Why a machine has the time it has: what a run costs there and elsewhere, read from the
+plan in force. Costs come from the same prices and forecasts EMHASS planned with. A house
+battery reacts to a run in ways these sums do not see, so they are approximate."""
+
+from datetime import datetime, timedelta
+
+from flexd.joint import COST_COLUMNS
+from flexd.models import is_number
+from flexd.needs import ProgramNeed
+
+
+def run_costs(
+    need: ProgramNeed,
+    *,
+    start: datetime | None,
+    shown: str | None,
+    records: list[dict],
+    step: timedelta,
+    now: datetime,
+) -> dict[str, dict]:
+    """What one run costs at the time `shown` (`planned`), `now`, at the `latest` start and
+    at every full hour (`by_start`), in the currency of the prices. `sun_share` is the
+    part of its energy that would otherwise go to the grid, `price` what a kWh costs
+    then and `mean_price` what it costs over the whole plan. What the plan does not
+    cover is missing. `start` is where the plan in `records` has the run, if it has it."""
+    if not records or not all(
+        is_number(r.get(c)) for r in records for c in COST_COLUMNS
+    ):
+        return {}
+    begins = datetime.fromisoformat(records[0]["timestamp"])
+    grid = [r["P_grid"] for r in records]
+    if start is not None:
+        for k, watts in need.program.draws(start, begins, step).items():
+            if 0 <= k < len(grid):
+                grid[k] -= watts  # the house without this run
+
+    def run_at(at: datetime | None) -> dict | None:
+        draws = need.program.draws(at, begins, step) if at else {}
+        if not draws or min(draws) < 0 or max(draws) >= len(grid):
+            return None
+        cost = surplus = 0.0
+        for k, watts in draws.items():
+            buy, sell = records[k]["unit_load_cost"], records[k]["unit_prod_price"]
+            from_sun = min(watts, max(0.0, -grid[k]))
+            cost += from_sun * sell + (watts - from_sun) * buy
+            surplus += from_sun
+        cost = round(cost * (step / timedelta(hours=1)) / 1000, 3)
+        energy = sum(draws.values())
+        buying = sum(w * records[k]["unit_load_cost"] for k, w in draws.items())
+        share = round(surplus / energy, 2)
+        run = {"cost": cost, "price": round(buying / energy, 3)}
+        return run | ({"sun_share": share} if share else {})
+
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    hours = [hour + timedelta(hours=n) for n in range(1, 25)]
+    by_start = {
+        t: run["cost"] for t in hours if need.may_start(t) and (run := run_at(t))
+    }
+    soonest = max(now, begins)  # a plan can begin a few minutes from now
+    starts = {
+        "planned": None if shown is None else datetime.fromisoformat(shown),
+        "now": soonest if soonest - now < step else None,
+        "latest": need.latest_start,
+    }
+    found = {name: run for name, at in starts.items() if (run := run_at(at))}
+    if not found:
+        return {}
+    mean = sum(r["unit_load_cost"] for r in records) / len(records)
+    found["mean_price"] = round(mean, 3)
+    return found | ({"by_start": by_start} if by_start else {})
+
+
+def reasons(need: dict, costs: dict, limits: list[dict]) -> list[str]:
+    """`need` as clients see it. The most telling sentence first."""
+    said = [need["reason"]] if need["reason"] else []
+    planned, at_once = costs.get("planned"), costs.get("now")
+    if planned:
+        said.append(f"One run at this time costs about {planned['cost']:.2f}")
+        if at_once and at_once != planned:
+            said[-1] += f"; started now it would cost about {at_once['cost']:.2f}"
+        if planned.get("sun_share", 0) >= 0.1:
+            said.append(
+                f"{planned['sun_share']:.0%} of its energy is sun the house has left over"
+            )
+        else:
+            said.append(
+                f"A kWh costs {planned['price']:.2f} then and {costs['mean_price']:.2f} "
+                "on average over the plan"
+            )
+    if need["latest_start"]:
+        said.append(
+            f"To be ready by {need['ready_by']} it has to start by {need['latest_start']}"
+        )
+    for limit in limits:
+        said.append(
+            f"It shares the limit {limit['id']} ({limit['max_power_w']:.0f} W) with "
+            f"{', '.join(limit['with']) or 'nobody'}"
+        )
+    if need["estimate"]:
+        said.append("Its program is an estimate, so are cost and power")
+    return said

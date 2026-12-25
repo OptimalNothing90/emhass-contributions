@@ -31,6 +31,9 @@ It is off by default. With it, every request that changes something needs one of
 | Anything that can set a header | `Authorization: Bearer <token>` |
 | Only a URL can be entered (Loxone virtual output) | `http://flexd:<token>@<flexd-host>:8321/...`. The user name does not matter. The client turns it into the header `Authorization: Basic ...` |
 
+MCP (`/mcp`, [agents](clients/agents.md)) goes through the same checks. Its requests are all `POST`, so with a token set
+every one of them needs it, reading too.
+
 With `FLEXD_API_TOKEN_FOR_READS` the reading calls of every guide need it too. In evcc's `OPTIMIZER_URI` the
 token goes into the address in the same way (not tried).
 

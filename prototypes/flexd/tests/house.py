@@ -182,6 +182,9 @@ class LiveDriver:
         assert timeout_s > 0
         return await self.solver.dry_run(payload, timeout_s=timeout_s)
 
+    async def healthy(self):
+        return True
+
     async def run_cycle(self, payload, last_generated_at=None):
         self.live.append(payload)
         if error := self.live_errors.pop(0) if self.live_errors else None:
@@ -221,7 +224,7 @@ class House:
         flexd = Flexd(self.cfg, self.driver)
         self.actions, self.scheduler = flexd.actions, flexd.scheduler
         self.registry, self.view = self.actions.registry, self.actions.view
-        self.devices, self.planner = self.actions.devices, self.scheduler._joint
+        self.devices, self.planner = self.actions.devices, self.scheduler.planner
         self.actions.clock = self.scheduler._clock = lambda: self.now
         self.scheduler._clock_injected = True
         self.scheduler._provider = self

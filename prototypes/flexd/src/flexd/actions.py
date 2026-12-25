@@ -8,16 +8,20 @@ sends. The **plan** is EMHASS's answer for all of them. A template is an older w
 send a demand, a standing demand one that flexd.yaml repeats every day.
 """
 
+import asyncio
+import contextlib
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 
 from pydantic import ValidationError
 
+from flexd.device_types import DEVICE_TYPES
 from flexd.devices import DeviceManager
 from flexd.errors import Conflict, Invalid, Unknown
+from flexd.explain import reasons, run_costs
 from flexd.models import CONFIG, Demand, is_number, utcnow
-from flexd.needs import ProgramNeed, State
+from flexd.needs import PLANNING, ProgramNeed, State
 from flexd.plan_view import DemandView
 
 OFF = DemandView(setpoint_w=0.0, on=False, clamped=False)
@@ -59,6 +63,8 @@ class Actions:
         if self.is_standing(demand.id):
             # reserved even while no window is open, or a client could take the id
             raise Conflict(f"{demand.id} is a standing demand; correct it with PUT")
+        if self.devices.knows(demand.id):
+            raise Conflict(f"{demand.id} is a device; announce it instead")
         before = self.registry.get(demand.id)
         return self._saved(before, self.registry.upsert(demand, now=self.clock()))
 
@@ -140,6 +146,75 @@ class Actions:
         return self._saved(before, run)
 
     # -- machines --------------------------------------------------------------------
+    def save_device(
+        self, device: str, definition: dict, *, keep: bool = False
+    ) -> tuple[dict, bool]:
+        """(device, is it new). `keep`: what the definition leaves out stays as it is,
+        instead of going back to its default."""
+        return self.devices.save_device(device, definition, now=self.clock(), keep=keep)
+
+    def remove_device(self, device: str) -> None:
+        self.devices.remove_device(device, now=self.clock())
+
+    @staticmethod
+    def device_types() -> dict[str, list[dict]]:
+        """The machines flexd knows, with their typical programs."""
+        return {
+            kind: [p.model_dump(mode="json", exclude_none=True) for p in programs]
+            for kind, programs in DEVICE_TYPES.items()
+        }
+
+    async def wait_for_times(
+        self, seconds: float, *, fresh: bool = False, ask: bool = True
+    ) -> None:
+        """Until every machine that waits has its time or a reason, or until that takes
+        too long; planning goes on then. `fresh`: not before a plan that begins now.
+        `ask`: solve at once; else wait for the solve that is coming anyway."""
+
+        def planning() -> bool:
+            now = self.clock()
+            house = self.registry.program_needs(now)
+            needs = self.devices.describe_all(house, now)
+            return any(n["phase"] == PLANNING for n in needs)
+
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(seconds):
+                if not ask:
+                    while planning():
+                        await asyncio.sleep(0.5)
+                    return
+                # a change by somebody else can cost a plan: a second and a third try
+                for attempt in range(3):
+                    if not planning() and not (fresh and attempt == 0):
+                        return
+                    await asyncio.shield(self.scheduler.next_cycle())
+
+    def need(self, need: str) -> dict:
+        """One need, by its id or as the newest of a device."""
+        now = self.clock()
+        return self.devices.describe(self.devices.find(need, now), now)
+
+    def explain(self, need: str) -> dict:
+        """Why a need has the time it has, and what other starts would cost."""
+        now = self.clock()
+        found = self.devices.find(need, now)
+        answer = self.devices.describe(found, now)
+        costs = {}
+        if found.state in (State.OPEN, State.SET) and self.view.usable(now):
+            costs = run_costs(
+                found,
+                start=self.scheduler.planner.schedule.start_of(found.id),
+                shown=answer["start_at"],
+                records=self.view.records(),
+                step=self.view.timestep,
+                now=now,
+            )
+        if "by_start" in costs:
+            hours = costs["by_start"].items()
+            costs["by_start"] = {self.devices.iso(t): cost for t, cost in hours}
+        limits = self.scheduler.planner.limits_of(found.device)
+        return answer | {"costs": costs, "because": reasons(answer, costs, limits)}
+
     def announce(self, device: str, *, source: str, **wishes) -> tuple[dict, bool]:
         """(need, is it new)."""
         now = self.clock()
@@ -181,6 +256,10 @@ class Actions:
     def list_devices(self) -> list[dict]:
         return self.devices.devices(self.clock())
 
+    def list_energy(self) -> list[dict]:
+        """The needs that are no run of a machine."""
+        return [self._describe(d) for d in self.list_demands()]
+
     def list_needs(self, ended: bool = False) -> list[dict]:
         """Every need in the house, energy and programs, the earliest deadline first."""
         now = self.clock()
@@ -220,6 +299,10 @@ class Actions:
         if last in (*FAILED, "skipped"):
             return last
         return self.view.state(now=now or self.clock())
+
+    def status(self, now: datetime | None = None) -> tuple[str, str | None]:
+        """state(), and why, where the last cycle has a reason."""
+        return self.state(now), self.scheduler.last_reason
 
     def plan(self) -> dict:
         return {**(self.view.raw_plan or {}), "flexd_meta": {"state": self.state()}}

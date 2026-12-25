@@ -715,3 +715,12 @@ def test_wrong_groups_do_not_start(tmp_path, groups, words):
 
 def test_no_solution_stands_apart_from_no_answer():
     assert issubclass(NoSolution, PlanRejected)
+
+
+def test_a_machine_no_limit_lets_run_is_not_saved(tmp_path):
+    group = {"id": "cellar", "max_power_w": 1000, "members": ["oven"]}
+    house = House(tmp_path, [], power_groups=[group])
+    with pytest.raises(ValueError, match="oven draws 3000 W; cellar allows 1000 W"):
+        house.actions.save_device(
+            "oven", {"programs": [{"profile_w": [3000], "step_min": 60}]}
+        )

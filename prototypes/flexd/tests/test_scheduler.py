@@ -1286,3 +1286,44 @@ async def test_changes_during_a_long_solve_ask_for_one_more_not_many(registry):
     await running
     await asyncio.sleep(0.06)
     assert len(solves) == 2
+
+
+async def test_who_waits_shares_the_cycle_that_comes_first(registry):
+    cycles = []
+
+    class Counting(FakeDriver):
+        async def run_cycle(self, payload, last_generated_at=None):
+            cycles.append(payload)
+            await asyncio.sleep(0.05)
+            raise PlanRejected("no matter")
+
+    registry.upsert(make_demand())
+    scheduler = make_scheduler(registry, Counting(), FakeView())
+    first, second = scheduler.next_cycle(), scheduler.next_cycle()
+    assert first is second
+    await scheduler.run_once()  # the regular one gets in before
+    await first
+    assert len(cycles) == 1
+    assert scheduler.next_cycle() is not first
+
+
+async def test_a_stopped_scheduler_leaves_emhass_alone(registry):
+    called = []
+
+    class Slow(FakeDriver):
+        async def run_cycle(self, payload, last_generated_at=None):
+            called.append("begun")
+            await asyncio.sleep(0.2)
+            called.append("ended")
+
+    registry.upsert(make_demand())
+    view = FakeView()
+    scheduler = make_scheduler(registry, Slow(), view)
+    scheduler.debounce_s = 0.01
+    scheduler.notify_change()
+    await asyncio.sleep(0.05)
+    waiting = scheduler.next_cycle()
+    await scheduler.stop()
+    scheduler.notify_change()
+    await asyncio.sleep(0.3)
+    assert called == ["begun"] and view.adopted == [] and waiting.done()

@@ -5,7 +5,11 @@ good hour, not to predict a bill. They are marked as estimates until somebody en
 learns the real ones.
 """
 
+from typing import Literal
+
 from flexd.needs import Program
+
+DeviceType = Literal["dishwasher", "washing-machine", "dryer"]
 
 
 def _program(name: str, step_min: float, *watts: float) -> Program:
@@ -13,7 +17,7 @@ def _program(name: str, step_min: float, *watts: float) -> Program:
 
 
 # the first program of each is the default
-DEVICE_TYPES: dict[str, list[Program]] = {
+DEVICE_TYPES: dict[DeviceType, list[Program]] = {
     "dishwasher": [
         _program("eco", 30, 900, 100, 60, 60, 60, 700, 20, 10),  # 4 h, 0.95 kWh
         _program("auto", 30, 1300, 150, 100, 800, 20),  # 2.5 h, 1.2 kWh
