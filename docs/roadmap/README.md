@@ -25,7 +25,7 @@ person), `parked`, `done`.
 | [A4](A4-joint-start-times.md) | All needs planned together, a time for each | this | A1 | none | done (2026-12-25, `6f56576`) |
 | [Q1](Q1-one-small-flexd.md) | flexd gets smaller and says everything once | this | A4 | none | done (2026-12-25, `f10da25`) |
 | [M1](M1-mcp-server.md) | Agents use flexd through MCP | this | Q1 | none | done (2026-12-25, `8bf4ae8`) |
-| [M2](M2-admin-page.md) | A page to run flexd by hand | this | M1 | none | ready |
+| [M2](M2-admin-page.md) | A page to run flexd by hand | this | M1 | none | active (2026-12-25, `feat/flexd-admin-page`) |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | done (2026-12-25, `82b2e10`) |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | gate (code on main 2026-12-25, `736b166`; reply in issue 1 waits) |
 | [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A4 | owner | ready |
