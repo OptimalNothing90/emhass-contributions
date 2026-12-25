@@ -36,3 +36,30 @@ dry-run and the federated backend as open pull requests.
 - Every EMHASS key named in the document exists in `upstream/src/emhass`: extract them and grep. This
   covers what the document presents as existing. Names marked "proposed" or "not built" are exempt, and
   so are evcc fields and flexd's own fields, which have other sources.
+
+## Outcome
+
+2026-12-25, branch `docs/ev-requirements-v0210`, on `main` as `96117ec`.
+
+- Key grep: `44 EMHASS-style names, whole-word misses: ['nominal_power_w', 'soc_on_return',
+  'soc_percent', 'soc_stale', 'soc_unknown']`. The first is flexd's own field, the others are marked
+  "proposed" or "not built". Every camelCase evcc field in both documents was found in the source of
+  evcc 0.321.1.
+- `grep -n "0\.18\.6"`: one line, `docs/ev-requirements.md`, the date of LesIT1's installation.
+- Matrix: one table with the EMHASS payload per requirement and whether it was solved, one with what evcc
+  supplies and carries out and what flexd does today.
+- Payloads and their meaning: `python audits/ev-model/claims.py` on EMHASS 0.21.0 ends with
+  `16 of 16 statements hold`. The rest is covered by E1's `run.py`.
+- Section 6 of the gap audit: every line is changed except RFC lines 20-22, the changelog entry of
+  2026-10-17. It stays as history and now names the endpoint that shipped.
+
+Found on the way:
+
+- evcc publishes `chargedEnergy`, `sessionEnergy` and `chargeRemainingEnergy` in Wh. The document had said
+  kWh, like evcc's own schema at the time.
+- `def_current_power` below the minimum power makes the run infeasible, and a positive value wins over the
+  window. Both matter for U4.
+- A repeated plan goal per weekday is in evcc's request already (`applyPlanGoal`), so R9 is covered there.
+
+Not done: **E2 has no verdict yet**, RFC 0001 says so under "evcc as a source of EV demands". evcc
+statements were read in the source, not run.
