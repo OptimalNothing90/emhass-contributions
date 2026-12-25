@@ -25,6 +25,12 @@ NOTES = {
         "end. Behaviour that changes for existing users is in the README's changelog. "
         "Compose E2E green, including a solve without a solution after a good one."
     ),
+    "A1": (
+        "One registry for every need in the house. Machines with a program (dishwasher, "
+        "washer, dryer) are devices in flexd.yaml. The household announces a load, flexd "
+        "answers with the last possible start and keeps the state from open to done. "
+        "The household starts the machine. Start times planned together are package A4."
+    ),
 }
 
 

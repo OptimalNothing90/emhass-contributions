@@ -141,7 +141,9 @@ entity names it creates.
 
 > **Do not let flexd control a washing program yet.** flexd plans a one-off demand again every
 > cycle without subtracting what already ran, and it may split it
-> ([audit](../../../../audits/2026-12-25-appliance-model.md)). Until package A1 is done: use `on` only
+> ([audit](../../../../audits/2026-12-25-appliance-model.md)). Until flexd plans
+> start times ([A4](../../../../docs/roadmap/A4-joint-start-times.md)), register the machine as a
+> [device](../devices.md) to know its last possible start, or use `on` only
 > to *start* a machine, never to stop it, and withdraw the demand as soon as the machine has
 > **started**. Never switch the mains of a dishwasher or washing machine.
 

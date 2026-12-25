@@ -229,6 +229,9 @@ class MqttBridge:
                 ("setpoint", str(round(dv.setpoint_w))),
                 ("on", "1"),
             ):
+                if pinned is None and dv.valid_until and utcnow() >= dv.valid_until:
+                    await self._send_off(demand.id)  # it ran out while being sent
+                    break
                 await self._publish_value(demand.id, leaf, value, expiry)
         # ids the adopted plan still maps but the registry no longer holds as active
         # (expired during the solve, or withdrawn before this cycle's cleanup): OFF now

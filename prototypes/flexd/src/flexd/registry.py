@@ -1,14 +1,21 @@
-"""Single-writer demand registry with atomic JSON persistence."""
+"""Single-writer registry of every need in the house, with atomic JSON persistence.
+
+Two kinds share one file, one lock, one limit and one counter for run identities: a
+Demand asks for energy, a ProgramNeed for one run of a machine (flexd.needs).
+"""
 
 import json
 import logging
 import os
 import threading
 import time
+from collections.abc import Container
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from flexd.models import Demand, utcnow
+from flexd.needs import ProgramNeed, State, settle
 
 log = logging.getLogger(__name__)
 
@@ -16,6 +23,10 @@ log = logging.getLogger(__name__)
 # most likely cleared by publish_plan's mapped-but-inactive OFF anyway
 MAX_PENDING_CLEAR = 1000
 LEGACY_PENDING_CLEAR_FILE = "pending_clear.json"
+# ended runs stay this long: a late report can still correct them
+KEEP_ENDED = timedelta(days=7)
+# fields of a Demand that do not change what can be planned
+_NOT_PLANNED = {"created_at", "updated_at", "expires_at", "ttl_s", "revision", "type"}
 
 
 class OwnershipError(Exception):
@@ -32,11 +43,15 @@ class RegistryFull(Exception):
     registry file must not grow without limit on a buggy client."""
 
 
-class Registry:
-    """Single-writer demand registry with atomic JSON persistence.
+@dataclass(frozen=True)
+class Snapshot:
+    generation: int
+    demands: list[Demand]
+    programs: list[ProgramNeed]
 
-    Returned Demand objects are defensive copies; mutating them never changes registry state.
-    """
+
+class Registry:
+    """Returned objects are defensive copies; mutating them never changes registry state."""
 
     def __init__(
         self,
@@ -48,6 +63,13 @@ class Registry:
         self._path = Path(path)
         self._bak = self._path.with_suffix(self._path.suffix + ".bak")
         self._demands: dict[str, Demand] = {}
+        self._programs: dict[str, ProgramNeed] = {}
+        # Planning generation: a new number whenever what can be planned is not what it
+        # was, by a client or by the clock, so that a result can be told from the
+        # registry it was solved for. `revision` cannot serve: it stays when a live
+        # demand is declared again with other values.
+        self._generation = 0
+        self._planned: tuple | None = None  # what the current number stands for
         # ids whose retained MQTT topics still need clearing. Part of the snapshot:
         # delete and sweep write the removal and the clear job in ONE _save, so no
         # crash can leave a removed demand without its clear job (Codex review
@@ -117,7 +139,11 @@ class Registry:
                 loaded[d.id] = d
             self._demands = loaded
             self._pending_clear = pending[-MAX_PENDING_CLEAR:]
-            highest = max((d.revision for d in loaded.values()), default=0)
+            self._programs = self._load_programs(raw.get("program_needs"), candidate)
+            generation = raw.get("generation")
+            self._generation = generation if isinstance(generation, int) else 0
+            runs = (*loaded.values(), *self._programs.values())
+            highest = max((d.revision for d in runs), default=0)
             if not isinstance(next_revision, int) or next_revision <= highest:
                 # file written before the counter existed (or tampered): continue
                 # above every revision still on record
@@ -126,6 +152,18 @@ class Registry:
             return
         log.warning("no readable registry file, starting empty")
         self._demands = {}
+
+    @staticmethod
+    def _load_programs(entries, candidate: Path) -> dict[str, ProgramNeed]:
+        loaded = {}
+        for entry in entries if isinstance(entries, list) else []:
+            try:
+                need = ProgramNeed.model_validate(entry)
+            except ValueError as exc:
+                log.error("program need in %s is invalid, skipped: %s", candidate, exc)
+                continue
+            loaded[need.id] = need
+        return loaded
 
     def _import_legacy_pending_clear(self) -> None:
         """Fold a pre-snapshot pending_clear.json (written next to the registry by
@@ -158,6 +196,10 @@ class Registry:
         payload = json.dumps(
             {
                 "demands": [d.model_dump(mode="json") for d in self._demands.values()],
+                "program_needs": [
+                    n.model_dump(mode="json") for n in self._programs.values()
+                ],
+                "generation": self._generation,
                 "next_revision": self._next_revision,
                 "pending_clear": self._pending_clear,
             },
@@ -230,12 +272,9 @@ class Registry:
                     f"{demand.id} is owned by {existing.source!r}, not {demand.source!r}"
                 )
             if existing is None:
-                active = sum(1 for d in self._demands.values() if d.expires_at > now)
-                if active >= self._max_demands:
-                    raise RegistryFull(
-                        f"registry holds {active} active demands; max_demands is "
-                        f"{self._max_demands}"
-                    )
+                self._check_room(now)
+            if any(n.id == demand.id for n in self._programs.values()):
+                raise OwnershipError(f"{demand.id} is the id of a machine's run")
             if existing is not None:
                 # a re-declaration of a live demand (PUT, MQTT set) is the same run:
                 # created_at and revision stay, so the adopted slot keeps serving it.
@@ -300,9 +339,95 @@ class Registry:
         with self._lock:
             now = now or utcnow()
             expired = [d for d in self._demands.values() if d.expires_at <= now]
+            changed = self._settle_all(now)
             if expired:
                 self._remove([d.id for d in expired])
+            elif changed:
+                self._save()
             return expired
+
+    # -- program needs --------------------------------------------------------
+    def _check_room(self, now: datetime) -> None:
+        """max_demands bounds what is planned, not how many devices there are."""
+        active = sum(1 for d in self._demands.values() if d.expires_at > now)
+        active += sum(1 for n in self._programs.values() if settle(n, now).is_live)
+        if active >= self._max_demands:
+            raise RegistryFull(
+                f"registry holds {active} active needs; max_demands is "
+                f"{self._max_demands}"
+            )
+
+    def _settle_all(self, now: datetime) -> bool:
+        """Write down what time has changed and forget what ended long ago. The caller
+        holds the lock and saves."""
+        after = {n.id: n for n in self._settled(now)}
+        changed = after != self._programs
+        self._programs = after
+        return changed
+
+    def _settled(self, now: datetime) -> list[ProgramNeed]:
+        needs = [settle(n, now) for n in self._programs.values()]
+        return [n for n in needs if n.is_live or now - n.ended_at < KEEP_ENDED]
+
+    def snapshot(self, now: datetime | None = None) -> Snapshot:
+        """Everything as it stands at one moment, with the generation it belongs to.
+        Writes no file."""
+        with self._lock:
+            now = now or utcnow()
+            demands = sorted(
+                (d.model_copy() for d in self._demands.values() if d.expires_at > now),
+                key=lambda d: d.id,
+            )
+            programs = self._settled(now)
+            planned = (
+                [d.model_dump(exclude=_NOT_PLANNED) for d in demands],
+                [n.planned for n in programs if n.is_live],
+            )
+            if planned != self._planned:
+                self._generation += 1
+                self._planned = planned
+            return Snapshot(self._generation, demands, programs)
+
+    def program_needs(self, now: datetime | None = None) -> list[ProgramNeed]:
+        """All of them as they stand now, those that ended in the last days included, in
+        order of announcement."""
+        return self.snapshot(now).programs
+
+    def add_program_need(
+        self, need: ProgramNeed, now: datetime, reserved: Container[str] = ()
+    ) -> ProgramNeed:
+        """`need.id` is made unique here: one id per run, never handed out twice and none
+        of `reserved` (the devices). The limit does not hold back a machine that is
+        running already."""
+        with self._lock:
+            if need.state is State.OPEN and settle(need, now).is_live:
+                self._check_room(now)
+            self._settle_all(now)
+            revision = self._next_revision
+            stem = need.device[: 64 - len(str(revision)) - 1].rstrip("-")
+            while (new_id := f"{stem}-{revision}") in self._demands or (
+                new_id in reserved
+            ):
+                revision += 1
+            self._next_revision = revision + 1
+            need = need.model_copy(update={"id": new_id, "revision": revision})
+            self._programs[need.id] = need
+            self._save()
+            return settle(need, now)
+
+    def update_program_need(
+        self, need_id: str, now: datetime, **changes
+    ) -> ProgramNeed:
+        """Change one need as the household reported it. KeyError when it is unknown or
+        ended too long ago."""
+        with self._lock:
+            self._settle_all(now)
+            need = self._programs[need_id]
+            updated = ProgramNeed.model_validate(need.model_dump() | changes)
+            if updated != need:
+                self._programs[need_id] = updated
+                self._save()
+            return settle(updated, now)
 
     # -- pending retained-topic clears ---------------------------------------
     def _queue_clear(self, ids) -> None:

@@ -4,6 +4,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from flexd.localtime import NoSuchTime
 from flexd.models import Demand, utcnow
 from flexd.registry import OwnershipError, RegistryFull
 from flexd.templates import TemplateRunWithdrawn
@@ -222,6 +223,8 @@ def create_app(
             saved = templates.start(template_id, source=source, now=utcnow())
         except KeyError:
             raise HTTPException(status_code=404, detail="unknown template")
+        except NoSuchTime as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
         except (OwnershipError, RegistryFull, TemplateRunWithdrawn) as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         scheduler.notify_change()

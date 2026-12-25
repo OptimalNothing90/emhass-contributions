@@ -1,0 +1,216 @@
+"""Program needs: a machine that has to run once, in one piece, and be ready by an hour.
+
+The registry holds two kinds of need. A Demand asks for energy (car, pool pump); a
+ProgramNeed asks for one run of a fixed program (dishwasher, dryer). This module is the
+second kind and its life: pure data and clock arithmetic, no I/O.
+
+flexd controls no machine. The household starts it and says so; what nobody reported,
+flexd does not claim to know.
+"""
+
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+from flexd.localtime import latest_start, quiet_blocks
+from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W
+
+MAX_DURATION_MIN = 24 * 60
+# "now" reaches flexd a little late
+JUST_NOW = timedelta(minutes=1)
+
+
+class Program(BaseModel):
+    """One program of a machine. Its duration is required: without it nobody can say when
+    to start. Where runs differ in length, it is the longest one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(default="default", pattern=ID_PATTERN)
+    # either the course of power, mean watts per `step_min` ...
+    profile_w: list[float] | None = Field(default=None, min_length=1, max_length=1440)
+    step_min: float | None = Field(default=None, gt=0, le=MAX_DURATION_MIN)
+    # ... or energy and duration, and the peak if it is known
+    energy_wh: float | None = Field(default=None, gt=0, le=MAX_ENERGY_WH)
+    duration_min: float | None = Field(default=None, gt=0, le=MAX_DURATION_MIN)
+    peak_w: float | None = Field(default=None, gt=0, le=MAX_POWER_W)
+    origin: Literal["manual", "learned"] = "manual"
+
+    @model_validator(mode="after")
+    def _one_form(self):
+        by_profile = [self.profile_w, self.step_min]
+        by_energy = [self.energy_wh, self.duration_min]
+        if None in by_profile and None in by_energy:
+            raise ValueError(
+                f"program {self.id}: give profile_w and step_min, or energy_wh and "
+                "duration_min; a program needs a duration"
+            )
+        if any(v is not None for v in by_profile) and any(
+            v is not None for v in (*by_energy, self.peak_w)
+        ):
+            raise ValueError(
+                f"program {self.id}: a profile already says energy, duration and peak"
+            )
+        if self.duration > timedelta(minutes=MAX_DURATION_MIN):
+            raise ValueError(f"program {self.id} is longer than 24 h")
+        powers = self.profile_w
+        if powers and not (all(0 <= w <= MAX_POWER_W for w in powers) and any(powers)):
+            raise ValueError(
+                f"program {self.id}: powers must be 0 to {MAX_POWER_W:.0f} W, not all 0"
+            )
+        if self.peak_w is not None and self.peak_w < self.mean_w:
+            raise ValueError(f"program {self.id}: peak_w is below the mean power")
+        return self
+
+    @property
+    def duration(self) -> timedelta:
+        if self.profile_w is not None:
+            return timedelta(minutes=(self.step_min or 0) * len(self.profile_w))
+        return timedelta(minutes=self.duration_min or 0)
+
+    @property
+    def mean_w(self) -> float:
+        if self.profile_w is not None:
+            return sum(self.profile_w) / len(self.profile_w)
+        return self.energy_wh / (self.duration_min / 60)
+
+    @property
+    def is_estimate(self) -> bool:
+        """No profile: cost and power are approximate."""
+        return self.profile_w is None
+
+
+class State(StrEnum):
+    OPEN = "open"  # waits for a choice
+    SET = "set"  # the household has taken a time; reserved
+    RUNNING = "running"  # an actual start was reported
+    DONE = "done"
+    CANCELLED = "cancelled"
+    MISSED = "missed"  # nobody took a time while there was one
+
+
+LIVE = (State.OPEN, State.SET, State.RUNNING)
+
+
+class ProgramNeed(BaseModel):
+    """One run of one device. Times are instants: clock rules were resolved when it was
+    announced, and the program is a copy, so a later change of either moves nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=ID_PATTERN)
+    device: str = Field(pattern=ID_PATTERN)
+    source: str = Field(pattern=ID_PATTERN)
+    program: Program
+    ready_by: AwareDatetime
+    not_before: AwareDatetime | None = None
+    # dated windows in which it must not run
+    quiet: list[tuple[AwareDatetime, AwareDatetime]] = []
+    state: State = State.OPEN
+    chosen_start: AwareDatetime | None = None
+    actual_start: AwareDatetime | None = None
+    announced_at: AwareDatetime
+    ended_at: AwareDatetime | None = None
+    # a `set` run whose time has come without a report
+    execution_unknown: bool = False
+    revision: int = Field(default=0, ge=0)
+
+    @field_validator(
+        "ready_by",
+        "not_before",
+        "chosen_start",
+        "actual_start",
+        "announced_at",
+        "ended_at",
+    )
+    @classmethod
+    def _utc(cls, v: datetime | None) -> datetime | None:
+        return None if v is None else v.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _whole(self):
+        """What the clock arithmetic below relies on, also for a file somebody edited."""
+        missing = (
+            (self.state is State.SET and self.chosen_start is None)
+            or (self.state is State.RUNNING and self.actual_start is None)
+            or (not self.is_live and self.ended_at is None)
+        )
+        if missing:
+            raise ValueError(f"need {self.id} is {self.state} without its time")
+        return self
+
+    @property
+    def is_live(self) -> bool:
+        return self.state in LIVE
+
+    @property
+    def planned(self) -> tuple:
+        """What a plan depends on; equal tuples can be planned alike."""
+        return (
+            self.id,
+            self.state,
+            self.start,
+            self.ready_by,
+            self.not_before,
+            tuple(self.quiet),
+            self.program.model_dump_json(),
+        )
+
+    @property
+    def latest_start(self) -> datetime | None:
+        """The last moment to be ready in time, an upper bound and no reservation. None
+        when quiet windows and `not_before` leave no moment at all."""
+        latest = latest_start(self.ready_by, self.program.duration, self.quiet)
+        if self.not_before is not None and latest < self.not_before:
+            return None
+        return latest
+
+    @property
+    def start(self) -> datetime | None:
+        return self.actual_start or self.chosen_start
+
+    @property
+    def end(self) -> datetime | None:
+        return None if self.start is None else self.start + self.program.duration
+
+    @property
+    def misses_ready_by(self) -> bool:
+        return self.end is not None and self.end > self.ready_by
+
+
+def settle(need: ProgramNeed, now: datetime) -> ProgramNeed:
+    """The need as it stands at `now`: what time alone has changed. flexd's own clock
+    decides, with or without a planning cycle or an EMHASS."""
+    if need.state is State.OPEN:
+        latest = need.latest_start
+        if latest is None or latest < now:
+            ended = max(latest or need.announced_at, need.announced_at)
+            return need.model_copy(update={"state": State.MISSED, "ended_at": ended})
+    elif need.state is State.SET and need.chosen_start + JUST_NOW < now:
+        unknown = need.model_copy(update={"execution_unknown": True})
+        if now < need.end:
+            return unknown
+        # the machine kept the timer, or it did not: the place is free again either way
+        return unknown.model_copy(update={"state": State.DONE, "ended_at": need.end})
+    elif need.state is State.RUNNING and need.end <= now:
+        # the duration is the longest the program takes
+        return need.model_copy(update={"state": State.DONE, "ended_at": need.end})
+    return need
+
+
+def dated_quiet(
+    windows: list[str], tz: ZoneInfo, now: datetime, ready_by: datetime
+) -> list[tuple[datetime, datetime]]:
+    # one more day back and forth: a report or a new start can lie outside the window
+    day = timedelta(days=1)
+    return quiet_blocks(windows, tz, now - day, max(ready_by, now) + day)

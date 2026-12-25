@@ -1,10 +1,11 @@
 """Trigger templates: appliance recipes with start-time-dependent deadlines."""
 
 import logging
-from datetime import UTC, datetime, time, timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from flexd.config import TemplateDefinition
+from flexd.localtime import RuleConflict, match_rule, next_local, rule_times
 from flexd.models import Demand
 
 log = logging.getLogger(__name__)
@@ -15,11 +16,6 @@ class TemplateRunWithdrawn(Exception):
     could be refreshed. Deliberately not a KeyError: the transports map KeyError to
     404 "unknown template", which misnamed this race (#1 Lows). Trigger again to
     start a new run."""
-
-
-def _to_time(hhmm: str) -> time:
-    h, m = map(int, hhmm.split(":"))
-    return time(h, m)
 
 
 class TemplateManager:
@@ -59,23 +55,7 @@ class TemplateManager:
                     "re-triggered; trigger again to start a new run"
                 ) from exc
 
-        local = now.astimezone(self._tz)
-        rule = self._match_rule(defn, local.time())
-
-        if rule is None:
-            deadline = now + timedelta(hours=defn.default_finish_in_h)
-            window_start = None
-        else:
-            deadline = self._next_occurrence(local, _to_time(rule.finish_by))
-            window_start = None
-            if rule.not_before is not None:
-                # next occurrence, like finish_by: a rule 20:00-06:00 with not_before
-                # 01:00 triggered at 22:00 means 01:00 tomorrow, not 01:00 this morning
-                # (#1 Medium 3). An occurrence at or past the deadline is dropped.
-                nb = self._next_occurrence(local, _to_time(rule.not_before))
-                if nb < deadline:
-                    window_start = nb
-
+        window_start, deadline = self._times(defn, now)
         demand = Demand(
             id=template_id,
             source=source,
@@ -91,26 +71,20 @@ class TemplateManager:
         )
         return self._registry.upsert(demand, now=now)
 
-    def _match_rule(self, defn: TemplateDefinition, t: time):
-        for rule in defn.deadline_rules:
-            a, b = (
-                _to_time(rule.if_started_between[0]),
-                _to_time(rule.if_started_between[1]),
+    def _times(
+        self, defn: TemplateDefinition, now: datetime
+    ) -> tuple[datetime | None, datetime]:
+        """(window start, deadline) the household's rules give at `now`."""
+        rule = match_rule(defn.deadline_rules, now, self._tz)
+        if rule is None:
+            log.warning(
+                "template %s: no bracket for %s, using default_finish_in_h",
+                defn.id,
+                now.astimezone(self._tz).time(),
             )
-            inside = (a <= t < b) if a < b else (t >= a or t < b)  # wrap bracket
-            if inside:
-                return rule
-        log.warning(
-            "template %s: no bracket for %s, using default_finish_in_h", defn.id, t
-        )
-        return None
-
-    def _next_occurrence(self, local_now: datetime, target: time) -> datetime:
-        # nonexistent local times (DST spring-forward) resolve via fold-0: shifted
-        # forward one hour — accepted for appliance deadlines
-        candidate = local_now.replace(
-            hour=target.hour, minute=target.minute, second=0, microsecond=0
-        )
-        if candidate <= local_now:
-            candidate += timedelta(days=1)
-        return candidate.astimezone(UTC)
+            return None, now + timedelta(hours=defn.default_finish_in_h)
+        try:
+            return rule_times(rule, now, self._tz)
+        except RuleConflict as exc:
+            log.warning("template %s: %s; ignored", defn.id, exc)
+            return None, next_local(rule.finish_by, now, self._tz)

@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import ValidationError
 
+from flexd.localtime import NoSuchTime
 from flexd.models import MAX_ENERGY_WH, MAX_POWER_W, Demand, utcnow
 from flexd.registry import OwnershipError, RegistryFull
 from flexd.templates import TemplateRunWithdrawn
@@ -146,6 +147,8 @@ def create_simple_router(
             templates.start(template_id, source=source, now=utcnow())
         except KeyError:
             raise HTTPException(status_code=404, detail="unknown template")
+        except NoSuchTime as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
         except (OwnershipError, RegistryFull, TemplateRunWithdrawn) as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         scheduler.notify_change()

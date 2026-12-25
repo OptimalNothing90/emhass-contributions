@@ -93,6 +93,9 @@ status_body="$(curl -fsS "$FLEXD"/simple/status)"
   exit 1
 }
 
+# a machine is registered; it must not change the plan checked below
+curl -fsS -X POST "$FLEXD/simple/devices/washer/announce?source=e2e&ready_by=$(date -u -d '+5 hours' +%Y-%m-%dT%H:%M:%SZ)" >/dev/null
+curl -fsS -X POST "$FLEXD"/api/v1/cycle >/dev/null
 python tests/e2e/check_plan.py "$FLEXD" 30
 assert_not_logged "$TOKEN"
 
@@ -122,6 +125,20 @@ echo "wrong token: $(echo "$crumb" | grep '"reason"')"
   exit 1
 }
 assert_not_logged "$WRONG_TOKEN"
+
+# the machine's need outlived the restart, and the last start needs no EMHASS
+left="$(curl -fsS "$FLEXD"/simple/devices/washer/latest_start_in_min)"
+echo "washer after a restart: $(curl -fsS "$FLEXD"/simple/devices/washer/state), $left min left"
+[ "$left" -ge 200 ] && [ "$left" -le 210 ] || {
+  echo "FAIL: the last start should be about 3.5 h away" >&2
+  exit 1
+}
+curl -fsS -X POST "$FLEXD/simple/devices/washer/running?source=e2e" >/dev/null
+curl -fsS -X POST "$FLEXD/simple/devices/washer/done" >/dev/null
+[ "$(curl -fsS "$FLEXD"/simple/devices/washer/state)" = "done" ] || {
+  echo "FAIL: the washer is not done" >&2
+  exit 1
+}
 
 # shared instance: flexd recreated with another config, the registry volume stays
 shared_phase() { # config, phase for check_fixed.py

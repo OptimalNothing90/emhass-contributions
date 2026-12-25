@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from flexd.config import TemplateDefinition
+from flexd.localtime import NoSuchTime
 from flexd.models import Demand
 from flexd.registry import Registry
 from flexd.templates import TemplateManager
@@ -280,3 +281,28 @@ def test_withdraw_racing_retrigger_is_not_an_unknown_template(tmp_path):
     assert not isinstance(info.value, KeyError)  # transports map KeyError to 404
     assert "withdrawn" in str(info.value)
     assert reg.get("dishwasher") is None  # the race is reported, not papered over
+
+
+# -- clock changes: a hard deadline must not move silently ----------------------------
+def _night(finish_by):
+    return TemplateDefinition(
+        id="washer",
+        nominal_power_w=1000,
+        energy_wh=1000,
+        deadline_rules=[{"if_started_between": "00:00-00:00", "finish_by": finish_by}],
+    )
+
+
+def test_finish_time_that_the_clock_skips_is_refused(tmp_path):
+    reg = Registry(tmp_path / "demands.json")
+    mgr = TemplateManager(
+        [_night("02:30")], tz="Europe/Berlin", registry=reg, default_ttl_s=3600
+    )
+    with pytest.raises(NoSuchTime):
+        mgr.start(
+            "washer", source="ha", now=datetime(2026, 3, 28, 20, tzinfo=timezone.utc)
+        )
+    # 02:45 summer time: 02:30 comes once more, 45 minutes later
+    now = datetime(2026, 10, 25, 0, 45, tzinfo=timezone.utc)
+    demand = mgr.start("washer", source="ha", now=now)
+    assert demand.deadline == datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc)

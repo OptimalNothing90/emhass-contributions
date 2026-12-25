@@ -9,6 +9,7 @@ share one, while the measured durations differ. Two callers that solve in turn c
 reads: one caller per EMHASS instance (README).
 """
 
+import asyncio
 import logging
 
 import httpx
@@ -22,6 +23,7 @@ ACTION = "naive-mpc-optim"
 # Upstream's version policy (docs/plan_output_schema.md): a minor version only adds
 # columns, a major one removes, renames or redefines them. Consumers pin to the major.
 SUPPORTED_SCHEMA_MAJOR = "1"
+NEXT_SECOND_S = 1.1  # EMHASS stamps runs and plans with whole seconds
 # EMHASS answers 503 with this text when its own token is missing, too short or a
 # published placeholder (upstream api_auth._unavailable). Any other 503 is an outage.
 AUTH_NOT_CONFIGURED = "API authentication is not configured"
@@ -112,16 +114,24 @@ class EmhassDriver:
             headers=self._headers,
         ) as client:
             run_before = await self._get(client, "last-run")
-            resp = await client.post(
-                f"{self._base}/action/{ACTION}", json=runtimeparams
-            )
-            self._check_token_accepted(resp)
-            run = await self._get(client, "last-run")
-            if resp.status_code == 400 and run != run_before:
-                # it did solve: say what came out, not that the request was refused
-                self._check_belongs(run, {}, run_before)
-            resp.raise_for_status()
-            plan = await self._get(client, "plan")
+            plan_before = await self._get(client, "plan")
+            for attempt in (1, 2):
+                resp = await client.post(
+                    f"{self._base}/action/{ACTION}", json=runtimeparams
+                )
+                self._check_token_accepted(resp)
+                run = await self._get(client, "last-run")
+                if resp.status_code == 400 and run != run_before:
+                    # it did solve: say what came out, not that the request was refused
+                    self._check_belongs(run, {}, run_before)
+                resp.raise_for_status()
+                plan = await self._get(client, "plan")
+                if attempt == 2 or plan != plan_before or run == run_before:
+                    break
+                # The plan did not change although a run is new: solved twice within one
+                # second with the same result, or EMHASS failed to store the new plan
+                # and still says ok. In the next second the timestamps tell them apart.
+                await asyncio.sleep(NEXT_SECOND_S)
         self._check_belongs(run, plan, run_before)
         if plan.get("status") != "ok":
             msg = f"plan status is {plan.get('status')!r} (no-run or invalid)"

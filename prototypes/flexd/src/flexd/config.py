@@ -9,10 +9,19 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
+from flexd.localtime import parse_window
 from flexd.models import ID_PATTERN
+from flexd.needs import Program
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +120,35 @@ class DeadlineRule(BaseModel):
         return v
 
 
+def _no_bracket_overlap(rules: list[DeadlineRule]) -> list[DeadlineRule]:
+    def to_min(hhmm: str) -> int:
+        h, m = map(int, hhmm.split(":"))
+        return h * 60 + m
+
+    def minutes(rule) -> set[int]:
+        a, b = (
+            to_min(rule.if_started_between[0]),
+            to_min(rule.if_started_between[1]),
+        )
+        if a < b:
+            return set(range(a, b))
+        return set(range(a, 24 * 60)) | set(range(b))  # wraps midnight
+
+    seen: set[int] = set()
+    for rule in rules:
+        mins = minutes(rule)
+        if seen & mins:
+            raise ValueError(
+                f"deadline_rules brackets overlap at {rule.if_started_between}"
+            )
+        seen |= mins
+    if seen and len(seen) < 24 * 60:
+        log.info(
+            "template deadline_rules leave gaps; triggers there use default_finish_in_h"
+        )
+    return rules
+
+
 class TemplateDefinition(BaseModel):
     id: str = Field(pattern=ID_PATTERN)
     type: str = "generic"
@@ -126,32 +164,44 @@ class TemplateDefinition(BaseModel):
     @field_validator("deadline_rules")
     @classmethod
     def _no_overlap(cls, rules):
-        def to_min(hhmm: str) -> int:
-            h, m = map(int, hhmm.split(":"))
-            return h * 60 + m
+        return _no_bracket_overlap(rules)
 
-        def minutes(rule) -> set[int]:
-            a, b = (
-                to_min(rule.if_started_between[0]),
-                to_min(rule.if_started_between[1]),
-            )
-            if a < b:
-                return set(range(a, b))
-            return set(range(a, 24 * 60)) | set(range(b))  # wraps midnight
 
-        seen: set[int] = set()
-        for rule in rules:
-            mins = minutes(rule)
-            if seen & mins:
-                raise ValueError(
-                    f"deadline_rules brackets overlap at {rule.if_started_between}"
-                )
-            seen |= mins
-        if seen and len(seen) < 24 * 60:
-            log.info(
-                "template deadline_rules leave gaps; triggers there use default_finish_in_h"
+class DeviceDefinition(BaseModel):
+    """A machine with one or more programs (flexd.needs, flexd.devices). flexd suggests
+    and records; the household starts it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=ID_PATTERN)
+    name: str | None = None
+    programs: list[Program] = Field(min_length=1)
+    default_program: str | None = None  # the first one when not given
+    # when it has to be ready, by the time of day it is announced
+    deadline_rules: list[DeadlineRule] = []
+    quiet: list[str] = []  # daily windows in which it must not run, "22:00-06:00"
+
+    @field_validator("quiet")
+    @classmethod
+    def _windows(cls, v: list[str]) -> list[str]:
+        for window in v:
+            parse_window(window)
+        return v
+
+    @model_validator(mode="after")
+    def _names(self):
+        _no_bracket_overlap(self.deadline_rules)
+        ids = [p.id for p in self.programs]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"device {self.id}: program ids must differ, got {ids}")
+        if self.default_program is None:
+            self.default_program = ids[0]
+        elif self.default_program not in ids:
+            raise ValueError(
+                f"device {self.id}: default_program {self.default_program!r} is none of "
+                f"{ids}"
             )
-        return rules
+        return self
 
 
 class RuntimeParamsProviderConfig(BaseModel):
@@ -210,6 +260,7 @@ class FlexdConfig(BaseModel):
     evcc_optimizer: EvccOptimizerConfig = EvccOptimizerConfig()
     standing_demands: list[StandingDefinition] = []
     templates: list[TemplateDefinition] = []
+    devices: list[DeviceDefinition] = []
 
     @field_validator("timestep_min")
     @classmethod
@@ -338,6 +389,16 @@ def load_config(path: Path | str) -> FlexdConfig:
         raise ValueError(
             f"template ids collide with standing demand ids: {sorted(overlap)}"
         )
+    device_ids: set[str] = set()
+    for device in cfg.devices:
+        if device.id in device_ids:
+            raise ValueError(f"duplicate device id {device.id!r}")
+        if device.id in standing_ids | template_ids:
+            raise ValueError(
+                f"device id {device.id!r} is also a template or standing demand; the "
+                "machine would be planned twice"
+            )
+        device_ids.add(device.id)
     for sd in cfg.standing_demands:
         sd.effective_daily_hours  # raises at boot if neither hours nor energy given
     return cfg

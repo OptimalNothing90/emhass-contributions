@@ -16,6 +16,7 @@ import uvicorn
 from pydantic import ValidationError
 
 from flexd.config import load_config
+from flexd.devices import DeviceManager
 from flexd.emhass_driver import EmhassDriver
 from flexd.plan_view import PlanView
 from flexd.registry import Registry
@@ -23,6 +24,7 @@ from flexd.runtime_params import RuntimeParamsProvider
 from flexd.scheduler import Scheduler
 from flexd.standing import StandingManager
 from flexd.templates import TemplateManager
+from flexd.transports.devices_api import create_devices_router
 from flexd.transports.evcc_optimizer import create_evcc_router
 from flexd.transports.mqtt_bridge import MqttBridge
 from flexd.transports.rest_api import create_app
@@ -206,6 +208,8 @@ async def run() -> None:
         templates=templates,
         default_ttl_s=cfg.default_ttl_s,
     )
+    devices = DeviceManager(cfg.devices, tz=cfg.timezone, registry=registry)
+    app.include_router(create_devices_router(devices))
     if cfg.evcc_optimizer.enabled:
         log.info("evcc optimizer endpoint on: POST /optimize/charge-schedule")
         app.include_router(
