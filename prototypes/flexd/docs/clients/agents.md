@@ -33,8 +33,9 @@ never leaves a stale charging target active indefinitely. It may not lie more th
 ahead.
 
 Unknown fields are rejected with `422` (so a typo cannot silently vanish). `p_min_w` is
-accepted and validated (it must not exceed `nominal_power_w`) but is **not yet mapped** to
-EMHASS: it has no effect on the plan today. The same holds for `interruptible` and `priority`.
+the lowest power a `modulating` device runs at. `interruptible: false` plans the run as one block and
+needs `modulating: false`. `priority` and `flexibility` have no counterpart in EMHASS: any other value
+than the default is refused with `422`.
 Oversized bodies (above 64 KiB) are refused with `413`.
 
 ## 2. Read the plan for that demand
@@ -51,7 +52,9 @@ curl http://<flexd-host>:8321/api/v1/plan/demands/ev-garage
   "truncated": false,
   "unschedulable": false,
   "state": "ok",
-  "pending": false
+  "pending": false,
+  "expired": false,
+  "valid_until": "2026-07-06T02:30:00+00:00"
 }
 ```
 
@@ -64,7 +67,8 @@ Field meanings:
 | `clamped: true` | the deadline falls beyond flexd's prediction horizon; the demand may legitimately schedule later as the rolling horizon advances |
 | `truncated: true` | the requested energy was cut down to fit the available window so this one demand couldn't make the whole solve infeasible |
 | `unschedulable: true` | the deadline/window is expired or degenerate; the load was deactivated for this plan rather than left silently unconstrained |
-| `state` | overall plan health: `ok`, `stale`, or `no-run` — see the fail-safe contract below. `down` (EMHASS unreachable) and `stale_inputs` (runtime-params provider document too old or unreadable, no solve) are NOT surfaced here — an agent that needs them must also check `GET /healthz` (field `emhass`) or `/simple/status` |
+| `valid_until` | the `on` value holds until then if flexd falls silent; `null` when nothing is planned |
+| `state` | how the last cycle went, see the contract below |
 
 A 404 here means the `id` was never registered (or has already expired and been swept) — not
 "no plan yet". Compare against `GET /api/v1/demands` to check whether the id still exists in the
@@ -106,12 +110,16 @@ detail to the user instead of retrying silently.
 
 ## Fail-safe contract
 
-- Actuate (or report as actionable) only when `state == "ok"` **and** `on == true`.
-- On `stale`, `no-run`, or a request timeout: report that flexd's recommendation is not
-  currently trustworthy, and defer to the device's own native/manual control rather than acting
-  on a stale setpoint. The REST `state` field never reads `down` — to detect an unreachable
-  EMHASS, also check `GET /healthz` (field `emhass`) or `/simple/status`, and treat `down`
-  there the same way.
+- **Follow `on` (or `setpoint`), and only until its `valid_until`.** flexd puts every rule into this one
+  value: it is off when the demand is not in a usable plan, its window is closed or its deadline has
+  passed. After a failed cycle the plan before it stays in force for a while
+  ([why](../../README.md#what-a-setpoint-promises)). You need no check of the state word.
+- **Switch off by yourself** when `valid_until` has passed without a newer value, when a request fails or times out.
+  Then flexd, the broker or the network is gone, and nobody will send the OFF. For an EV charger
+  "off" can also mean its own mode, such as evcc's `pv`.
+- The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found
+  no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document
+  was unusable), `stale` (no plan young enough), `no-run` (none yet).
 - Never expose flexd, EMHASS, or the MQTT broker to the internet unauthenticated. Keep them on
   the LAN, or put a reverse proxy with authentication in front — an agent with unauthenticated
   internet access to flexd's REST API could register or withdraw arbitrary demands. flexd's

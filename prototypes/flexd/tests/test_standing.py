@@ -56,14 +56,15 @@ def _plan(first: datetime, step_min: int, powers: list) -> dict:
 
 
 class FakeSolver:
-    """run_cycle fake: records each payload and answers with solve(now)."""
+    """run_cycle fake: records each payload and answers with solve(now); the test sets
+    `now` before each cycle."""
 
     def __init__(self, solve):
-        self._solve, self.calls = solve, []
+        self._solve, self.calls, self.now = solve, [], None
 
-    async def run_cycle(self, payload, last_generated_at=None, *, now, **kw):
+    async def run_cycle(self, payload, last_generated_at=None):
         self.calls.append(payload)
-        return self._solve(now)
+        return self._solve(self.now)
 
 
 def test_materializes_inside_window(tmp_path):
@@ -300,7 +301,8 @@ def test_accrue_only_updates_ledger_without_materializing(tmp_path):
 
 
 async def test_energy_accounting_across_a_real_plan_switch(tmp_path):
-    reg, mgr = mk(tmp_path)
+    modulating = DEF.model_copy(update={"modulating": True})
+    reg, mgr = mk(tmp_path, defs=(modulating,))
     view = PlanView(
         tmp_path / "adopted.json",
         stale_after=timedelta(hours=2),
@@ -541,7 +543,9 @@ async def test_served_whole_slots_do_not_round_up_to_an_extra_slot(tmp_path):
         cycle_offset_s=30,
     )
 
-    results = [await s.run_once(now=start) for start in cycle_starts]
+    results = []
+    for driver.now in cycle_starts:
+        results.append(await s.run_once(now=driver.now))
 
     # the premise: three served slots were credited from 12:00:35, not from 12:00:00
     ledger = json.loads((tmp_path / "ledger.json").read_text(encoding="utf-8"))

@@ -47,16 +47,18 @@ class Demand(BaseModel):
 
     id: str = Field(pattern=ID_PATTERN)
     source: str = Field(pattern=ID_PATTERN)
-    type: Literal["ev", "thermal", "generic"] = "generic"
+    type: Literal["ev", "thermal", "generic"] = "generic"  # a label, plans nothing
+    # no counterpart in EMHASS: only the default is accepted (see _finalize)
     flexibility: Literal["shiftable", "committed", "hybrid"] = "shiftable"
     energy_target_wh: float = Field(gt=0, le=MAX_ENERGY_WH, allow_inf_nan=False)
     nominal_power_w: float = Field(gt=0, le=MAX_POWER_W, allow_inf_nan=False)
+    # lowest power the device runs at, for modulating demands
     p_min_w: float = Field(default=0, ge=0, le=MAX_POWER_W, allow_inf_nan=False)
     window_start: datetime | None = None
     deadline: datetime
     expires_at: datetime
-    priority: int = Field(default=1, ge=0)
-    interruptible: bool = True
+    priority: int = Field(default=1, ge=0)  # like flexibility
+    interruptible: bool = True  # False: planned as one block at nominal power
     # False (default): the device runs at nominal power or not at all -> semi-continuous
     # slot in EMHASS, remaining energy rounded UP to whole timesteps. True: the device
     # modulates -> continuous power, fractional hours are fine (Codex review finding 1,
@@ -94,6 +96,19 @@ class Demand(BaseModel):
             raise ValueError("p_min_w must not exceed nominal_power_w")
         persisted = bool(info.context and info.context.get("persisted"))
         if not persisted:
+            # a stored field that changes nothing is a promise nobody keeps
+            for name in ("flexibility", "priority"):
+                default = type(self).model_fields[name].default
+                if getattr(self, name) != default:
+                    raise ValueError(
+                        f"{name} is not supported: EMHASS cannot express it; leave it "
+                        f"out (or {default!r})"
+                    )
+            if self.modulating and not self.interruptible:
+                raise ValueError(
+                    "interruptible=false needs modulating=false: EMHASS plans one block "
+                    "at nominal power only"
+                )
             # Client input: no expiry further out than one year (#1 Medium 12). A
             # registry reload is exempt so nothing already persisted is thrown away.
             now = (info.context or {}).get("now") or utcnow()

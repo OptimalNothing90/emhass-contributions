@@ -4,7 +4,8 @@
 # and assert the solver-level contract (tests/e2e/check_plan.py). EMHASS runs with its API
 # token check on; a second phase gives flexd a wrong token and expects the token reason.
 # The last phases share EMHASS with a thermal load flexd does not manage (fixed_loads),
-# with and without a demand, and with a battery only (tests/e2e/check_fixed.py).
+# with and without a demand, and with a battery only (tests/e2e/check_fixed.py). In between a
+# solve without a solution after a good one: nothing may look planned that is not.
 # Requires docker compose; not part of pytest CI (manual + release gate).
 # KEEP=1 leaves the bundle running for manual inspection.
 set -euo pipefail
@@ -130,7 +131,6 @@ shared_phase() { # config, phase for check_fixed.py
   solve_and_check "$2"
 }
 solve_and_check() {
-  sleep 1.5 # the plan timestamp has whole seconds; flexd may just have solved at start
   cycle_body="$(curl -fsS -X POST "$FLEXD"/api/v1/cycle)"
   echo "$cycle_body" | grep -q '"result":"ok"' || {
     echo "FAIL: $1: cycle did not adopt a plan — $cycle_body" >&2
@@ -164,8 +164,31 @@ echo "published: $(echo $topics)"
   echo "FAIL: setpoints for something else than the demand" >&2
   exit 1
 }
+
+# no solution after a good plan: EMHASS keeps the old plan, flexd says so and plans nothing new
+before="$(generated_at)"
+E2E_FLEXD_CONFIG=flexd.infeasible.yaml "${COMPOSE[@]}" up -d --no-deps flexd
+FLEXD="http://$(published flexd 8321)"
+wait_for_flexd
+curl -fsS -X POST "$FLEXD/simple/demands/register?source=e2e&id=e2e-late&power_w=1000&energy_wh=500&deadline_in_h=4" >/dev/null
+cycle_body="$(curl -fsS -X POST "$FLEXD"/api/v1/cycle)"
+late="$(curl -fsS "$FLEXD"/api/v1/plan/demands/e2e-late)"
+status_body="$(curl -fsS "$FLEXD"/simple/status)"
+for i in $(seq 1 10); do # flexd may still be connecting to the broker
+  mqtt_state="$(mqtt_read flexd/plan/state)"
+  echo "$mqtt_state" | grep -q "EMHASS found no plan" && break
+done
+echo "infeasible: $cycle_body / $status_body / $late / $mqtt_state"
+echo "$cycle_body $mqtt_state" | grep -q '"result":"rejected".*"state": "rejected".*EMHASS found no plan' &&
+  [ "$(generated_at)" = "$before" ] &&
+  [ "$status_body" = "rejected" ] &&
+  echo "$late" | grep -q '"on":false.*"state":"rejected","pending":true' || {
+  echo "FAIL: a solve without a solution must not look like a plan" >&2
+  exit 1
+}
+withdraw e2e-late
 withdraw e2e-dishwasher
-solve_and_check thermal
+shared_phase flexd.fixed.yaml thermal
 shared_phase flexd.battery.yaml battery
 
 echo "E2E OK"

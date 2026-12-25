@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
+from flexd.aggregator import grid_anchor
 from flexd.emhass_driver import PlanRejected
 from flexd.scheduler import Scheduler
 from tests.conftest import (
@@ -24,7 +25,7 @@ class FakeDriver:
         self.kwargs.append({"last_generated_at": last_generated_at, **kw})
         if self.error:
             raise self.error
-        return self.result
+        return self.result() if callable(self.result) else self.result
 
 
 class FakeView:
@@ -41,6 +42,11 @@ class FakeView:
 
     def state(self, now):
         return "ok" if self.adopted else "no-run"
+
+    def usable(self, now):
+        return bool(self.adopted)
+
+    usable_until = datetime.max.replace(tzinfo=timezone.utc)
 
     def demand_view(self, demand_id, now):
         return None
@@ -68,6 +74,22 @@ PLAN = {
         {"timestamp": "2026-07-05T12:30:00Z", "P_deferrable0": 0},
     ],
 }
+
+
+def plan_from(first, watts=(2000, 0), step_min=30):
+    """PLAN with one record per value, starting at `first`."""
+    times = [first + timedelta(minutes=step_min * i) for i in range(len(watts))]
+    return {
+        **PLAN,
+        "plan": [
+            {"timestamp": t.isoformat(), "P_deferrable0": w}
+            for t, w in zip(times, watts)
+        ],
+    }
+
+
+def plan_now():
+    return plan_from(grid_anchor(datetime.now(timezone.utc), 30, "nearest"))
 
 
 def make_scheduler(registry, driver, view, **kw):
@@ -197,7 +219,7 @@ async def test_deleted_demand_funneled_into_on_cycle_end(registry):
 async def test_notify_change_debounces(registry):
     # real-clock demand: debounced run_once uses utcnow(), a NOW-pinned demand would be expired
     registry.upsert(make_demand())
-    driver, view = FakeDriver(result=PLAN), FakeView()
+    driver, view = FakeDriver(result=plan_now), FakeView()
     s = make_scheduler(registry, driver, view)
     s.debounce_s = 0.05
     s.notify_change()
@@ -211,7 +233,7 @@ async def test_notify_change_from_thread(registry):
 
     # real-clock demand: debounced run_once uses utcnow(), a NOW-pinned demand would be expired
     registry.upsert(make_demand())
-    driver, view = FakeDriver(result=PLAN), FakeView()
+    driver, view = FakeDriver(result=plan_now), FakeView()
     s = make_scheduler(registry, driver, view)
     s.debounce_s = 0.05
     s.bind_loop(asyncio.get_running_loop())
@@ -433,19 +455,6 @@ async def test_scheduler_passes_ts_round_to_aggregation(registry):
 
 
 # -- #1 Medium 7: the driver needs the cycle instant and the step for its first-boot guard --
-async def test_scheduler_hands_now_and_timestep_to_driver(registry):
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
-    driver = FakeDriver(result=PLAN)
-    s = make_scheduler(registry, driver, FakeView())
-    await s.run_once(now=NOW)
-    assert driver.kwargs[0]["now"] == NOW
-    assert driver.kwargs[0]["timestep_min"] == 30
-
-
 # -- #1 Medium 9: the adopted plan must structurally match the submitted payload --
 def _plan(records):
     return {**PLAN, "plan": records}
@@ -508,18 +517,30 @@ async def test_plan_anchored_elsewhere_rejected(registry):
     assert view.adopted == []
 
 
-async def test_plan_one_step_off_anchor_still_adopted(registry):
-    # grid_anchor's documented limit: a rounding boundary crossed between flexd's now and
-    # EMHASS's receipt shifts step 0 by one slot
-    plan = _plan(
-        [
-            {"timestamp": _ts(NOW + timedelta(minutes=30)), "P_deferrable0": 2000},
-            {"timestamp": _ts(NOW + timedelta(hours=1)), "P_deferrable0": 0},
-        ]
-    )
-    result, view = await _run_with_plan(registry, plan)
-    assert result == "ok"
-    assert len(view.adopted) == 1
+async def test_plan_that_starts_a_step_late_is_never_adopted(registry):
+    """Payload anchored at 12:00, plan at 12:30: a device due by 12:30 would be told to
+    run from 12:30."""
+    late = plan_from(NOW + timedelta(minutes=30))
+    result, view = await _run_with_plan(registry, late)
+    assert result == "rejected"
+    assert view.adopted == []
+
+
+async def test_boundary_crossed_during_the_request_is_solved_again(registry):
+    """12:14:59 rounds to 12:00, EMHASS received the request at 12:15:01."""
+    _seed(registry)
+    now = [NOW + timedelta(minutes=14, seconds=59)]
+
+    def solve():
+        now[0] = NOW + timedelta(minutes=15, seconds=2)
+        return plan_from(NOW + timedelta(minutes=30))
+
+    driver, view = FakeDriver(result=solve), FakeView()
+    s = make_scheduler(registry, driver, view, clock=lambda: now[0])
+    assert await s.run_once() == "ok"
+    ends = [c["end_timesteps_of_each_deferrable_load"] for c in driver.calls]
+    assert ends == [[8], [7]]  # the deadline at 16:00, seen from 12:00 and from 12:30
+    assert view.adopted[0][1]["dishwasher"]["anchor"].startswith("2026-07-05T12:30")
 
 
 async def test_plan_without_records_rejected(registry):
@@ -639,7 +660,7 @@ async def test_matching_plan_adopted(registry):
             {
                 "timestamp": _ts(NOW + timedelta(minutes=30)),
                 "P_deferrable0": 0,
-                "P_deferrable1": 3000,
+                "P_deferrable1": 2000,
             },
         ]
     )
@@ -987,6 +1008,7 @@ async def test_provider_params_are_sent_with_every_solve(registry, tmp_path):
     assert await s.run_once(now=NOW) == "ok"
     assert driver.calls[0]["pv_power_forecast"] == PROVIDER_DOC["pv_power_forecast"]
     assert "generated_at" not in driver.calls[0]
+    driver.result = plan_from(NOW + timedelta(minutes=30))
     # a rewritten document is picked up by the next solve, not cached from boot
     write_provider_doc(
         tmp_path,

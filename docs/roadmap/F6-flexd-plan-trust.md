@@ -55,3 +55,42 @@ four ways around it, confirmed in the source:
 - The compose smoke test has a phase with an infeasible solve after a good one: nothing reports `ok` as if
   the new demand were planned.
 - Behaviour that changes for existing users is listed in the README's changelog section.
+
+## Outcome
+
+2026-12-25, branch `fix/flexd-plan-trust`.
+
+- `python -m pytest -q`: `575 passed, 1 warning`. One test per finding, most in `tests/test_plan_trust.py`;
+  41 of them failed when run against F4's source.
+- `test_four_transports_one_answer`: REST, simple API, MQTT and evcc over `ok`, `rejected`, `down` and
+  `stale_inputs`, at 0, 29 and 30 minutes on a 15 minute grid. One exception, on purpose: evcc's own call
+  starts a new solve, so after a good but old plan it gets a fresh one.
+- `bash tests/e2e/test_compose_smoke.sh` against `v0.21.0`, twice in a row: `E2E OK`. The phase without a
+  solution prints `{"result":"rejected"}`, `/simple/status` `rejected`, the new demand
+  `"on":false,...,"pending":true`, and on MQTT `"reason": "EMHASS found no plan: last run is 'infeasible'"`.
+- Codex review with `gpt-6.2-sol`: 16 findings. Fixed: plans EMHASS solved without its on/off rules, a
+  demand declared again with lower limits, a leading slot that outlived its plan, MQTT messages overtaking
+  each other, changes of the plan between two cycles, reconnect, files from an earlier version, a power pin
+  that made the energy unreachable, saved load groups, lists written as text, and the client examples.
+  Not fixed: another caller that solves within the same second between two reads. Only EMHASS can close
+  that; the rule "one caller per instance" stays.
+
+Decisions:
+
+- **The previous plan may be used for `stale_after_cycles` steps after its adoption, whatever later cycles
+  return.** It was checked as the answer for exactly its demands, and it covers those hours. Dropping it
+  at once would switch every device off when EMHASS restarts, and also each time a demand is registered in
+  the second half of a step while the relay still has the document of the current one. A demand that is
+  not in it reads as pending.
+- The state word explains and does not gate. The rule for clients is one sentence: follow `on` until
+  `valid_until`.
+- A plan is tied to its request by the whole last-run record, not by its timestamp. The end-to-end run
+  showed two solves within one second, which a timestamp cannot tell apart.
+- A plan that begins later than now leaves the plan before it in force until then. That replaces the rule
+  that served the first slot early.
+- `priority` and `flexibility` are refused when set, because EMHASS has nothing for them.
+- `interruptible: false` is one block per plan. Keeping a block that has started in place across solves
+  needs to know what was delivered: F2 for standing demands, A1 for machines.
+
+Not run: MQTT 5 message expiry against a real broker, and the Home Assistant, ioBroker and Node-RED
+examples in their systems.

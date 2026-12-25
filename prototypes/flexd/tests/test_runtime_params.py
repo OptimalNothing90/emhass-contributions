@@ -270,13 +270,11 @@ async def test_first_step_start_that_is_not_a_short_string_is_stale(tmp_path, va
     assert "x" * 65 not in str(info.value)  # never echoed unbounded
 
 
-async def test_document_without_first_step_start_passes_on_age_alone(tmp_path):
-    # backwards compatible: a relay that does not stamp the step is checked by age only
-    provider = file_provider(write_provider_doc(tmp_path, first_step_start=None))
-    params = await provider.fetch(
-        first_step_start=STEP0 + timedelta(hours=3), now=T0 + timedelta(minutes=5)
-    )
-    assert params["soc_init"] == 0.62
+async def test_document_without_lists_needs_no_first_step_start(tmp_path):
+    path = tmp_path / "doc.json"
+    path.write_text('{"generated_at": "2026-07-05T11:58:30Z", "soc_init": 0.4}')
+    params = await file_provider(path).fetch(first_step_start=STEP0, now=T0)
+    assert params == {"soc_init": 0.4}
 
 
 async def test_list_shorter_than_the_horizon_is_stale(tmp_path):

@@ -41,6 +41,7 @@ async def mqtt_loop(
     base_topic: str,
     make_bridge,
     bridge_holder: dict,
+    protocol: str = "3.1.1",
     client_factory=aiomqtt.Client,
     retry_s: float = MQTT_RETRY_S,
     sleep=asyncio.sleep,
@@ -51,13 +52,16 @@ async def mqtt_loop(
     exception from the MQTT side cancelled the REST server and the scheduler with it
     (#1 Lows). Cancellation still propagates.
     """
+    extra = {"protocol": aiomqtt.ProtocolVersion.V5} if protocol == "5" else {}
     will = aiomqtt.Will(f"{base_topic}/availability", "offline", retain=True)
     while True:
         try:
             async with client_factory(
-                host, port, username=username, password=password, will=will
+                host, port, username=username, password=password, will=will, **extra
             ) as client:
-                bridge_holder["bridge"] = make_bridge(client)
+                bridge = make_bridge(client)
+                await bridge.restore()
+                bridge_holder["bridge"] = bridge
                 await client.publish(
                     f"{base_topic}/availability", "online", retain=True
                 )
@@ -138,6 +142,7 @@ async def run() -> None:
             cfg.runtime_params_provider,
             horizon_steps=cfg.horizon_steps,
             fixed_loads=cfg.fixed_loads,
+            batteries=cfg.extra_runtime_params.get("number_of_batteries"),
         )
         log.info(
             "runtime params provider: %s (max_age_s=%s)",
@@ -182,7 +187,6 @@ async def run() -> None:
         crumb_path=cfg.data_dir / "last_cycle.json",
         ts_round=cfg.ts_round,
         cycle_offset_s=cfg.cycle_offset_s,
-        map_min_power=cfg.evcc_optimizer.enabled,
         fixed_loads=cfg.fixed_loads,
         solve_without_demands=cfg.solve_without_demands,
         # without a broker there is nothing to deliver to — avoid a perpetual redelivery queue
@@ -230,6 +234,7 @@ async def run() -> None:
             scheduler=scheduler,
             standing=standing,
             templates=templates,
+            message_expiry=cfg.mqtt.protocol == "5",
         )
 
     tasks = [server.serve(), scheduler.run_forever()]
@@ -241,6 +246,7 @@ async def run() -> None:
                 username=cfg.mqtt.username,
                 password=cfg.mqtt.password,
                 base_topic=cfg.mqtt.base_topic,
+                protocol=cfg.mqtt.protocol,
                 make_bridge=make_bridge,
                 bridge_holder=bridge_holder,
             )

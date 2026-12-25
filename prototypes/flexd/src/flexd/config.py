@@ -26,6 +26,14 @@ class MqttConfig(BaseModel):
     base_topic: str = "flexd"
     username: str | None = None
     password: str | None = None
+    # "5" lets the broker drop a retained setpoint when its time is over; needs a broker
+    # with MQTT 5 (Mosquitto 1.6 or later)
+    protocol: Literal["3.1.1", "5"] = "3.1.1"
+
+    @field_validator("protocol", mode="before")
+    @classmethod
+    def _unquoted_five(cls, v):
+        return str(v) if isinstance(v, (int, float)) else v  # YAML reads 5 as a number
 
     @field_validator("base_topic")
     @classmethod
@@ -42,6 +50,13 @@ class MqttConfig(BaseModel):
         return v
 
 
+def _one_block_is_not_modulating(defn):
+    """Same rule as Demand: caught at boot instead of on the first registration."""
+    if defn.modulating and not defn.interruptible:
+        raise ValueError(f"{defn.id}: interruptible: false needs modulating: false")
+    return defn
+
+
 class StandingDefinition(BaseModel):
     id: str = Field(pattern=ID_PATTERN)
     type: str = "generic"
@@ -51,6 +66,8 @@ class StandingDefinition(BaseModel):
     window: tuple[str, str]
     interruptible: bool = True
     modulating: bool = False  # see Demand.modulating
+
+    _block = model_validator(mode="after")(_one_block_is_not_modulating)
 
     @field_validator("window", mode="before")
     @classmethod
@@ -103,6 +120,8 @@ class TemplateDefinition(BaseModel):
     modulating: bool = False  # see Demand.modulating
     default_finish_in_h: float = Field(default=8, gt=0)
     deadline_rules: list[DeadlineRule] = []
+
+    _block = model_validator(mode="after")(_one_block_is_not_modulating)
 
     @field_validator("deadline_rules")
     @classmethod
@@ -299,11 +318,7 @@ def load_config(path: Path | str) -> FlexdConfig:
         raise ValueError(f"extra_runtime_params cannot be sent as JSON: {exc}") from exc
     if cfg.fixed_loads:
         if provider is None:
-            check_complete(
-                cfg.extra_runtime_params,
-                cfg.fixed_loads,
-                min_power=cfg.evcc_optimizer.enabled,
-            )
+            check_complete(cfg.extra_runtime_params, cfg.fixed_loads)
         else:  # the document may bring what is missing here; checked per solve
             check_lists(cfg.extra_runtime_params, cfg.fixed_loads)
         log_defaults(cfg.extra_runtime_params, cfg.fixed_loads)

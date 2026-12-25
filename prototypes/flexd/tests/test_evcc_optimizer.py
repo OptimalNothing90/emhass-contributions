@@ -2,6 +2,7 @@
 published openapi.yaml (tests/fixtures/evcc/README.md)."""
 
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -11,12 +12,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openapi_schema_validator import OAS30Validator
 
-from flexd.aggregator import build_runtimeparams, reachable_wh
+from flexd.aggregator import reachable_wh
 from flexd.config import FlexdConfig
 from flexd.emhass_driver import PlanRejected
 from flexd.plan_view import PlanView
 from flexd.transports.evcc_optimizer import PlanSeries, create_evcc_router
-from tests.conftest import make_demand
 from tests.test_scheduler import make_scheduler
 
 FIXTURES = Path(__file__).parent / "fixtures" / "evcc"
@@ -49,7 +49,8 @@ class Emhass:
     def __init__(self, clock):
         self.clock, self.calls, self.error, self.battery = clock, [], None, True
 
-    async def run_cycle(self, payload, last_generated_at=None, *, now, **_):
+    async def run_cycle(self, payload, last_generated_at=None):
+        now = self.clock()
         self.calls.append(payload)
         if self.error:
             raise self.error
@@ -62,14 +63,21 @@ class Emhass:
                 payload["start_timesteps_of_each_deferrable_load"],
             )
         )
+        least = payload.get("minimum_power_of_deferrable_loads", [0] * len(loads))
         for i in range(payload["prediction_horizon"]):
             at = datetime.fromtimestamp(first + i * 900, timezone.utc)
             rec = {"timestamp": at.isoformat(), "optim_status": "Optimal"}
             for k, (nominal, hours, start) in enumerate(loads):
-                left = max(0.0, hours - max(0, i - start) * 0.25)
-                rec[f"P_deferrable{k}"] = (
-                    nominal * min(1, left / 0.25) if i >= start else 0.0
-                )
+                # nominal power, and enough left for the last step's minimum power
+                steps = math.ceil(hours / 0.25 - 1e-9)
+                watts = [float(nominal)] * steps
+                if steps:
+                    rest = nominal * (hours / 0.25 - steps + 1)
+                    watts[-1] = max(rest, least[k])
+                if steps > 1:
+                    watts[-2] -= watts[-1] - rest
+                on = start <= i < start + steps
+                rec[f"P_deferrable{k}"] = watts[i - start] if on else 0.0
             draw = 400 + sum(rec[f"P_deferrable{k}"] for k in range(len(loads)))
             if self.battery:
                 rec["P_batt"] = 1000.0 if i < 4 else 0.0
@@ -100,7 +108,6 @@ class World:
             timestep_min=15,
             horizon_steps=HORIZON,
             clock=self.clock,
-            map_min_power=True,
         )
         app = FastAPI()
         app.include_router(
@@ -300,20 +307,23 @@ def test_demand_ages_out_when_evcc_goes_silent(world):
 
 
 @pytest.mark.parametrize("result", ["stale_inputs", "down", "rejected"])
-def test_no_answer_from_a_young_plan_after_a_failed_cycle(world, result):
-    """The last cycle failed: solve again or say so, never repeat the old plan."""
+def test_failed_cycle_is_repeated_and_the_plan_kept_for_its_time(world, result):
+    """The last cycle failed: solve again. When that fails too, the plan before counts for
+    as long as it does on every other transport (PlanView.usable), then evcc is told."""
     body, _ = world.replay("plan-0700")
     world.scheduler.last_result = result
     world.now += timedelta(seconds=1)
     world.emhass.error = PlanRejected("still failing")
-    assert world.post(body).status_code == 500
+    assert world.post(body).status_code == 200
     assert len(world.emhass.calls) == 2
+    world.now += 2 * STEP
+    assert world.post(body).status_code == 500
 
 
-def test_first_step_reaches_back_one_step_only():
+def test_a_step_counts_for_its_own_time_only():
     at = datetime(2026, 12, 23, 6, 0, tzinfo=timezone.utc)
     series = PlanSeries([{"timestamp": at.isoformat(), "P": 4000}], STEP)
-    assert series.wh("P", at - 4 * STEP, at + STEP) == pytest.approx(2000)
+    assert series.wh("P", at - 4 * STEP, at + STEP) == pytest.approx(1000)
 
 
 def test_rejected_plan_is_an_error_and_frees_the_house(world):
@@ -366,16 +376,6 @@ def test_reachable_energy_between_step_counts():
     # 10 to 12 kW: one step holds up to 3000 Wh, two steps at least 5000 Wh
     assert reachable_wh(2900, 10000, 12000, 0.25, 8) == pytest.approx(2900)
     assert reachable_wh(4200, 10000, 12000, 0.25, 8) == pytest.approx(5000)
-
-
-def test_minimum_power_is_not_sent_by_default():
-    demand = make_demand(modulating=True, p_min_w=1500)
-    now = datetime.now(timezone.utc)
-    args = dict(now=now, extra={}, timestep_min=30, horizon_steps=48)
-    off, _ = build_runtimeparams([demand], **args)
-    on, _ = build_runtimeparams([demand], map_min_power=True, **args)
-    assert "minimum_power_of_deferrable_loads" not in off
-    assert on["minimum_power_of_deferrable_loads"] == [1500]
 
 
 def test_endpoint_is_off_by_default(client):

@@ -18,6 +18,13 @@ NOTES = {
         "a battery planned while nothing is registered. Off by default. Compose E2E green "
         "against v0.21.0 with a thermal load and a demand."
     ),
+    "F6": (
+        "flexd adopts a plan only when it is EMHASS's answer to flexd's own request, "
+        "begins at the right step and is one the device can follow. REST, simple API, "
+        "MQTT and evcc give the same setpoint and state, and every setpoint carries its "
+        "end. Behaviour that changes for existing users is in the README's changelog. "
+        "Compose E2E green, including a solve without a solution after a good one."
+    ),
 }
 
 

@@ -7,7 +7,12 @@ from pydantic import ValidationError
 
 from flexd.aggregator import build_runtimeparams
 from flexd.config import load_config
-from flexd.plan_view import PlanStructureError, PlanView, verify_plan_structure
+from flexd.plan_view import (
+    PlanStartMoved,
+    PlanStructureError,
+    PlanView,
+    verify_plan_structure,
+)
 from flexd.runtime_params import RuntimeParamsProvider, StaleInputs
 from flexd.config import RuntimeParamsProviderConfig
 from tests.conftest import (
@@ -51,7 +56,7 @@ def build(demands, extra, **kw):
     return build_runtimeparams(demands, now=NOW, extra=extra, **{**CFG, **kw})
 
 
-def plan_doc(columns, steps=2, value=500.0):
+def plan_doc(columns, steps=2, value=2000.0):
     return {
         "status": "ok",
         "generated_at": "2026-07-05T12:00:05Z",
@@ -148,6 +153,7 @@ def test_lists_nobody_gives_are_sent_as_defaults():
     assert payload["def_load_config"] == [{}, {}, {}]
     assert payload["set_deferrable_load_single_constant"] == [False] * 3
     assert payload["def_minimum_on_time"] == [0] * 3
+    assert payload.pop("deferrable_load_groups") == []
     lengths = {len(v) for v in payload.values() if isinstance(v, list)}
     assert lengths == {3}
 
@@ -162,19 +168,18 @@ def test_load_groups_may_name_fixed_loads_only():
     extra = {**TWO, "deferrable_load_groups": [group]}
     payload, _ = build([demand()], extra, fixed_loads=2)
     assert payload["deferrable_load_groups"] == [group]
-    group["names"].append("deferrable2")
-    with pytest.raises(ValueError, match="deferrable2 is not a fixed load"):
-        build([demand()], extra, fixed_loads=2)
+    for name in ("deferrable2", "deferrable+2"):  # EMHASS reads both as load 2
+        bad = {**extra, "deferrable_load_groups": [{"names": [name]}]}
+        with pytest.raises(ValueError, match="is not a fixed load"):
+            build([demand()], bad, fixed_loads=2)
 
 
 def test_minimum_power_of_fixed_loads():
-    with pytest.raises(ValueError, match="minimum_power_of_deferrable_loads"):
-        build([demand()], ONE, fixed_loads=1, map_min_power=True)
     extra = {**ONE, "minimum_power_of_deferrable_loads": [800]}
     car = demand("car", modulating=True, p_min_w=1400)
-    payload, _ = build([car], extra, fixed_loads=1, map_min_power=True)
-    assert payload["minimum_power_of_deferrable_loads"] == [800, 1400]
     payload, _ = build([car], extra, fixed_loads=1)
+    assert payload["minimum_power_of_deferrable_loads"] == [800, 1400]
+    payload, _ = build([demand()], extra, fixed_loads=1)
     assert payload["minimum_power_of_deferrable_loads"] == [800, 0]
 
 
@@ -297,8 +302,8 @@ def test_plan_start_is_checked_without_demands():
     step = timedelta(minutes=30)
     plan = plan_doc(["P_deferrable0"])
     verify_plan_structure(plan, {}, step, anchor=NOW)
-    with pytest.raises(PlanStructureError, match="anchored at"):
-        verify_plan_structure(plan, {}, step, anchor=NOW + 3 * step)
+    with pytest.raises(PlanStartMoved, match="anchored at"):
+        verify_plan_structure(plan, {}, step, anchor=NOW + step)
 
 
 # -- zero demands --------------------------------------------------------------------

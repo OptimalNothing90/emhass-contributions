@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from flexd.models import Demand, utcnow
 from flexd.registry import OwnershipError, RegistryFull
+from flexd.transports import FAILED
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +133,16 @@ def car_task(car: Battery, edges: list[datetime], eta_c: float) -> dict | None:
     return {**task, "energy_target_wh": energy} if energy > 0 else None
 
 
+def overlap_wh(steps, a: datetime, b: datetime) -> float:
+    """Energy in [a, b) of (start, end, watts) steps."""
+    total = 0.0
+    for start, end, watts in steps:
+        seconds = (min(b, end) - max(a, start)).total_seconds()
+        if seconds > 0:
+            total += watts * seconds / 3600
+    return total
+
+
 class PlanSeries:
     """EMHASS plan columns, read as energy or state on evcc's slots."""
 
@@ -144,15 +155,15 @@ class PlanSeries:
         return bool(self._records) and column in self._records[0]
 
     def wh(self, column: str, a: datetime, b: datetime) -> float:
-        """Energy in [a, b). The first record also covers up to one step before it, as
-        in PlanView; outside the plan the answer is 0."""
-        total = 0.0
-        for i, (rec, start) in enumerate(zip(self._records, self._starts)):
-            lo = max(a, start - self._step if i == 0 else start)
-            hi = min(b, start + self._step)
-            if hi > lo:
-                total += float(rec.get(column) or 0) * (hi - lo).total_seconds() / 3600
-        return total
+        """Energy in [a, b); 0 where there is no plan."""
+        return overlap_wh(
+            (
+                (start, start + self._step, float(rec.get(column) or 0))
+                for rec, start in zip(self._records, self._starts)
+            ),
+            a,
+            b,
+        )
 
     def state(self, column: str, at: datetime, initial: float) -> float:
         """Linear between step ends: EMHASS states are values at the end of a step."""
@@ -235,11 +246,13 @@ class EvccOptimizer:
         self._view = view
         self._scheduler = scheduler
         self._clock = clock
-        self._lock = asyncio.Lock()  # one evcc call at a time
         self._horizon = horizon  # what EMHASS plans ahead
         self._solved: dict[str, tuple] = {}  # demand id -> the task its slot answers
         # demand id -> (time, missing Wh) of the last answered call
         self._missing: dict[str, tuple[datetime, float]] = {}
+        # register, solve and read belong together: a second request in between would
+        # change the demand the first one waits for
+        self._lock = asyncio.Lock()
 
     async def answer(self, req: OptimizationInput) -> dict:
         async with self._lock:
@@ -267,10 +280,11 @@ class EvccOptimizer:
         await self._plan(tasks, now)
         self._missing = {k: (now, wh) for k, wh in missing.items()}
 
-        plan, mapping, _ = self._view.snapshot()
         series = None
-        if plan and self._view.state(now=self._clock()) == "ok":
-            series = PlanSeries(plan["plan"], self._view.timestep)
+        if self._view.usable(now=self._clock()):
+            series = PlanSeries(self._view.records(), self._view.timestep)
+        elif tasks:
+            raise NoAnswer("the last EMHASS plan is too old to be used")
         slots = list(zip(edges, edges[1:]))
         house = iter(house_results(houses, series, edges))
         batteries = []
@@ -280,8 +294,8 @@ class EvccOptimizer:
                 continue
             wh = [0.0] * len(slots)
             if f"{SOURCE}-{i}" in tasks:
-                column = f"P_deferrable{mapping[f'{SOURCE}-{i}']['slot']}"
-                wh = [series.wh(column, *s) for s in slots]
+                steps = [s[:3] for s in self._view.intervals(f"{SOURCE}-{i}")]
+                wh = [overlap_wh(steps, *s) for s in slots]
                 floor = [NOISE_W * dt / 3600 for dt in req.time_series.dt]
                 wh = [e if e > f else 0.0 for e, f in zip(wh, floor)]
             batteries.append(car_result(b, wh, b.eta_c or req.eta_c))
@@ -375,17 +389,19 @@ class EvccOptimizer:
                 )
         except (OwnershipError, RegistryFull) as exc:
             raise NoAnswer(str(exc)) from exc
-        if (
+        answered = (
             wanted == self._solved
-            and self._view.state(now=now) == "ok"
-            and self._scheduler.last_result == "ok"
+            and self._view.usable(now)
             and set(wanted) <= self._view.mapped_ids()
-        ):
+        )
+        if answered and self._scheduler.last_result == "ok":
             return
         result = await self._scheduler.run_once()
         if result == "ok" and set(wanted) <= self._view.mapped_ids():
             self._solved = wanted
             return
+        if answered and result in FAILED:
+            return  # the plan before solved exactly these tasks; same rule everywhere
         self._solved = {}
         if result == "rejected":
             # one impossible car must not cost the rest of the house its plan

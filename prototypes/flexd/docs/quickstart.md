@@ -68,22 +68,20 @@ Open `flexd.yaml` and work through it top to bottom:
   Env overrides: `FLEXD_RUNTIME_PARAMS_PATH`, `FLEXD_RUNTIME_PARAMS_URL`,
   `FLEXD_RUNTIME_PARAMS_MAX_AGE_S`. A relative `path` is taken under `data_dir`.
   Two more checks protect the positional lists, and both report as `stale_inputs` too:
-  - **Every list must be exactly `horizon_steps` long** (with `fixed_loads`, the per-load lists have
-    one entry per fixed load instead). The forecast lists are positional
-    (entry *i* is step *i*), and EMHASS is handed `prediction_horizon = horizon_steps`. A
-    shorter or longer list is refused before anything reaches EMHASS, with the key and both
-    lengths in the reason. Scalars and nested objects are not checked. A runtime list that is
-    not per-step (per-plant PV settings such as `surface_tilt` or `pv_module_model`) does not
-    belong in this document: put it in `extra_runtime_params`, which is static and not
-    length-checked.
-  - **Optional `first_step_start`** (ISO 8601 with offset, same rules as `generated_at`): the
+  - **Every list has the length EMHASS expects.** Forecasts are positional (entry *i* is step *i*) and
+    have exactly `horizon_steps` entries. Lists per battery (`soc_init`, `battery_availability`) have one
+    entry per battery, lists per load one per fixed load (see `fixed_loads`), and a series inside such a
+    list again has `horizon_steps` entries. Anything else is refused before it reaches EMHASS, with the
+    key and both lengths in the reason. Scalars are not checked. A list that is none of these (per-plant
+    PV settings such as `surface_tilt` or `pv_module_model`) does not belong in this document: put it in
+    `extra_runtime_params`, which is static and not length-checked.
+  - **`first_step_start`, required as soon as the document holds a list over time** (ISO 8601 with offset, same rules as `generated_at`): the
     grid boundary the document was built for. Age alone cannot catch a mid-slot re-solve:
     with a 30-min step and `ts_round: nearest`, a demand change at 12:20 triggers a solve
     whose step 0 is **12:30**, while a relay that rebuilt its document at 12:00 is still well
-    inside `max_age_s`. flexd would read every list one step shifted. With the stamp present,
-    flexd compares it with the step 0 of the solve about to run and skips on a mismatch, with
-    both instants in the reason. Without the stamp the document is accepted on age alone, as
-    before. If the relay rebuilds on flexd's cycle (`cycle_offset_s` after every boundary,
+    inside `max_age_s`. flexd would read every list one step shifted. So
+    flexd compares the stamp with the step 0 of the solve about to run and skips on a mismatch, with
+    both instants in the reason. If the relay rebuilds on flexd's cycle (`cycle_offset_s` after every boundary,
     plus re-solves after demand changes), stamp the boundary it built for; `ts_round` must be
     the same on both sides. Mind the order at the boundary: the regular cycle fires
     `cycle_offset_s` (default 5 s) after it, and a document the relay has not rewritten by
@@ -197,7 +195,8 @@ Then read the per-demand plan:
 ```bash
 curl http://localhost:8321/api/v1/plan/demands/e2e-load
 # {"setpoint_w": ..., "on": ..., "clamped": false, "truncated": false,
-#  "unschedulable": false, "state": "ok", "pending": false}
+#  "unschedulable": false, "state": "ok", "pending": false, "expired": false,
+#  "valid_until": "..."}
 ```
 
 Or the plain-value poll a Loxone Virtual Input would use:

@@ -11,7 +11,6 @@ a saved list is numbered for EMHASS's own loads, not for flexd's.
 """
 
 import logging
-import re
 
 log = logging.getLogger(__name__)
 
@@ -87,8 +86,13 @@ def _check_groups(groups, count: int) -> None:
         raise ValueError(f"{GROUPS} must be a list of objects")
     for group in groups:
         for name in group.get("names") or []:
-            number = re.fullmatch(r"deferrable(\d+)", str(name))
-            if number and int(number[1]) >= count:
+            if str(name).startswith("battery"):
+                continue
+            try:  # read as EMHASS does (utils.parse_deferrable_group_member)
+                number = int(str(name).replace("deferrable", ""))
+            except ValueError:
+                raise ValueError(f"{GROUPS}: {name!r} names no load") from None
+            if not 0 <= number < count:
                 raise ValueError(
                     f"{GROUPS}: {name} is not a fixed load (fixed_loads is {count})"
                 )
@@ -121,20 +125,19 @@ def check_lists(params: dict, count: int) -> None:
             raise ValueError(f"{key} has {len(value)} entries, fixed_loads is {count}")
 
 
-def check_complete(params: dict, count: int, *, min_power: bool) -> None:
+def check_complete(params: dict, count: int) -> None:
     """check_lists, plus: every list flexd sends itself has values for the fixed loads."""
     check_lists(params, count)
-    required = REQUIRED + (("minimum_power_of_deferrable_loads",) if min_power else ())
-    missing = [key for key in required if key not in params]
+    missing = [key for key in REQUIRED if key not in params]
     if missing:
         raise ValueError(
             f"fixed_loads is {count}, but nothing describes them in {', '.join(missing)}"
         )
 
 
-def fixed_lists(params: dict, count: int, *, min_power: bool) -> dict[str, list]:
+def fixed_lists(params: dict, count: int) -> dict[str, list]:
     """Every per-load list a request has to carry, with the fixed loads' entries."""
-    check_complete(params, count, min_power=min_power)
+    check_complete(params, count)
     lists = {k: v for k, v in params.items() if k in PER_LOAD_KEYS}
     return {
         "def_current_power": [0] * count,
@@ -145,7 +148,7 @@ def fixed_lists(params: dict, count: int, *, min_power: bool) -> dict[str, list]
 
 def log_defaults(params: dict, count: int) -> None:
     """Once at start: what flexd fills in for the fixed loads."""
-    missing = [key for key in SAVED if key not in params]
+    missing = [key for key in (*SAVED, GROUPS) if key not in params]
     if missing:
         log.info(
             "fixed_loads: EMHASS's defaults are sent for lists nobody gives: %s",

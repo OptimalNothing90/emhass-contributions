@@ -1,9 +1,4 @@
-"""Plain-value transport for Loxone Virtual I/O. text/plain in, text/plain out, no JSON.
-
-Deliberately not offered here: `p_min_w`. The Demand model validates it (it must not
-exceed nominal_power_w) but the aggregator does not map it to EMHASS yet, so it would
-have no effect on the plan (#1 informational).
-"""
+"""Plain-value transport for Loxone Virtual I/O. text/plain in, text/plain out, no JSON."""
 
 from datetime import timedelta
 
@@ -14,7 +9,7 @@ from pydantic import ValidationError
 from flexd.models import MAX_ENERGY_WH, MAX_POWER_W, Demand, utcnow
 from flexd.registry import OwnershipError, RegistryFull
 from flexd.templates import TemplateRunWithdrawn
-from flexd.transports import live_demand_view, reject_standing_squat
+from flexd.transports import live_demand_view, plan_state, reject_standing_squat
 
 MAX_HORIZON_H = 366 * 24.0  # one year; timedelta() must never see an unbounded float
 
@@ -102,6 +97,15 @@ def create_simple_router(
         dv, _ = live_demand_view(registry, view, demand_id, now=utcnow())
         return "1" if (dv and dv.on) else "0"
 
+    @router.get("/demands/{demand_id}/valid_for_s")
+    def valid_for_s(demand_id: str):
+        """Seconds the on/off value above holds if flexd falls silent; 0 when off."""
+        now = utcnow()
+        dv, _ = live_demand_view(registry, view, demand_id, now=now)
+        if not (dv and dv.on and dv.valid_until):
+            return "0"
+        return str(int((dv.valid_until - now).total_seconds()))
+
     @router.post("/demands/{demand_id}/refresh")
     def refresh(demand_id: str, source: str = Query(...)):
         try:
@@ -149,11 +153,6 @@ def create_simple_router(
 
     @router.get("/status")
     def status():
-        # cycle outcomes a consumer must not actuate on, even while the adopted
-        # plan is still young: EMHASS unreachable, or inputs flexd refused to
-        # solve with (runtime-params provider document stale or unreadable)
-        if scheduler.last_result in ("down", "stale_inputs"):
-            return scheduler.last_result
-        return view.state(now=utcnow())
+        return plan_state(view, scheduler, now=utcnow())
 
     return router

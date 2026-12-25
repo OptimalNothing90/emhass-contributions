@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from flexd.models import Demand, utcnow
 from flexd.registry import OwnershipError, RegistryFull
 from flexd.templates import TemplateRunWithdrawn
-from flexd.transports import live_demand_view, reject_standing_squat
+from flexd.transports import live_demand_view, plan_state, reject_standing_squat
 from flexd.transports.simple_api import create_simple_router
 
 MAX_BODY_BYTES = 64 * 1024  # a demand is a few hundred bytes; anything bigger is abuse
@@ -174,7 +174,8 @@ def create_app(
     @app.get("/api/v1/plan")
     def plan():
         raw = view.raw_plan
-        return {**(raw or {}), "flexd_meta": {"state": view.state(now=utcnow())}}
+        state = plan_state(view, scheduler, now=utcnow())
+        return {**(raw or {}), "flexd_meta": {"state": state}}
 
     @app.get("/api/v1/plan/demands/{demand_id}")
     def plan_demand(demand_id: str):
@@ -182,7 +183,7 @@ def create_app(
         # expired=true, registered-but-unmapped is "pending next solve".
         now = utcnow()
         dv, status = live_demand_view(registry, view, demand_id, now=now)
-        state = view.state(now=now)
+        state = plan_state(view, scheduler, now=now)
         if status == "unknown":
             raise HTTPException(status_code=404, detail="unknown demand")
         if dv is None:  # pending next solve
@@ -195,6 +196,7 @@ def create_app(
                 "state": state,
                 "pending": True,
                 "expired": False,
+                "valid_until": None,
             }
         return {
             "setpoint_w": dv.setpoint_w,
@@ -205,6 +207,8 @@ def create_app(
             "state": state,
             "pending": False,
             "expired": status == "expired",
+            # the on/off value holds until then if flexd falls silent
+            "valid_until": dv.valid_until,
         }
 
     @app.post("/api/v1/templates/{template_id}/start", status_code=201)

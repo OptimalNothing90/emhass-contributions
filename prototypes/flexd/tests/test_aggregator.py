@@ -32,6 +32,7 @@ def test_single_demand_payload():
             "truncated": False,
             "unschedulable": False,
             "nominal_power_w": 2000,
+            "min_power_w": 2000,  # on or off, nothing in between
             "anchor": NOW.isoformat(),
             # the registry run this slot was solved for: a newer revision is pending
             "revision": d.revision,

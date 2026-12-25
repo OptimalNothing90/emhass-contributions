@@ -219,7 +219,8 @@ async def test_clear_expired_publishes_off_before_clearing_even_when_never_mappe
         for t, p, r in pub.published
         if t.startswith("flexd/plan/demands/never-mapped/") and r
     ]
-    assert seq == [("setpoint", "0"), ("on", "0"), ("setpoint", ""), ("on", "")]
+    assert seq[:2] == [("setpoint", "0"), ("on", "0")]
+    assert seq[-2:] == [("setpoint", ""), ("on", "")]
 
 
 async def test_foreign_topic_ignored(bridge):
