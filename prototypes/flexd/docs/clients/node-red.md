@@ -35,6 +35,12 @@ hears that it runs when you confirm it. Use this one for a dryer
 Each message has buttons of its own that work once, and only those of a machine's last message. "Loaded" can be pressed by everybody who
 reaches Node-RED, unless you protect its HTTP nodes (`httpNodeAuth`). After a restart of Node-RED press "loaded" again.
 
+### A message when it is done
+
+[`flexd-is-done.json`](node-red/flexd-is-done.json), one tab for all machines whose
+[power meter](../devices.md#let-a-power-meter-find-the-programs) flexd reads. It looks once a minute and says "Finished at 00:01", five to 20
+minutes after the machine came to rest, because programs pause. Not for a run that ended while Node-RED was away.
+
 ### Home Connect (Bosch, Siemens, Neff, Gaggenau)
 
 [`flexd-home-connect.json`](node-red/flexd-home-connect.json), one tab per machine. Needs

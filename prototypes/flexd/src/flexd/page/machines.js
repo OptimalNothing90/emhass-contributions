@@ -30,7 +30,7 @@ function card(device) {
     h("ul", {}, ...d.programs.map((p) =>
       h("li", {}, `${p.id}: ${size(minutes(p), energy(p))}`, p.origin !== "manual" && h("span.quiet", {}, ` (${t(p.origin)})`)))),
     d.any_programs && h("p.quiet", {}, `${t("any_program")}: ${device.any_programs.join(", ")}`),
-    h("p", {}, `${t("ready_by")}: `, d.deadline_rules ? d.deadline_rules.map(ruleText).join("; ") || "-" : t("house_rules")),
+    d.watch_only ? h("p", {}, t("watch_only")) : h("p", {}, `${t("ready_by")}: `, d.deadline_rules ? d.deadline_rules.map(ruleText).join("; ") || "-" : t("house_rules")),
     d.quiet.length > 0 && h("p", {}, `${t("quiet_times")}: ${d.quiet.join(", ")}`),
     device.learned.length > 0 && h("h3", {}, t("seen_programs"),
       h("datalist", { id: `${id}-programs` }, ...d.programs.map((p) => h("option", { value: p.id })))),
@@ -69,6 +69,7 @@ const edit = (device) => change(async () => {
     type: d.type ?? "",
     name: d.name ?? (device ? "" : t(d.type)),
     typical: Boolean(d.type) && isTypical(d.programs),
+    watchOnly: d.watch_only,
     programs: device ? d.programs.map(row) : [],
     ...times(d),
   };
@@ -135,6 +136,14 @@ function form() {
   return h("form.card", { onsubmit: save },
     h("h1", {}, t(draft.id ? "edit" : "add_machine")),
     h("div.row", {}, field(t("kind"), kind), field(t("name"), bound(draft, "name", { id: "name", maxlength: 60 }))),
+    check("watch_only", "watchOnly"),
+    draft.watchOnly ? h("p.quiet", {}, t("watch_why")) : h("div", {}, ...planned(programs, { ownProgram, check, more, time, drop })),
+    h("div.row", {}, h("button.main", { id: "save", type: "submit" }, t("save")),
+      h("button", { id: "leave", type: "button", onclick: redrawing(() => (draft = null)) }, t("cancel"))));
+}
+
+// what flexd needs to suggest a time
+const planned = (programs, { ownProgram, check, more, time, drop }) => [
     h("fieldset", {}, h("legend", {}, t("programs")),
       draft.type && check("typical_programs", "typical"),
       draft.typical
@@ -157,9 +166,7 @@ function form() {
       ...draft.quiet.map((q, i) => h("div.row", {}, field(t("from"), time(q, "from", `q${i}-from`)), field(t("to"), time(q, "to", `q${i}-to`)),
         drop(draft.quiet, i, `q${i}-drop`))),
       h("div.row", {}, more("add_quiet", draft.quiet, { from: "22:00", to: "06:00" }))),
-    h("div.row", {}, h("button.main", { id: "save", type: "submit" }, t("save")),
-      h("button", { id: "leave", type: "button", onclick: redrawing(() => (draft = null)) }, t("cancel"))));
-}
+];
 
 const empty = () => ({ id: "", min: "", kwh: "", peak: "" });
 
@@ -169,9 +176,9 @@ function save(event) {
   const program = (p) => isKept(p) ? { ...p.kept, id: slug(p.id) }
     : { id: slug(p.id), duration_min: +p.min, energy_wh: +p.kwh * 1000, ...(p.peak ? { peak_w: +p.peak } : {}) };
   const programs = draft.typical ? undefined : draft.programs.map(program);
-  const definition = {
-    type: draft.type || undefined,
-    name: draft.name,
+  const base = { type: draft.type || undefined, name: draft.name };
+  const definition = draft.watchOnly ? { ...base, watch_only: true, programs: (programs ?? []).filter((p) => p.id) } : {
+    ...base,
     programs,
     default_program: draft.usual && listed().includes(draft.usual) ? slug(draft.usual.id) : undefined,
     any_programs: draft.any ? [...draft.any.filter((p) => listed().includes(p)).map((p) => slug(p.id)), ...draft.learned] : undefined,

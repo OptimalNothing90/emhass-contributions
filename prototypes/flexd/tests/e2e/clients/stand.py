@@ -234,7 +234,9 @@ def scenarios(house: House, client: Client, flexd) -> None:
     client.tap(shown, "Not today")  # an old button does nothing
     time.sleep(1)
     known(DRYER, "running")
+    time.sleep(70)  # both look once a minute whether something runs
     house.report("done", DRYER)
+    message("Finished at")
     client.loaded()
     tap(message("Latest start"), "Not today")
     known(DRYER, "cancelled")

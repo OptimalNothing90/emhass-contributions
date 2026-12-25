@@ -90,3 +90,4 @@ th, td { text-align: left; vertical-align: top; padding: .4rem .8rem .4rem 0; bo
 .now dt { color: var(--quiet-ink); font-size: .9rem; }
 .now dd { margin: 0; font-weight: 600; }
 .now dd .quiet { font-weight: 400; }
+progress { width: 100%; height: .8rem; accent-color: var(--planned); }

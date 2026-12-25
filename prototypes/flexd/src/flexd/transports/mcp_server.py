@@ -104,8 +104,32 @@ def _need(need: dict, now: datetime) -> dict:
         **({"estimate": True} if need["estimate"] else {}),
         **({"other_programs": others} if others else {}),
         **({"only_after": f"{first} is done and it is loaded"} if first else {}),
+        **(_run(need, now) if need["state"] == "running" else {}),
         "next": NEXT[need["phase"]],
     }
+
+
+def _run(need: dict, now: datetime) -> dict:
+    """How far it is, and how sure its power meter is of the program."""
+    gone = (now - datetime.fromisoformat(need["start_at"])) / timedelta(minutes=1)
+    said = {"runs_for_min": round(gone)}
+    if need["ready_at"]:
+        said["of_min"] = round(need["requirement"]["duration_min"])
+    if need["seen"] == "unknown":
+        said["program_by_meter"] = (
+            "unknown; the end is that of the usual program"
+            if need["ready_at"]
+            else "flexd is still learning this machine"
+        )
+    elif need["seen"]:
+        said["program_by_meter"] = need["seen"]
+    if need["maybe"]:
+        said["or_ready"] = {
+            m["program"]: in_words(m["ready_at"], now) for m in need["maybe"]
+        }
+    if need["announced_as"]:
+        said["announced_as"] = need["announced_as"]
+    return said
 
 
 CAR = {  # by state, see flexd.cars
@@ -245,13 +269,17 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
                 "default_program": d["default_program"],
                 "any_programs": d["any_programs"],
                 **({"read_only": "from flexd.yaml"} if d["origin"] == "file" else {}),
+                **({"watch_only": "started by hand"} if d["watch_only"] else {}),
                 # runs a power meter has seen; ask the person which program they were
                 **(
                     {"unnamed": seen}
                     if (seen := [g["id"] for g in d["learned"] if g["needs_name"]])
                     else {}
                 ),
-                "need": d["need"] and _need(d["need"], at),
+                "need": d["need"]
+                and _need(d["need"], at)
+                # nobody has to do anything about it
+                | ({"next": "Nothing."} if d["watch_only"] else {}),
             }
             for d in found
         ]
@@ -466,6 +494,13 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         quiet: Annotated[
             list[str] | None, Field(description="must not run, e.g. 22:00-06:00")
         ] = None,
+        watch_only: Annotated[
+            bool | None,
+            Field(
+                description="started by hand: no times, only how long it runs, from its "
+                "power meter; needs no programs"
+            ),
+        ] = None,
     ) -> dict:
         """Add a machine or change one. What is left out stays as it is."""
         given = {
@@ -476,13 +511,16 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             "any_programs": any_programs,
             "deadline_rules": deadline_rules,
             "quiet": quiet,
+            "watch_only": watch_only,
         }
         wanted = {k: v for k, v in given.items() if v is not None}
         saved, new = actions.save_device(id, wanted, keep=True)
         return {
             "added" if new else "changed": saved["definition"]
             | {"programs": programs_in_short(saved["definition"])},
-            "next": f"When it is loaded, announce {id}.",
+            "next": "Its readings go to POST /api/v1/devices/<id>/power."
+            if saved["watch_only"]
+            else f"When it is loaded, announce {id}.",
         }
 
     @tool(CHANGES)

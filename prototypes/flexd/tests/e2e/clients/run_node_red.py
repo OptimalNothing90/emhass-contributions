@@ -81,7 +81,7 @@ class NodeRed(Client):
         # Node-RED gives a second import its own ids
         second = json.loads(json.dumps(second).replace("flexd-hc", "flexd-hc2"))
         tell_me = load("flexd-tell-me.json", NODE_RED=URL, DELAY_STEP="1")
-        return tell_me + first + second
+        return tell_me + load("flexd-is-done.json") + first + second
 
     def ready(self) -> None:
         starts = "Node-RED starts"

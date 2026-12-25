@@ -66,6 +66,11 @@ NOTES = {
         "next 24 hours, heating under a name. Cars without evcc can be entered by hand or "
         "by an agent. A house with machines only looks as before."
     ),
+    "A7": (
+        "A power meter tells flexd which program runs and until when, while it runs, and "
+        "how sure that is. Machines people start by hand are only watched: runs since, "
+        "ready about, and a message when they are done (Home Assistant, Node-RED, MQTT)."
+    ),
     "A2": (
         "From a suggested time to a running machine: blueprints for Home Assistant, flows "
         "for Node-RED, addresses for Loxone. A message with the delay to set, or a Home "

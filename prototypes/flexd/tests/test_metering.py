@@ -320,9 +320,13 @@ def machine(name, *programs, **more):
     return {"id": name, "programs": given, **more}
 
 
-def play(house, name, curve, begin, *, every=timedelta(minutes=1), seed=0, **kw):
+def play(
+    house, name, curve, begin, *, every=timedelta(minutes=1), seed=0, until=None, **kw
+):
     """The meter sends, the house's clock goes with it."""
     for at, watts in readings(curve, begin, every, seed=seed, **kw):
+        if until and at > until:
+            break
         house.now = at
         house.actions.reading(name, watts)
         house.actions.tick()
@@ -430,8 +434,11 @@ def test_the_only_program_needs_no_name(tmp_path):
 
 def test_what_the_user_wrote_stays(tmp_path):
     house = House(tmp_path, [device("dishwasher", ECO)])
-    play(house, "dishwasher", CURVES["dishwasher"]["eco"], SEVEN + timedelta(hours=1))
+    play(house, "dishwasher", [(15, w) for w in ECO], SEVEN + timedelta(hours=1))
     assert learned(house, "dishwasher")["default"]["used"] is False
+    # another course is another program, also when only one is written down
+    play(house, "dishwasher", [(60, 2300)], SEVEN + timedelta(hours=5))
+    assert len(learned(house, "dishwasher")) == 2
     house.announce("dishwasher")
     requirement = house.view_of("dishwasher")["requirement"]
     assert (requirement["profile_w"], requirement["origin"]) == (ECO, "manual")

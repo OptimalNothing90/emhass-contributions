@@ -13,6 +13,9 @@ the machines. flexd and you switch nothing.** Never cut the power of a dishwashe
    planned around it.
 5. When the machine runs, **report** it running. It ends by itself after the length of the program.
 
+Some machines are only watched: people start them by hand, never announce them. For any machine with a power
+meter, `overview` says while it runs which program it probably is, when it is ready, and what else is possible.
+
 States of a need: `open` (waits for a decision), `set` (a time was taken), `running`, `done`, `cancelled`, `missed`
 (the last moment has passed).
 

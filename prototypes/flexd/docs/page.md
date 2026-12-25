@@ -24,6 +24,11 @@ The page only uses flexd's [REST API](clients/agents.md), so everything on it is
 A dryer that waits for the washing says so when it is announced: "Takes over the load of". Its card then shows that the
 time holds only when the washing machine is done and its load has been moved over.
 
+While a machine runs, the card says since when, how far it is and about when it is ready. With a
+[power meter](devices.md#which-program-runs-and-until-when) flexd finds out by itself that it runs and which program it is, and
+names what it can still be instead. A machine that is started by hand and
+[only watched](devices.md#a-machine-that-is-only-watched) has nothing but that on its card.
+
 **Not today** takes the machine out of the plan. flexd switches nothing; whoever stands in front of the machine
 does.
 

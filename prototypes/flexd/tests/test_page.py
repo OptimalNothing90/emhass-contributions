@@ -26,6 +26,7 @@ from tests.house import (
     fixed_load,
     served,
 )
+from tests.test_metering import play
 
 TOKEN = "a-token-for-the-tests"
 MARKUP = "<img src=x onerror=alert(1)> & <b>co</b>"
@@ -878,3 +879,54 @@ def test_which_programs_any_may_use(browser, tmp_path):
         save(lambda: page.locator("#any1").uncheck())
         assert allowed() == (["eco", "quick"],) * 2
         page.get_by_text("Any program: eco, quick").wait_for()
+
+
+# -- a machine that runs ---------------------------------------------------------------------
+
+
+def draws(house, name, curve, begin, minutes):
+    """Its meter, until so many minutes after `begin`."""
+    until = begin + timedelta(minutes=minutes)
+    play(house, name, curve, begin, until=until)
+    house.now = until
+
+
+@pytest.mark.parametrize("language, width", [("en", 1200), ("de", 320)])
+def test_a_running_machine_says_how_far_it_is(browser, tmp_path, language, width):
+    short = [(4, 60), (22, 2000), (40, 130), (10, 40), (14, 420)]
+    house = House(tmp_path, [{"type": "washing-machine", "id": "washer"}])
+    draws(house, "washer", [*short, (25, 1)], SEVEN - timedelta(hours=20), 114)
+    (learned,) = house.actions.list_devices()[0]["learned"]
+    house.actions.name_learned("washer", learned["id"], "short")
+    house.restart()
+    draws(house, "washer", short, SEVEN, 12)
+    german = language == "de"
+    with visit(browser, house, language=language, width=width) as page:
+        washer = card(page, "washer")
+        about = "Fertig etwa 08:30 Uhr" if german else "Ready about 08:30"
+        washer.get_by_text(about).wait_for()
+        far = "12 min von 1 h 30 min" if german else "12 min of 1 h 30 min"
+        washer.get_by_text(far).wait_for()
+        washer.get_by_text(re.compile(r"10:30.*\(eco\)")).wait_for()
+        bar = washer.get_by_role("progressbar")
+        assert bar.get_attribute("max") == "90"
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+
+
+def test_a_machine_that_is_only_watched(browser, tmp_path):
+    house = House(tmp_path, [])
+    with visit(browser, house, at="#machines") as page:
+        page.get_by_role("button", name="Add a machine").click()
+        page.get_by_label("Kind").select_option("washing-machine")
+        page.get_by_label("Only watch").check()
+        assert page.get_by_label("Use typical programs").count() == 0
+        page.get_by_role("button", name="Save").click()
+        page.get_by_role("link", name="Today").click()
+        washer = card(page, "Washing machine")
+        washer.get_by_text("When it runs, flexd says until when").wait_for()
+        assert washer.get_by_role("button").count() == 0
+        draws(house, "washing-machine", [(60, 700)], SEVEN, 20)
+        page.reload()
+        washer.get_by_text("flexd is still learning this machine").wait_for()
+        washer.get_by_text("Runs since 07:00, 20 min").wait_for()
+        assert washer.get_by_role("button").count() == 0

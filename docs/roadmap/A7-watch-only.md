@@ -44,3 +44,47 @@ wrong by two hours, and so is the time a person reads.
 - The car's plan makes room for the rest of the run (test with the planner).
 - Browser test of the running card. The suite, the compose smoke test and `check_day.py` pass.
 - "Keep it small" holds: `simplify`, lines added and removed, review with `gpt-6.3-astra`.
+
+## Outcome
+
+2026-12-26, branch `feat/recognise-runs`. Guide: [docs/devices.md](../../prototypes/flexd/docs/devices.md#which-program-runs-and-until-when).
+
+- `python -m pytest -q`: `1510 passed, 1 skipped`, 39 of them in `tests/test_recognise.py`, three browser cases for the running card.
+- `bash tests/e2e/test_compose_smoke.sh` against EMHASS `v0.21.0`: `E2E OK`. `check_day.py`: `DAY OK`.
+- The message "it is done" in a real Home Assistant and a real Node-RED against stand-ins: `flexd-stand-ha OK`,
+  `flexd-stand-node-red OK`.
+- **The case of 2026-12-25:** after 12 minutes the learned 90-minute program is shown with its end, and the typical *eco* as what it can still
+  be. The car's plan makes room for the rest of the run and no more.
+- **Share of right guesses**, made-up curves, 100 runs of each program, heating 10 % longer or shorter, with the memory flexd has between
+  two looks:
+
+| | after 5 min | 15 min | 30 min | 60 min |
+|---|---|---|---|---|
+| washing machine, three programs | 67 % | 67 % | 100 % | 100 % |
+| dishwasher, three programs | 67 % | 67 % | 95 % | 91 % |
+| two similar dishwasher programs and a third | 33 % | 33 % | 50 % | 67 % |
+| the end of these, to a quarter of an hour | 67 % | 67 % | 84 % | 100 % |
+| dryer, three programs | 33 % | 33 % | 48 % | 61 % |
+
+  The right one was never ruled out, also with heating 20 % longer or shorter. Programs begin alike, so the first quarter of an hour is
+  a guess, and a dryer's programs differ only in when they end.
+- `simplify` with four readers: 26 items, 25 taken, two of them in part.
+- Review with `gpt-6.3-astra`, twice: 15 findings, then 8 on the fixes. 20 fixed, each with a test. The worst: a pause at the end
+  of the likely program let the dryer start before the washing was done, and a meter that died reported "finished". Three are left for
+  [B1](B1-family-defects.md), which follows at once: idle draw between 10 and 25 W counts as the beginning of a run when flexd
+  has just started, and a finished run that is unlike the announced program, but was not contradicted while it ran, is still
+  learned under its name. The fixes of the second pass were not reviewed again.
+- Source: 449 lines added, 71 removed, of them 51 and 11 for the page.
+
+Decisions:
+
+- One measure of likeness, `metering.apart_wh`, for finished runs and for one that is under way: how far two courses are ever
+  apart in the energy drawn until the same moment.
+- The comparison only replaces the program of the running need. Plan, limits, chains and timeline follow by themselves; no second need.
+- A new plan only when the likely program ends more than a quarter of an hour earlier or later.
+- While a meter sees a run, the need stays running until the meter knows the end. Before, the clock ended it, and the
+  meter brought it back.
+- New for everybody with a meter: a run nobody announced gets the likely program instead of the usual one, and one that is
+  unlike the only described program is learned as a new one.
+
+**Not checked:** a real meter and a real machine. All curves are made up.

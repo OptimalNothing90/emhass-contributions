@@ -88,6 +88,52 @@ Never let such a socket switch the machine.
 - **Not learned** is a run that was not seen from the beginning, with 20 minutes of rest before it, to the end, or one in which a meter that
   reports regularly was silent for more than about six minutes while the machine was on.
 
+### Which program runs, and until when
+
+While the machine runs, flexd compares what it has drawn since its start with the programs it knows, every five minutes. The measure
+is the one from above: how far two courses are ever apart in the energy drawn until the same moment.
+
+- **The most likely program gives the time**: `ready_at`. What it can still be instead is in `maybe`, each with its own time. The plan
+  counts with the likely one. A dryer that waits for the washing, and "ready by", count with the longest that is still possible.
+- One written only as energy and duration has no course to compare. It is ruled out when much more energy was drawn.
+- `seen` says how sure it is: `certain` when only one is left, `likely`, or `unknown` when none fits. Then the end is that of the usual
+  program, and the run is learned as a new one. Without a comparison it is `null`.
+- **A program that was announced counts** until the readings clearly contradict it and another one fits. `announced_as` then has its name.
+- Typical programs are estimates. They stay possible for longer and are never the most likely one while a learned or written one with
+  a course of power fits. So this begins to help with the first learned program.
+
+How often the most likely one is right, with made-up curves of three programs each and heating that lasts 10 % longer or shorter:
+
+| | after 5 min | 15 min | 30 min | 60 min |
+|---|---|---|---|---|
+| washing machine | 67 % | 67 % | 100 % | 100 % |
+| dishwasher | 67 % | 67 % | 95 % | 91 % |
+| two dishwasher programs that differ by a quarter of an hour, and a third | 33 % | 33 % | 50 % | 67 % |
+| their end, to a quarter of an hour | 67 % | 67 % | 84 % | 100 % |
+| dryer | 33 % | 33 % | 48 % | 61 % |
+
+Programs begin alike, so the first minutes are a guess, and a dryer's programs differ only in when they end. The right one was
+never ruled out. flexd does not change its mind for a program that ends within the same quarter of an hour.
+
+- **The end:** when only one learned or written program is possible any more and its time is up, five minutes of rest are enough. Else it takes 20, and until then
+  the run goes on, so that nothing that waits for it starts in a pause.
+- A meter that falls silent while the machine draws power has not seen the end: flexd then goes by the time of the program and says
+  so (`end_is_known` is false), and there is no message.
+- A run that had begun before flexd or the meter was there is not compared.
+
+### A machine that is only watched
+
+Many machines cannot be started from outside, and people press the button when they like. Tick "Only watch" on the page, or:
+
+```yaml
+devices:
+  - {id: washing-machine, type: washing-machine, watch_only: true}
+```
+
+It needs no programs. flexd suggests no time and asks for nothing. It says "runs since 22:31, ready about 00:01", and plans the rest of
+the house around it. During the first run it can only say that the machine runs; from the second one of the same program on it
+knows the end.
+
 How exact it is, with made-up curves: start and end are right to one reading, the energy to 1 % at a reading every 10
 seconds and 3 % at one a minute. With one every five minutes, or a gap of five minutes, the energy can be off by what the machine draws
 in that time, up to 175 Wh while it heats, and twice that for slow readings. Ten seconds to a minute is a good
@@ -247,6 +293,7 @@ Of these machines only one runs at a time, from its start to its end, to the min
 | `flexd/devices/<source>/dishwasher/done`, `.../cancel` | empty |
 | `flexd/devices/<source>/dishwasher/error` | from flexd: why it refused |
 | `flexd/plan/devices/dishwasher/phase`, `.../program`, `.../start_at`, `.../latest_start`, `.../waits_for` | from flexd, retained. `phase` is `none` without a need |
+| `flexd/plan/devices/dishwasher/event` | from flexd, not retained: `{"event": "done", ...}` once, when it is known that a run has finished |
 | `flexd/plan/devices/dishwasher/need` | from flexd, retained: the newest need as JSON, as in REST |
 
 Send the commands without `retain`. The broker repeats retained ones at every connect, and flexd ignores what is

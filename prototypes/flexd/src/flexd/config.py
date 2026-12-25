@@ -179,7 +179,11 @@ class DeviceDefinition(BaseModel):
     type: DeviceType | None = None
     id: str = Field(pattern=ID_PATTERN)  # the type when not given
     name: str | None = Field(default=None, max_length=60)
-    programs: list[Program] = Field(min_length=1)  # those of the type when not given
+    # people start it when they like, for example because it cannot be started from outside:
+    # flexd suggests nothing and says from its power meter how long it runs
+    watch_only: bool = False
+    # those of the type when not given; none is enough for one that is only watched
+    programs: list[Program] = []
     default_program: str | None = None  # the first one when not given
     # those flexd may choose from when somebody asks for `any`, a learned one by its name;
     # all but `quick` when not given
@@ -199,7 +203,9 @@ class DeviceDefinition(BaseModel):
             if data.keys() & {"quiet", "deadline_rules"}
             else TYPE_TIMES.get(kind, {})
         )
-        return {"id": kind, "programs": DEVICE_TYPES[kind]} | times | data
+        # the time a watched one still runs is read from what it has really shown
+        programs = {} if data.get("watch_only") else {"programs": DEVICE_TYPES[kind]}
+        return {"id": kind} | programs | times | data
 
     @field_validator("quiet")
     @classmethod
@@ -211,10 +217,14 @@ class DeviceDefinition(BaseModel):
     @model_validator(mode="after")
     def _names(self):
         ids = [p.id for p in self.programs]
+        if not ids and not self.watch_only:
+            raise ValueError(
+                f"device {self.id}: programs: give at least one, or a type that has some"
+            )
         if len(set(ids)) != len(ids):
             raise ValueError(f"device {self.id}: program ids must differ, got {ids}")
         if self.default_program is None:
-            self.default_program = ids[0]
+            self.default_program = ids[0] if ids else None
         elif self.default_program not in ids:
             raise ValueError(
                 f"device {self.id}: default_program {self.default_program!r} is none of "
@@ -224,7 +234,7 @@ class DeviceDefinition(BaseModel):
 
     def least_peak_w(self, step: timedelta) -> float:
         """What it draws at least once in a step, with its lightest program."""
-        return min(max(p.on_grid(step)) for p in self.programs)
+        return min((max(p.on_grid(step)) for p in self.programs), default=0.0)
 
 
 class PowerGroupConfig(BaseModel):

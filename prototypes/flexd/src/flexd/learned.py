@@ -10,7 +10,6 @@ import re
 import threading
 from datetime import timedelta
 from functools import cached_property
-from itertools import accumulate, zip_longest
 from pathlib import Path
 
 from pydantic import (
@@ -23,7 +22,7 @@ from pydantic import (
 )
 
 from flexd.errors import Invalid, Unknown
-from flexd.metering import BIN, BIN_H, Run
+from flexd.metering import BIN, BIN_H, Run, apart_wh, may_be_apart_wh
 from flexd.models import ID_PATTERN
 from flexd.needs import MAX_DURATION_MIN, Program
 from flexd.storage import read_json, write_json
@@ -31,7 +30,62 @@ from flexd.storage import read_json, write_json
 log = logging.getLogger(__name__)
 
 RUNS = 5  # kept per group
+NOISE_WH = 10.0  # less does not tell two programs apart
 GROUPS = 20  # per device; the one not seen for longest makes room
+
+
+def _apart(seen: list[float], offset: int, program: Program) -> float:
+    course = program.on_grid(BIN)
+    if program.profile_w is None:  # nobody said when it draws, only how much
+        return max(0.0, (sum(seen) - sum(course)) * BIN_H)
+    return apart_wh(seen, course[offset : offset + len(seen)])
+
+
+def is_like(
+    seen: list[float],
+    offset: int,
+    program: Program,
+    *,
+    blur_wh: float = 0.0,
+    doubt: float = 1.0,
+) -> bool:
+    """Can a run that has drawn `seen` (mean watts per BIN), beginning `offset` BINs after
+    its start, be this program? `blur_wh`: what the meter cannot tell. `doubt`: how much
+    further than usual they may be apart. A typical program is only an estimate, so it
+    may be apart twice as far."""
+    most = may_be_apart_wh(sum(program.on_grid(BIN)) * BIN_H)
+    most *= doubt * (2 if program.is_estimate else 1)
+    return _apart(seen, offset, program) <= most + blur_wh
+
+
+def recognise(
+    seen: list[float], offset: int, programs: list[Program], *, blur_wh: float = 0.0
+) -> list[Program] | None:
+    """Which of the programs it can be, the most likely one first, [] for none of them.
+    None when nothing can be said, because all of them are estimates: one can be ruled
+    out, but none is the nearest. `programs`: the one to take first when several are
+    equally near."""
+    if programs and all(p.is_estimate for p in programs):
+        return None
+    near = []
+    for program in programs:
+        longest = max(1.1 * program.duration, program.duration + 2 * BIN)
+        if (offset + len(seen)) * BIN > longest:
+            continue
+        if is_like(seen, offset, program, blur_wh=blur_wh):
+            estimate = program.is_estimate
+            far = 0 if estimate else _apart(seen, offset, program) // NOISE_WH
+            near.append((estimate, far, program))
+    return [program for *_, program in sorted(near, key=lambda n: n[:2])]
+
+
+def choose(found: list[Program], now_as: str) -> Program:
+    """The one to go on with. Another one that ends at about the same time is worth no new
+    plan, unless the one before is only an estimate."""
+    likely = found[0]
+    same = next((p for p in found if p.id == now_as), likely)
+    close = abs(same.duration - likely.duration) <= 3 * BIN
+    return same if close and (likely.is_estimate or not same.is_estimate) else likely
 
 
 class SeenRun(BaseModel):
@@ -50,18 +104,11 @@ class SeenRun(BaseModel):
         energy, and at no moment far apart in what they have drawn until then."""
         longer = max(self.minutes, other.minutes)
         more = max(self.energy_wh, other.energy_wh)
-        apart = max(
-            abs(a - b)
-            for a, b in zip_longest(
-                accumulate(self.profile_w),
-                accumulate(other.profile_w),
-                fillvalue=more / BIN_H,
-            )
-        )
+        apart = apart_wh(self.profile_w, other.profile_w)
         return (
             abs(self.minutes - other.minutes) <= max(10, 0.1 * longer)
             and abs(self.energy_wh - other.energy_wh) <= max(50, 0.15 * more)
-            and apart * BIN_H <= max(50, 0.2 * more)
+            and apart <= may_be_apart_wh(more)
         )
 
     def as_program(self, name: str) -> Program:

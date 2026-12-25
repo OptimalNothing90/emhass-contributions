@@ -321,6 +321,25 @@ class House:
         return [row for row in rows if isinstance(row[2], list)]
 
 
+def spread(curve, rng, much):
+    """Another run of the same program: heating takes as long as the water is cold, the
+    rest varies little, and so does the power."""
+    out = []
+    for minutes, watts in curve:
+        much_here = much if watts >= 1000 else much / 3
+        minutes *= rng.uniform(1 - much_here, 1 + much_here)
+        out.append((minutes, watts * rng.uniform(0.95, 1.05)))
+    return out
+
+
+def by_minute(curve, step=5):
+    """The curve's mean watts per `step` minutes."""
+    fine = [w for minutes, w in curve for _ in range(round(minutes * 10))]
+    size = step * 10
+    parts = [fine[i : i + size] for i in range(0, len(fine), size)]
+    return [round(sum(p) / size, 1) for p in parts]
+
+
 def charge_point(**more):
     """One of evcc's `loadpoints` as in its /api/state, a car at 40 % that shall have 80 %."""
     return {

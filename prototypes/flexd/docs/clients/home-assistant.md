@@ -43,6 +43,14 @@ the file on GitHub) and make one automation of it per machine.
   step fits, the message has the best start alone.
 - The buttons belong to one message. After a restart of Home Assistant press "loaded" again.
 
+### A message when it is done
+
+[`flexd_is_done.yaml`](home-assistant/flexd_is_done.yaml), for a machine whose [power meter](../devices.md#let-a-power-meter-find-the-programs)
+flexd reads, however it was started. It looks once a minute and says "Finished at 00:01". flexd knows the end after
+five to 20 minutes of rest, because programs pause, so the message comes that much later. When only the usual time of the program is
+up, or Home Assistant was restarted in the last minutes of the run, there is no message. With MQTT the
+same is an event at `flexd/plan/devices/<device>/event`.
+
 ### Home Connect (Bosch, Siemens, Neff, Gaggenau)
 
 [`flexd_home_connect.yaml`](home-assistant/flexd_home_connect.yaml). Needs the `home_connect` integration. What you

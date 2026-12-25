@@ -67,7 +67,7 @@ shows no charge.
 - **Numbers equal the plan** (`tests/test_cars.py`): energy and cost of the car with sun and battery and a first step that is
   partly over; charge of the battery at the end, in the answer and on the page.
 - **MCP** answers "is the car full by seven?": `reaches_goal`, `goal_reached_at`, `short_by_wh`.
-- `simplify` with four readers: 27 items, 21 taken.
+- `simplify` with four readers: 34 items, some of them twice, 27 taken.
 - Review with `gpt-6.3-astra`, twice: 15 findings, then 8 on the fixes; 22 fixed, each with a test where it changes what is
   answered. The worst: an odd `network` value in evcc's state would have switched off the check that evcc does not command the
   house battery, because the link for the page was read in the same step. A refused request showed the plan of the car that stood there

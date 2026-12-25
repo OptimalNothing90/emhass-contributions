@@ -1,0 +1,59 @@
+blueprint:
+  name: "flexd: tell me when a machine is done"
+  description: >-
+    For a machine whose power meter flexd reads, however it was started, also one that flexd
+    only watches. Needs the rest_command flexd_get from the flexd guide for Home Assistant.
+  domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    machine:
+      name: Machine
+      description: Its id in flexd, such as washing-machine
+      selector: {text: {}}
+    notify_action:
+      name: Who gets the message
+      description: The action of a phone with the companion app
+      default: notify.mobile_app_phone
+      selector: {text: {}}
+
+# one that waits for the end of a run does not begin again
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: time_pattern
+    minutes: "/1"
+
+variables:
+  machine: !input machine
+  notify_action: !input notify_action
+
+actions:
+  - action: rest_command.flexd_get
+    data: {path: "needs/{{ machine }}"}
+    response_variable: answer
+    continue_on_error: true
+  - if: "{{ answer is not defined or answer.status >= 400 or answer.content.state != 'running' }}"
+    then:
+      - stop: it does not run
+  - variables:
+      need: "{{ answer.content.id }}"
+  - repeat:
+      sequence:
+        - delay: {minutes: 1}
+        - action: rest_command.flexd_get # without an answer the one before stays
+          data: {path: "needs/{{ machine }}"}
+          response_variable: answer
+          continue_on_error: true
+      # its time was up is not enough: flexd has to know that it has finished
+      until: >-
+        {{ answer.status == 404 or answer.status < 400 and (answer.content.id != need
+           or answer.content.state not in ['running', 'done'] or answer.content.end_is_known) }}
+  - if: "{{ answer.status < 400 and answer.content.id == need and answer.content.state == 'done' }}"
+    then:
+      - action: "{{ notify_action }}"
+        data:
+          title: "{{ answer.content.name }}"
+          message: "Finished at {{ as_timestamp(answer.content.ended_at) | timestamp_custom('%H:%M') }}."
+          data: {tag: "flexd-{{ machine }}-done"}

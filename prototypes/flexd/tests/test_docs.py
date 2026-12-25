@@ -155,7 +155,7 @@ def test_every_topic_is_sent_or_heard():
         "flexd/availability",
         "flexd/plan/(state|full)",
         "flexd/plan/demands/[^/]+/(on|setpoint|valid_until)",
-        f"flexd/plan/devices/[^/]+/(phase|need|{'|'.join(DEVICE_LEAVES)})",
+        f"flexd/plan/devices/[^/]+/(phase|need|event|{'|'.join(DEVICE_LEAVES)})",
         "flexd/(demands|templates|devices)/[^/]+/[^/]+/error",
     ]
     pattern = (

@@ -186,8 +186,10 @@ def timeline(
                 ]
             add("energy", need["id"], need["name"] or need["id"], steps)
         elif need["start_at"]:
-            run = map(datetime.fromisoformat, (need["start_at"], need["ready_at"]))
-            steps = [(*run, need["requirement"]["mean_w"])]
+            start = datetime.fromisoformat(need["start_at"])
+            # as planned: nobody may know when it is ready
+            lasts = timedelta(minutes=need["requirement"]["duration_min"])
+            steps = [(start, start + lasts, need["requirement"]["mean_w"])]
             name = names.get(need["device"], need["device"])
             add("machine", need["device"], name, steps)
     for n, name in enumerate(fixed_loads if view.usable(now) else []):

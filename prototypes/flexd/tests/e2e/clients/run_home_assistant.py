@@ -48,7 +48,7 @@ class HomeAssistant(Client):
         (self.folder / "automations.yaml").write_text(made, "utf-8")
         self.call("automation.reload")
         loaded = "{{ states.automation | map(attribute='state') | list }}"
-        wait_for("three automations", lambda: self.template(loaded).count("on") == 3)
+        wait_for("four automations", lambda: self.template(loaded).count("on") == 4)
 
     def log_in(self) -> None:
         """The first user of a fresh installation, a test value."""
@@ -95,6 +95,13 @@ class HomeAssistant(Client):
             home_connect("dishwasher", "start", program="any", program_keys=keys),
             home_connect("washer", "finish"),
             {"id": "dryer", "use_blueprint": {"path": path, "input": given}},
+            {
+                "id": "dryer_done",
+                "use_blueprint": {
+                    "path": "flexd/flexd_is_done.yaml",
+                    "input": {"machine": DRYER},
+                },
+            },
         ]
 
     def call(self, action: str, **data) -> None:

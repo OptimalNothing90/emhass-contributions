@@ -25,6 +25,8 @@ class _Watched:
     # recorded readings can teach a program and say nothing about now
     is_live: bool = False
     was_live: bool = False  # while the machine was on
+    compared: int = 0  # BINs of this run that were compared with the programs
+    over_at: datetime | None = None  # by the only program it can be
     # start and end must reach the registry in their order
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -71,9 +73,18 @@ class Meters:
             watched = list(self._watched.items())
         for device, one in watched:
             with one.lock:
-                self._step(device, one, lambda meter: meter.tick(now), now)
-                if one.need and one.meter.is_running and one.meter.is_on:
+                self._step(device, one, lambda meter: self._decide(one, now), now)
+                # also in a pause: nobody knows yet whether it is the end
+                if one.need and one.meter.is_running:
                     self._runs_on(one, now)
+
+    @staticmethod
+    def _decide(watched: _Watched, now: datetime) -> Run | None:
+        """When the time of its program is up, a short rest is the end."""
+        meter, over_at = watched.meter, watched.over_at
+        if over_at and now >= over_at and meter.rests_for(now) >= BIN:
+            return meter.cut()
+        return meter.tick(now)
 
     def _step(
         self,
@@ -94,6 +105,8 @@ class Meters:
         runs = watched.is_live and meter.is_running and meter.is_on
         if runs and watched.reported != meter.start:
             self._report(device, watched, meter.start, meter.rested_since, now)
+        if runs and watched.need:
+            self._compare(watched, now)
 
     def _report(self, device: str, watched: _Watched, since, rested, now) -> None:
         watched.reported = since
@@ -105,6 +118,20 @@ class Meters:
         except Refused as exc:
             log.warning("%s runs, says its meter, but: %s", device, exc)
 
+    def _compare(self, watched: _Watched, now: datetime) -> None:
+        """A new BIN can say something new, a new reading alone does not."""
+        meter = watched.meter
+        bins = (now - meter.start) // BIN
+        if bins == watched.compared:
+            return
+        watched.compared, watched.over_at = bins, None
+        if course := meter.seen_until_now(now):
+            seen = {"begun": meter.rested_since is not None, "blur_wh": meter.blur_wh()}
+            with contextlib.suppress(Refused):  # the need is too old to be kept
+                watched.over_at = self._devices.compare(
+                    watched.need, meter.start, course, **seen, now=now
+                )
+
     def _runs_on(self, watched: _Watched, now: datetime) -> None:
         meter = watched.meter
         with contextlib.suppress(Refused):  # the need is too old to be kept
@@ -113,6 +140,7 @@ class Meters:
 
     def _ended(self, device: str, watched: _Watched, run: Run, now: datetime) -> None:
         need, watched.need = watched.need, None
+        watched.compared, watched.over_at = 0, None
         try:
             self._devices.seen_to_end(device, need, run, now=now)
         except Refused as exc:  # removed a moment ago

@@ -46,7 +46,8 @@ class Program(BaseModel):
     energy_wh: float | None = Field(default=None, gt=0, le=MAX_ENERGY_WH)
     duration_min: float | None = Field(default=None, gt=0, le=MAX_DURATION_MIN)
     peak_w: float | None = Field(default=None, gt=0, le=MAX_POWER_W)
-    origin: Literal["manual", "learned", "typical"] = "manual"
+    # "unknown": nobody has seen it yet, and its duration is only how far to plan ahead
+    origin: Literal["manual", "learned", "typical", "unknown"] = "manual"
 
     @model_validator(mode="after")
     def _one_form(self):
@@ -102,7 +103,7 @@ class Program(BaseModel):
     @property
     def is_estimate(self) -> bool:
         """No profile of this very machine: cost and power are approximate."""
-        return self.profile_w is None or self.origin == "typical"
+        return self.profile_w is None or self.origin in ("typical", "unknown")
 
 
 class State(StrEnum):
@@ -148,6 +149,11 @@ class ProgramNeed(BaseModel):
     reported_done: bool = False
     # a `set` run whose time has come without a report
     execution_unknown: bool = False
+    # What a power meter says about the program of a run (flexd.learned.recognise); None
+    # when it says nothing.
+    seen: Literal["known", "unknown"] | None = None
+    maybe: dict[str, float] = {}  # what it can still be instead, and how many minutes
+    announced_as: str | None = None  # somebody named this one, and it was another
     revision: int = Field(default=0, ge=0)
     # What follows from the need in `after`, see linked(); never stored. Its end plus the
     # transfer, once that is known:
@@ -273,12 +279,25 @@ class ProgramNeed(BaseModel):
         return None if self.start is None else self.start + self.program.duration
 
     @property
+    def latest_end(self) -> datetime | None:
+        """When it is ready with the longest program it can still be: nothing that waits for
+        it may count on less."""
+        lasts = [self.program.duration, *self.still_possible.values()]
+        return None if self.start is None else self.start + max(lasts)
+
+    @property
+    def still_possible(self) -> dict[str, timedelta]:
+        """Other programs than `program`; none once the run is over."""
+        found = self.maybe if self.state is State.RUNNING else {}
+        return {name: timedelta(minutes=m) for name, m in found.items()}
+
+    @property
     def ended_by_clock(self) -> bool:
         return self.state is State.DONE and not self.reported_done
 
     @property
     def misses_ready_by(self) -> bool:
-        return self.end is not None and self.end > self.ready_by + JUST_NOW
+        return self.end is not None and self.latest_end > self.ready_by + JUST_NOW
 
 
 def settle(need: ProgramNeed, now: datetime) -> ProgramNeed:
@@ -330,7 +349,7 @@ def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
         known: dict = {"waits_for": None if said_done else first.device}
         if first.state in (State.CANCELLED, State.MISSED):
             known["blocked"] = f"it waits for {first.device}, which was {first.state}"
-        elif end := first.ended_at or first.end:
+        elif end := first.ended_at or first.latest_end:
             known["opens"] = end + need.transfer
         by_id[need.id] = need.model_copy(update=known)
     for need in reversed(list(by_id.values())):

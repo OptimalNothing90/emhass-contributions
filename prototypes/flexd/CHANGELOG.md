@@ -23,6 +23,13 @@ another one.
 - `set` and `running` take a `program` when it is another one than flexd knows. Every need has `program` at the top and
   `programs`; MQTT has a topic `program` per device, the simple API a value.
 - The demo has sun, a battery and a car.
+- **A power meter says which program runs, and until when**, while the machine runs, and how sure that is
+  ([guide](docs/devices.md#which-program-runs-and-until-when)). Before, a machine that nobody had announced was taken to run its
+  usual program.
+- **Machines that are only watched** (`watch_only`): started by hand, no suggestions, only "runs since, ready about".
+- A message when a machine is done, for Home Assistant and Node-RED, and as an MQTT event.
+- A run that is unlike the only program a device has is learned as a new one, no longer under that program's name. A machine with a power
+  meter runs until the meter knows the end, not until its time is up.
 
 ## 0.2.0 (2026-12-25)
 

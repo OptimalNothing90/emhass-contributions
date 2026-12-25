@@ -350,14 +350,16 @@ function card(device) {
         !need.execution_unknown && takeIt,
       );
     } else {
-      lines.push(h("p.big", {}, t("ready_at", when(need.ready_at))), h("p", {}, distance(need.ready_at)), ready(need),
-        h("div.row", {}, button("finished", ".main", report("done")), notToday));
+      lines.push(...running(need));
+      if (!device.watch_only) lines.push(ready(need), h("div.row", {}, button("finished", ".main", report("done")), notToday));
     }
-    lines.push(
+    if (!device.watch_only) lines.push(
       h("p.quiet", {}, `${t("program")}: ${need.requirement.program}, ${span(need.requirement.duration_min)}`),
       need.start_at && why(device, need),
       need.state === "open" && need.start_at && others(device, need, (start, name) => report("set", { start, program: name })),
     );
+  } else if (device.watch_only) {
+    lines.push(h("p", {}, need?.ended_at ? t("was_ready", when(need.ended_at)) : t("watching")));
   } else {
     const program = h("select", { id: id("program"), "data-of": of }, ...device.programs.map((p) =>
       h("option", { value: p, selected: p === device.default_program }, p)),
@@ -397,6 +399,22 @@ function card(device) {
 const alternative = (p) =>
   `${p.program}: ${t("latest_start", when(p.latest_start))}` +
   (p.start_at ? `; ${t("would_cost", when(p.start_at), money(p.extra_cost))}` : "");
+
+// How far it is, by its program or by what its power meter has made of it.
+function running(need) {
+  const { start_at: start, ready_at: end, maybe, seen, announced_as: named } = need;
+  const { program } = need.requirement;
+  const gone = -minutesTo(start), whole = end && need.requirement.duration_min;
+  return [
+    h("p.big", {}, end ? t(maybe.length ? "ready_about" : "ready_at", when(end)) : t("no_end_yet")),
+    end && h("progress", { max: whole, value: Math.min(gone, whole), "aria-label": t("so_far") }),
+    h("p", {}, t("runs_since", when(start)), ", ", end ? t("of_minutes", span(gone), span(whole)) : span(gone)),
+    seen && seen !== "unknown" && h("p", {}, t("seems", program)),
+    maybe.length > 0 && h("p.quiet", {}, t("or_until", maybe.map((m) => `${when(m.ready_at)} (${m.program})`).join(", "))),
+    seen === "unknown" && h("p", {}, t(end ? "seen_unknown" : "still_learning")),
+    named && h("p", {}, t("not_the_announced", named)),
+  ];
+}
 
 // Answers that are asked for when somebody opens a section, for the need and time they are
 // about.

@@ -14,7 +14,7 @@ import itertools
 import math
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from pydantic import ValidationError
@@ -556,15 +556,19 @@ class Actions:
         others = [d for d in self.list_demands() if d.type != "ev"]
         return [self._describe(d, self.clock()) for d in others]
 
+    @staticmethod
+    def _due(need: dict) -> datetime:
+        """Nobody waits for a machine that is only watched."""
+        by = need["ready_by"]
+        return datetime.fromisoformat(by) if by else datetime.max.replace(tzinfo=UTC)
+
     def list_needs(self, ended: bool = False) -> list[dict]:
         """Every need in the house, energy and programs, the earliest deadline first."""
         now = self.clock()
         house = self.registry.snapshot(now)  # both kinds from one moment
         needs = [self._describe(d, now) for d in house.demands]
         needs += self.devices.describe_all(house.programs, now, ended=ended)
-        return sorted(
-            needs, key=lambda n: (datetime.fromisoformat(n["ready_by"]), n["id"])
-        )
+        return sorted(needs, key=lambda n: (self._due(n), n["id"]))
 
     def _describe(self, d: Demand, now: datetime) -> dict:
         planned, _ = self.setpoint(d.id, now)

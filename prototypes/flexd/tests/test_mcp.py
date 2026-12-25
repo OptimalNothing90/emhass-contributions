@@ -351,9 +351,9 @@ async def test_refusals_name_what_would_work(tmp_path):
         assert "flexd.yaml" in await ask.refused("save_device", id="washer", name="x")
         assert "flexd.yaml" in await ask.refused("remove_device", device="washer")
         refused = await ask.refused("save_device", id="dryer", quiet=["night"])
-        assert (
-            "programs: Field required" in refused and "window must look like" in refused
-        )
+        assert "window must look like" in refused
+        refused = await ask.refused("save_device", id="dryer")
+        assert "give at least one" in refused
 
 
 async def test_devices_are_changed_in_part_and_removed(tmp_path):

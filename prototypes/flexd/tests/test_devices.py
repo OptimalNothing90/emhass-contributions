@@ -674,7 +674,7 @@ def test_program_needs_a_duration_and_one_form(program):
 @pytest.mark.parametrize(
     "change, words",
     [
-        ({"programs": []}, "at least 1"),
+        ({"programs": []}, "at least one"),
         ({"default_program": "turbo"}, "none of"),
         ({"quiet": ["22-06"]}, "must look like"),
         ({"programs": [{"energy_wh": 1, "duration_min": 1}] * 2}, "must differ"),
@@ -745,7 +745,7 @@ def test_a_device_in_use_stays_and_a_removed_one_is_gone(client):
     [
         ("dishwasher", DRYER, 409, "flexd.yaml"),
         ("car", DRYER, 409, "id of a demand"),
-        ("new", {}, 422, "programs: Field required"),
+        ("new", {}, 422, "programs: give at least one"),
         ("new", {"type": "toaster"}, 422, "type"),
         ("new", {"type": []}, 422, "type"),
         ("new", DRYER | {"id": "other"}, 422, "id cannot change"),

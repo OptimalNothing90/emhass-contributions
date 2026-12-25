@@ -24,6 +24,7 @@ from flexd.transports.rest_api import MAX_BODY_BYTES, Announce, Running, SetStar
 log = logging.getLogger(__name__)
 
 RETRY_S = 10.0
+UNDER_WAY = ("running", "unconfirmed", "set")
 DEVICE_LEAVES = ("program", "start_at", "latest_start", "waits_for")
 
 
@@ -52,6 +53,7 @@ class MqttBridge:
         self._timer: asyncio.Task | None = None
         self._state: str | None = None  # the state word last sent
         self._devices: dict[tuple[str, str], str] = {}  # what was last sent
+        self._under_way: dict[str, str] = {}  # device -> the run whose end is news
 
     # -- intake ---------------------------------------------------------------
     async def handle_message(self, topic: str, payload: str) -> None:
@@ -267,12 +269,25 @@ class MqttBridge:
             leaves |= {k: need and need[k] for k in DEVICE_LEAVES}
             leaves["need"] = need and json.dumps(need)
             values |= {(device["id"], leaf): v or "" for leaf, v in leaves.items()}
+            if need and need["phase"] in UNDER_WAY:
+                self._under_way[device["id"]] = need["id"]
+            elif need and need["phase"] == "done" and need["end_is_known"]:
+                # its time may have been up before somebody said so
+                if self._under_way.pop(device["id"], None) == need["id"]:
+                    await self._say_done(device["id"], need)
         gone = dict.fromkeys(self._devices.keys() - values.keys(), "")
         for (name, leaf), value in (values | gone).items():
             if self._devices.get((name, leaf)) != value:
                 topic = f"{self._base}/plan/devices/{name}/{leaf}"
                 await self._client.publish(topic, value, retain=True)
         self._devices = values
+
+    async def _say_done(self, device: str, need: dict) -> None:
+        """Once and not retained: something to act on, not a state."""
+        event = {"event": "done", "need": need["id"], "name": need["name"]}
+        event |= {"started_at": need["actual_start"], "ended_at": need["ended_at"]}
+        topic = f"{self._base}/plan/devices/{device}/event"
+        await self._client.publish(topic, json.dumps(event), retain=False)
 
     async def _clear_unknown(self, name: str) -> None:
         if name not in {d["id"] for d in self._actions.list_devices()}:

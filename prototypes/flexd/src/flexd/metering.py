@@ -18,7 +18,7 @@ Pure clock arithmetic, no I/O.
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from itertools import takewhile
+from itertools import accumulate, takewhile, zip_longest
 
 ON_W = 10.0  # above most standby, below any pump
 QUIET = timedelta(minutes=20)
@@ -37,12 +37,26 @@ BIN_H = BIN / HOUR
 MAX_BINS = timedelta(days=1) // BIN  # longer than any program
 
 
+def apart_wh(course: list[float], other: list[float]) -> float:
+    """The one measure of likeness: how far two courses (mean watts per BIN) ever are from
+    each other in the energy drawn until the same moment. One that has ended draws
+    nothing more."""
+    apart = accumulate(a - b for a, b in zip_longest(course, other, fillvalue=0.0))
+    return max(map(abs, apart), default=0.0) * BIN_H
+
+
+def may_be_apart_wh(energy_wh: float) -> float:
+    """What other laundry and colder water explain, for a program that takes this much."""
+    return max(50.0, 0.2 * energy_wh)
+
+
 @dataclass
 class Run:
     start: datetime
     end: datetime
     profile_w: list[float]  # mean power per BIN
     whole: bool  # beginning and end were seen, and nothing in between was guessed
+    end_seen: bool = True  # False: the meter fell silent while the machine was on
 
     @property
     def energy_wh(self) -> float:
@@ -115,6 +129,8 @@ class Meter:
         regular = timedelta(0) < self.pace < ONLY_CHANGES
         if self.is_on and now - seen > (MAX_SILENCE if regular else OF_CHANGES):
             run = self._end(self._stretches(seen), whole=False)
+            if run:
+                run.end_seen = False
             self.off_since = None  # nobody has seen it rest
             self.last = None
             return run
@@ -139,8 +155,15 @@ class Meter:
         rested = self.off_since and self.start and self.start - self.off_since >= QUIET
         return self.off_since if rested else None
 
+    def rests_for(self, now: datetime) -> timedelta:
+        """How long a run under way has drawn nothing."""
+        if self.is_on or not self.pieces:
+            return timedelta(0)
+        return now - self._last_on()
+
     def cut(self) -> Run | None:
-        """A resting machine has been loaded again: what comes now is another run."""
+        """The run is over earlier than its rest alone would tell: the machine has been
+        loaded again, or the time of its program is up."""
         if self.is_on or not self.pieces:
             return None
         return self._end(self._stretches(self.last[0]))
@@ -148,6 +171,22 @@ class Meter:
     def so_far(self, now: datetime) -> list[float]:
         """Mean power per BIN of the run under way."""
         return self._profile(self.start, now)
+
+    def seen_until_now(self, now: datetime) -> list[float]:
+        """so_far, of the BINs that are over; [] when a part of it was not measured."""
+        if self.endless or self.start is None or self._is_guessed(self.start, now):
+            return []
+        if self.pace < ONLY_CHANGES and now - self.last[0] > self._long_silence:
+            return []  # what it draws by now is a guess
+        return self._profile(self.start, self.start + (now - self.start) // BIN * BIN)
+
+    def blur_wh(self) -> float:
+        """How wrong the energy of the run can be because nobody knows when, between two
+        readings, the power changed."""
+        if self.pace >= ONLY_CHANGES:  # it says so when it does
+            return 0.0
+        pieces = self._until(self.newest)
+        return max((p.high * (p.silence / HOUR) for p in pieces), default=0.0)
 
     # -- what the readings say -------------------------------------------------------
     def _keep(self, piece: Piece) -> None:
@@ -235,11 +274,16 @@ class Meter:
     def _is_guessed(self, begin: datetime, end: datetime) -> bool:
         """A meter that reports regularly was silent while the machine was on. Five
         minutes are little."""
-        most = max(1.2 * BIN, 3 * self.pace)
         return self.pace < ONLY_CHANGES and any(
-            p.high > self.on_w and p.silence > most and begin <= p.begin < end
+            p.high > self.on_w
+            and p.silence > self._long_silence
+            and begin <= p.begin < end
             for p in self.pieces
         )
+
+    @property
+    def _long_silence(self) -> timedelta:
+        return max(1.2 * BIN, 3 * self.pace)
 
     @staticmethod
     def _span(stretches: list) -> tuple[datetime, datetime]:

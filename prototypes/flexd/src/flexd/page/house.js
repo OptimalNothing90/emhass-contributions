@@ -26,7 +26,7 @@ export function moment() {
       "grid_w" in house && item("flow_grid", signed("grid", house.grid_w)),
       house.price !== null && item("price", number(house.price, 3))),
     ...state.devices.filter(({ need }) => need?.state === "running").map(({ name, need }) =>
-      h("p", {}, t("runs", name, when(need.start_at), when(need.ready_at)))),
+      h("p", {}, need.ready_at ? t("runs", name, when(need.start_at), when(need.ready_at)) : `${name}: ${t("runs_since", when(need.start_at))}`)),
     house.next && h("p", {}, `${t("next")}: ${when(house.next.at)} ${loadName(house.next)}`));
 }
 

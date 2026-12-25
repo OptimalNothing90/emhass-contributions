@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from flexd.config import DeadlineRule, DeviceDefinition, TemplateDefinition
 from flexd.device_types import SMALL_LOADS
 from flexd.errors import Conflict, Invalid, Unknown
-from flexd.learned import Group, Learned
+from flexd.learned import Group, Learned, choose, is_like, recognise
 from flexd.localtime import (
     RuleConflict,
     match_rule,
@@ -91,6 +91,18 @@ def _phase(
     if start is None:
         return "planning" if reason == PLANNING else "no-time"
     return "suggested" if start > now else "now"
+
+
+# A machine that flexd has not seen running yet. The run goes on for as long as the meter
+# says so (DeviceManager.runs_on); nobody can tell its end.
+UNKNOWN = Program(
+    id="unknown", energy_wh=100, duration_min=QUIET / JUST_NOW, origin="unknown"
+)
+
+
+def _bins_before(need: ProgramNeed, since: datetime) -> int:
+    """How much of the run nobody measured, because flexd or the meter was away."""
+    return max(round((since - need.actual_start) / BIN), 0)
 
 
 def past_instant(value: str, field: str, now: datetime) -> datetime:
@@ -200,10 +212,10 @@ class DeviceManager:
                     "type"
                 )
                 if other_type:  # brings its own programs
-                    before.pop("programs")
+                    before.pop("programs", None)
                     before.pop("any_programs", None)
                 if other_type or "programs" in definition:
-                    before.pop("default_program")
+                    before.pop("default_program", None)
                 definition = before | definition
             if definition.get("id", device_id) != device_id:
                 raise Invalid(
@@ -226,6 +238,9 @@ class DeviceManager:
                 raise Conflict(f"flexd keeps at most {MAX_DEVICES} devices")
             if self._planner is not None:
                 self._planner.check_fits(device_id, defn)
+            waiting = self._newest(device_id, now) if defn.watch_only else None
+            if waiting and waiting.state in (State.OPEN, State.SET):
+                raise Conflict(f"{waiting.id} waits for its start; cancel it first")
             is_new = device_id not in self._saved
             self._write(self._saved | {device_id: defn})
             return self._describe_device(defn), is_new
@@ -252,6 +267,7 @@ class DeviceManager:
             "programs": list(programs),
             "default_program": d.default_program,
             "any_programs": [p.id for p in self._any_programs(d, groups)],
+            "watch_only": d.watch_only,
             # from its power meter (flexd.learned); `used`: flexd plans with it
             "learned": [
                 {
@@ -299,6 +315,8 @@ class DeviceManager:
         device has a need that has not ended, pressing again changes nothing."""
         with self._changing(now):
             defn = self._device(device_id)
+            if defn.watch_only:
+                raise Conflict(f"{device_id} is started by hand; flexd only watches it")
             options = self._options(defn, program)
             chosen = options[0] if options else self._program(defn, program)
             first = after and self._before(device_id, after, now)
@@ -370,8 +388,13 @@ class DeviceManager:
         return own | better
 
     def _program(self, defn: DeviceDefinition, name: str | None) -> Program:
+        groups = self.learned.of(defn.id)
         name = name or defn.default_program
-        programs = self._programs(defn, self.learned.of(defn.id))
+        if name is None:  # only watched: what it has shown most often
+            if not groups:
+                return UNKNOWN
+            name = max(groups, key=lambda g: len(g.runs)).id
+        programs = self._programs(defn, groups)
         if name in programs:
             return programs[name]
         known = ", ".join(programs)
@@ -426,7 +449,10 @@ class DeviceManager:
         if program is None:
             program = self._program(self._device(need.device), name)
         chosen = need.chosen or bool(name)
-        return {"program": program, "options": [], "chosen": chosen}
+        said = {"program": program, "options": [], "chosen": chosen}
+        if name:  # what the meter made of it counts no more
+            said |= {"seen": None, "maybe": {}, "announced_as": None}
+        return said
 
     def _times(
         self,
@@ -680,31 +706,108 @@ class DeviceManager:
                 return known
         return self.running(device_id, source=source, now=now, started_at=since)
 
+    def compare(
+        self,
+        need_id: str,
+        since: datetime,
+        course: list[float],
+        *,
+        begun: bool,
+        blur_wh: float,
+        now: datetime,
+    ) -> datetime | None:
+        """Which program is it? `course`: what the meter has seen from `since` on, mean
+        watts per BIN, and `blur_wh` how exactly; `begun`: the run began there. A program
+        that somebody has named counts until the readings clearly say otherwise. Answers
+        when the time of the only possible program is up, None when that is open."""
+        with self._changing(now):
+            need = self._require(need_id, now)
+            if need.state is not State.RUNNING:
+                return None
+            if not begun and since <= need.actual_start:
+                return None  # it ran before anybody looked, and nobody knows how long
+            defn, offset = self._device(need.device), _bins_before(need, since)
+            known = self._programs(defn, self.learned.of(defn.id))
+            first = {need.program.id: 0, defn.default_program: 1}
+            programs = sorted(known.values(), key=lambda p: first.get(p.id, 2))
+            found = recognise(course, offset, programs, blur_wh=blur_wh)
+            change = self._recognised(need, found, self._program(defn, None))
+            if need.chosen:
+                named = known.get(need.program.id, need.program)
+                if is_like(course, offset, named, blur_wh=blur_wh, doubt=1.5):
+                    return self._surely_over(need, [named])
+                change["seen"] = change["seen"] or "unknown"
+                change |= {"announced_as": need.program.id, "chosen": False}
+                change.setdefault("program", self._program(defn, None))
+            if program := change.get("program"):
+                if need.actual_start + program.duration <= now + BIN:
+                    # it has taken longer, and no moment may see it as over
+                    then = need.model_copy(update={"program": program})
+                    change["program"] = self._with_more_time(then, since, course, now)
+            if any(getattr(need, name) != value for name, value in change.items()):
+                self._registry.update_program_need(need_id, now, **change)
+            return self._surely_over(need, found or [])
+
+    @staticmethod
+    def _surely_over(need: ProgramNeed, possible: list[Program]) -> datetime | None:
+        """Only when there is no other choice, and never by an estimate: a pause may not be
+        taken for the end."""
+        if len(possible) != 1 or possible[0].is_estimate:
+            return None
+        return need.actual_start + possible[0].duration
+
+    @staticmethod
+    def _recognised(
+        need: ProgramNeed, found: list[Program] | None, usual: Program
+    ) -> dict:
+        """What changes in the need."""
+        if found is None:  # the one that was announced can have been ruled out
+            seen = "unknown" if need.announced_as else None
+            return {"seen": seen, "maybe": {}}
+        likely = choose(found, need.program.id) if found else usual
+        others = {p.id: p.duration / JUST_NOW for p in found if p.id != likely.id}
+        others = dict(sorted(others.items(), key=lambda o: (o[1], o[0])))
+        change = {"seen": "known" if found else "unknown", "maybe": others}
+        same = likely.id == need.program.id  # it may have got more time meanwhile
+        return change if same else change | {"program": likely}
+
     def runs_on(
         self, need_id: str, since: datetime, course: list[float], *, now: datetime
     ) -> None:
-        """It still draws power. When the time of its program is up all the same, the run
-        gets what was measured since then as its course, and a little more time."""
+        """It draws power, or pauses, and nobody knows that it is over. When the time of its
+        program is up all the same, the run gets what was measured since then as its
+        course, and a little more time: what waits for it may not begin."""
         with self._changing(now):
             need = self._require(need_id, now)
             due = need.state is State.RUNNING and need.end <= now + BIN
             newest = self._newest(need.device, now)
             if newest.id != need_id or not (due or need.ended_by_clock):
                 return
-            before = max(round((since - need.actual_start) / BIN), 0)
-            course = [round(need.program.mean_w, 1)] * before + course
-            wanted = -(-(now + QUIET - need.actual_start) // BIN)
-            course += course[-1:] * (wanted - len(course))
-            if not any(course) or len(course) > MAX_BINS:
-                return
-            program = Program(
-                id=need.program.id,
-                profile_w=course,
-                step_min=BIN / timedelta(minutes=1),
-                origin="typical",
-            )
-            changed = {"state": State.RUNNING, "ended_at": None, "program": program}
-            self._registry.update_program_need(need_id, now, **changed)
+            program = self._with_more_time(need, since, course, now)
+            if program is not need.program:
+                changed = {"state": State.RUNNING, "ended_at": None}
+                changed["program"] = program
+                self._registry.update_program_need(need_id, now, **changed)
+
+    @staticmethod
+    def _with_more_time(
+        need: ProgramNeed, since: datetime, course: list[float], now: datetime
+    ) -> Program:
+        """Its program with what was measured from `since` on, and a little more time."""
+        course = [round(need.program.mean_w, 1)] * _bins_before(need, since) + course
+        unknown = need.program.origin == "unknown"
+        # a plan for every twenty minutes of it would be too many
+        ahead = 2 * QUIET if unknown else QUIET
+        wanted = -(-(now + ahead - need.actual_start) // BIN)
+        course += course[-1:] * (wanted - len(course))
+        if not any(course) or len(course) > MAX_BINS:
+            return need.program
+        return Program(
+            id=need.program.id,
+            profile_w=course,
+            step_min=BIN / timedelta(minutes=1),
+            origin="unknown" if unknown else "typical",
+        )
 
     def is_loaded_again(self, need_id: str, now: datetime) -> bool:
         """The run of this need is over for the household, which has announced another."""
@@ -720,7 +823,7 @@ class DeviceManager:
         """`need_id`: the need this run was reported for. None: it belongs to none that
         flexd knows, and must not end another."""
         program = None
-        if need_id is not None:
+        if need_id is not None and run.end_seen:  # else its time decides
             program = self._program_of(self._require(need_id, now))
             self._end_run(need_id, run.end, now)
         self.learned.add(self._device(device_id).id, run, program)
@@ -742,7 +845,8 @@ class DeviceManager:
     def _program_of(self, need: ProgramNeed) -> str | None:
         """The program of a run, if somebody named it or the user has described only one.
         The usual one that was merely assumed is no answer."""
-        only = len(self._device(need.device).programs) == 1
+        programs = self._device(need.device).programs
+        only = [p.id for p in programs] == [need.program.id] and need.seen != "unknown"
         return need.program.id if need.chosen or only else None
 
     def name_learned(self, device_id: str, learned: str, program: str) -> dict:
@@ -841,6 +945,8 @@ class DeviceManager:
         so that all are from one plan."""
         program, latest = need.program, self._last_moment(need, now)
         start, reason, others = self._start_and_reason(need, now, times)
+        defn = self._defs.get(need.device)
+        watched = defn is not None and defn.watch_only  # nobody waits for it
         return {
             "id": need.id,
             "device": need.device,
@@ -852,17 +958,33 @@ class DeviceManager:
             "phase": _phase(need, start, reason, now),
             # while open the suggestion, then the time that was taken or reported
             "start_at": self.iso(start),
-            "ready_at": self.iso(start and start + program.duration),
-            "latest_start": self.iso(latest),
-            "ready_by": self.iso(need.ready_by),
+            "ready_at": self.iso(
+                start + program.duration
+                if start and program.origin != "unknown"
+                else None
+            ),
+            "latest_start": None if watched else self.iso(latest),
+            "ready_by": None if watched else self.iso(need.ready_by),
             "not_before": self.iso(need.not_before),
             "after": need.after,
             # its start holds only when this device is done by then and it is loaded
             "waits_for": need.waits_for,
             "chosen_start": self.iso(need.chosen_start),
             "actual_start": self.iso(need.actual_start),
-            "misses_ready_by": need.misses_ready_by,
+            "ended_at": self.iso(need.ended_at),
+            # somebody or a power meter has said so; else its time was up
+            "end_is_known": need.reported_done,
+            "misses_ready_by": need.misses_ready_by and not watched,
             "execution_unknown": need.execution_unknown,
+            # by its power meter: "certain", "likely" or "unknown" program, what it can
+            # still be instead, and which one was announced when it is another
+            "seen": self._how_sure(need),
+            "maybe": [
+                {"program": name, "ready_at": self.iso(need.start + lasts)}
+                for name, lasts in need.still_possible.items()
+                if need.start + lasts > now
+            ],
+            "announced_as": need.announced_as,
             "estimate": program.is_estimate,
             "reason": reason,
             "programs": self._describe_programs(need, others, now),
@@ -878,6 +1000,12 @@ class DeviceManager:
                 ),
             },
         }
+
+    @staticmethod
+    def _how_sure(need: ProgramNeed) -> str | None:
+        if need.state is not State.RUNNING or need.seen != "known":
+            return need.seen if need.state is State.RUNNING else None
+        return "likely" if need.maybe else "certain"
 
     @staticmethod
     def _last_moment(need: ProgramNeed, now: datetime) -> datetime | None:
