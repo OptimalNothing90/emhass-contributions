@@ -1,6 +1,6 @@
 # F3: flexd answers what-if questions through dry-run
 
-Branch `feat/flexd-what-if` in this repo. Needs A1, which brings the dry-run call and its checks. Card FLEXD-1. Size M.
+Branch `feat/flexd-what-if` in this repo. Needs A1 and F6. Card FLEXD-1. Size M.
 
 ## Why
 
@@ -18,18 +18,20 @@ listed this as blocked; it is unblocked.
 
 ## Steps
 
-1. Reuse A1's dry-run call. A1 asks for one program; this package generalises the question to any
-   demand, such as a car.
+1. Driver method for the dry run. It checks `status == "ok"` and `schema_version`, and hands the
+   records to the existing structure check.
 2. Route `POST /api/v1/what-if`: the same demand body as registration, solved together with the
    active demands. The answer names the slots for the new demand and every other demand whose slots
-   moved. EMHASS allows one dry run at a time, so A1's questions and these share one queue. Registry, ledger and adopted plan stay untouched.
+   moved. EMHASS allows one dry run at a time, so questions queue. Registry, ledger and adopted plan stay untouched.
 3. A 429 from EMHASS (another run in progress) is retried once after `Retry-After`, for live cycles
    too. Today a live cycle reports it as rejected.
 4. Provider documents: exempt per-load and per-battery list keys (`def_availability`,
    `battery_availability`, `battery_discharge_availability`, `battery_discharge_energy_max`,
    `soc_floor`) from the per-step length check, and block `def_availability` and
    `first_time_step_*`, whose order or meaning flexd owns.
-5. Client guide for agents: one example question with its request and answer.
+5. Choices for a person: for a need in A1's registry, up to three other starts and "now", each with its
+   extra cost against the same forecasts and needs.
+6. Client guide for agents: one example question with its request and answer.
 
 ## Done when
 

@@ -21,7 +21,7 @@ person), `parked`, `done`.
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | done (2026-12-25, `96117ec`) |
 | [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | blocked |
 | [F6](F6-flexd-plan-trust.md) | flexd uses only the plan it asked for | this | F4 | none | blocked |
-| [A1](A1-start-suggestions.md) | Ask for a good start time, ready by a fixed hour | this | F4, F6 | none | blocked |
+| [A1](A1-appliance-registry.md) | A registry for any number of appliances, with a good start time for each | this | F4, F6 | none | blocked |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | blocked |
 | [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A1 | owner | blocked |
@@ -98,8 +98,9 @@ Decision of 2026-12-22, replacing section 3 and 4 of
   meter in evcc is the precondition for E2 on real hardware.
 - **EMHASS core gets no coupling code** (upstream issue #789). Adapters live in flexd.
 
-- **Appliances:** the household announces a need with a hard finish time, flexd answers with start times,
-  the household starts the machine. flexd controls nothing here and nobody cuts the power. Evidence:
+- **Appliances:** flexd is the registry. Any number of machines announce a need with a hard finish time, all
+  are planned together, each gets a start time back, and the household starts it. flexd controls nothing here
+  and nobody cuts the power. Evidence:
   [`audits/2026-12-25-appliance-model.md`](../../audits/2026-12-25-appliance-model.md).
 
 Evidence: [`audits/2026-12-22-evcc-0321-delta.md`](../../audits/2026-12-22-evcc-0321-delta.md)

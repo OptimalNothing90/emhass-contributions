@@ -38,11 +38,27 @@ end is the later of the two.
 Dishwasher, washer, dryer, car and a 10 kWh battery solved in 0.3 to 4.3 s. A load group below a single
 machine's peak is infeasible. A grid limit of 1.5 kW without PV ran for 119 s.
 
+More machines, 15 minute steps, 24 h, random deadlines, relative gap 1 %, on a machine busy with other
+work. Every program was planned whole and in time in each run:
+
+| Appliances | Car and battery | Grid limit | Solve |
+|---|---|---|---|
+| 3 | yes | 17 kW | 8.9 s |
+| 6 | yes | 17 kW | 16.1 s |
+| 6 | yes | 7 kW | 9.6 s |
+| 10 | yes | 17 kW | 2.8 s |
+| 10 | yes | 7 kW | 3.9 s |
+| 10 | no | 17 kW | 41.6 s |
+| 15 | yes | 17 kW | 4.4 s |
+
+The time does not grow with the number of machines, but it varies a lot. One run each; a caller needs a
+time limit and an answer for when it is reached.
+
 ## The start time wanders
 
 With 15 % PV noise the planned start moved 12.8 times in 15 solves. Keeping the old start unless the new
-one saves more than 0.02 EUR moved it 0 times and cost nothing. No EMHASS parameter does this. A run
-that the household has confirmed therefore gets a fixed window. A startup penalty on a sequence load raises a `TypeError` in 0.21.0
+one saves more than 0.02 EUR moved it 0 times and cost nothing. No EMHASS parameter does this. flexd has to
+keep a suggestion unless a new one is clearly better. A startup penalty on a sequence load raises a `TypeError` in 0.21.0
 (davidusb-geek/emhass#1507, fix in #1508).
 
 ## A machine nobody has loaded yet

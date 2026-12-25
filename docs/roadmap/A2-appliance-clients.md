@@ -4,7 +4,7 @@ Branch `feat/appliance-clients` in this repo. Needs A1. Gate `owner` for the har
 
 ## Why
 
-A1 answers with a time. The household does the rest, and this package shows how with as few steps as
+A1 gives every registered machine a time. The household does the rest, and this package shows how with as few steps as
 possible: load the machine, press one button, done. All of it lives in the user's automation; flexd does
 not talk to any machine.
 
@@ -18,14 +18,15 @@ not talk to any machine.
 ## Steps
 
 1. Notification, for any machine: "Best start 01:15. Set the delay to 3 h. Latest start 03:40", with the
-   answers "I set it", "start now" and "not today". The first two confirm the run.
-2. Home Connect through Home Assistant: remote start becomes active, ask, send the best start as the
-   machine's own delay, confirm. The machine keeps the timer, so nothing depends on flexd afterwards.
+   answers "I set it", "start now" and "not today". The first two report the need as `set`.
+2. Home Connect through Home Assistant: remote start becomes active, announce the need, send the
+   suggested start as the machine's own delay, report it as `set`. The machine keeps the timer, so nothing depends on flexd afterwards.
    Door opened or arming lapsed: cancel and tell the user.
 3. The same two paths for Node-RED without Home Assistant, as an importable flow.
-4. Loxone: a button, best and latest time on the panel, using the plain-text API.
-5. Dryer: quiet windows default to night and absence. Say why, with the source.
-6. Try the flows against a stand-in machine that arms, starts, finishes and opens its door.
+4. Loxone: a button per machine, suggested and latest time on the panel, using the plain-text API.
+5. One overview of all machines with their times and states, for a wall display.
+6. Dryer: quiet windows default to night and absence. Say why, with the source.
+7. Try the flows against two stand-in machines at once, each of which arms, starts, finishes and opens its door.
 
 ## Done when
 
