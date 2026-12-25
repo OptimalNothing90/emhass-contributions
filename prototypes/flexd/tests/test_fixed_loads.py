@@ -7,7 +7,12 @@ from pydantic import ValidationError
 
 from flexd.aggregator import build_runtimeparams
 from flexd.config import load_config
-from flexd.plan_view import PlanStructureError, PlanView, verify_plan_structure
+from flexd.plan_view import (
+    PlanStartMoved,
+    PlanStructureError,
+    PlanView,
+    verify_plan_structure,
+)
 from flexd.runtime_params import RuntimeParamsProvider, StaleInputs
 from flexd.config import RuntimeParamsProviderConfig
 from tests.conftest import (
@@ -168,13 +173,11 @@ def test_load_groups_may_name_fixed_loads_only():
 
 
 def test_minimum_power_of_fixed_loads():
-    with pytest.raises(ValueError, match="minimum_power_of_deferrable_loads"):
-        build([demand()], ONE, fixed_loads=1, map_min_power=True)
     extra = {**ONE, "minimum_power_of_deferrable_loads": [800]}
     car = demand("car", modulating=True, p_min_w=1400)
-    payload, _ = build([car], extra, fixed_loads=1, map_min_power=True)
-    assert payload["minimum_power_of_deferrable_loads"] == [800, 1400]
     payload, _ = build([car], extra, fixed_loads=1)
+    assert payload["minimum_power_of_deferrable_loads"] == [800, 1400]
+    payload, _ = build([demand()], extra, fixed_loads=1)
     assert payload["minimum_power_of_deferrable_loads"] == [800, 0]
 
 
@@ -297,8 +300,8 @@ def test_plan_start_is_checked_without_demands():
     step = timedelta(minutes=30)
     plan = plan_doc(["P_deferrable0"])
     verify_plan_structure(plan, {}, step, anchor=NOW)
-    with pytest.raises(PlanStructureError, match="anchored at"):
-        verify_plan_structure(plan, {}, step, anchor=NOW + 3 * step)
+    with pytest.raises(PlanStartMoved, match="anchored at"):
+        verify_plan_structure(plan, {}, step, anchor=NOW + step)
 
 
 # -- zero demands --------------------------------------------------------------------

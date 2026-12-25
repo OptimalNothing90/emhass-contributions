@@ -210,40 +210,62 @@ def test_adopt_fsyncs_before_replace(tmp_path, monkeypatch):
     assert events == ["fsync", "replace"]
 
 
-# -- e2e v0.18.6 observation 3: a plan whose first record lies ahead (ts_round nearest
-#    rounds the start up to half a step) is effective from adoption, not from its first
-#    timestamp; serving 0 until the boundary would switch a running load off for up to
-#    half a slot. The first record is served up to one step early.
-def test_first_record_served_up_to_one_step_early(tmp_path):
+# -- a plan that begins after its adoption (ts_round nearest in the second half of a
+#    step, `last` always): the plan before it stays in force until then --------------
+def later_plan(first, power):
+    return {
+        **PLAN,
+        "plan": [
+            {"timestamp": (first + i * HALF).isoformat(), "P_deferrable0": p}
+            for i, p in enumerate((power, 0))
+        ],
+    }
+
+
+HALF = timedelta(minutes=30)
+
+
+def test_running_load_keeps_its_old_setpoint_until_the_new_plan_begins(tmp_path):
     v = make_view(tmp_path)
-    early = T0 - timedelta(minutes=14)
-    v.adopt(PLAN, MAPPING, now=early)
-    dv = v.demand_view("dishwasher", now=early)
-    assert dv.setpoint_w == 2000
-    assert dv.on is True
+    v.adopt(PLAN, MAPPING, now=T0)
+    at = T0 + timedelta(minutes=20)
+    v.adopt(later_plan(T0 + HALF, 1500), {"dishwasher": MAPPING["dishwasher"]}, now=at)
+    assert v.demand_view("dishwasher", now=at).setpoint_w == 2000
+    assert v.demand_view("dishwasher", now=T0 + HALF).setpoint_w == 1500
+    # the ledger credits what was served: 10 min at 2000 W, 30 min at 1500 W of 2000 W
+    hours = v.on_hours_elapsed("dishwasher", since=at, until=T0 + 2 * HALF)
+    assert hours == pytest.approx(10 / 60 + 0.5 * 0.75)
+    # and a restart does not forget the slot in between
+    assert make_view(tmp_path).demand_view("dishwasher", now=at).setpoint_w == 2000
 
 
-def test_first_record_not_served_a_full_step_early(tmp_path):
+def test_a_load_of_the_new_plan_only_does_not_start_early(tmp_path):
+    """Adopted at 05:10 with a first slot at 05:30: 30 minutes on, not 50."""
     v = make_view(tmp_path)
-    v.adopt(PLAN, MAPPING, now=T0 - timedelta(hours=1))
-    dv = v.demand_view("dishwasher", now=T0 - timedelta(minutes=30))
-    assert dv.setpoint_w == 0
-    assert dv.on is False
+    at = T0 - timedelta(minutes=20)
+    v.adopt(PLAN, MAPPING, now=at)
+    assert v.demand_view("dishwasher", now=at).on is False
+    hours = v.on_hours_elapsed("dishwasher", since=at, until=T0 + HALF)
+    assert hours == pytest.approx(0.5)
 
 
-def test_on_hours_elapsed_credits_the_early_served_first_record(tmp_path):
-    # the consumer ran at 2000 W from 11:46 because that is what it was told; the
-    # standing ledger must see those 14 minutes, like any served setpoint
+def test_two_solves_before_the_first_step_keep_the_plan_in_force(tmp_path):
     v = make_view(tmp_path)
-    early = T0 - timedelta(minutes=14)
-    v.adopt(PLAN, MAPPING, now=early)
-    assert v.on_hours_elapsed("dishwasher", since=early, until=T0) == pytest.approx(
-        14 / 60
-    )
-    # and the partition still holds: early tail + own slot = 14 min + 30 min
-    assert v.on_hours_elapsed(
-        "dishwasher", since=early, until=T0 + timedelta(hours=1)
-    ) == pytest.approx(44 / 60)
+    v.adopt(PLAN, MAPPING, now=T0)
+    for minute in (18, 24):
+        at = T0 + timedelta(minutes=minute)
+        v.adopt(later_plan(T0 + HALF, 0), MAPPING, now=at)
+        assert v.demand_view("dishwasher", now=at).setpoint_w == 2000
+
+
+def test_plan_ends_with_its_time_limit(tmp_path):
+    v = PlanView(tmp_path / "p.json", stale_after=HALF / 2, timestep=HALF)
+    v.adopt(PLAN, MAPPING, now=T0)
+    end = T0 + HALF / 2
+    dv = v.demand_view("dishwasher", now=T0)
+    assert (dv.on, dv.valid_until) == (True, end)
+    assert v.demand_view("dishwasher", now=end).on is False
+    assert v.on_hours_elapsed("dishwasher", T0, T0 + HALF) == pytest.approx(0.25)
 
 
 # -- #1 Lows: REST threads could pair a new plan with the old mapping for one poll ----

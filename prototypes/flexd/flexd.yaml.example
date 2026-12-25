@@ -26,6 +26,7 @@ mqtt:
   host: mosquitto
   port: 1883
   base_topic: flexd
+  # protocol: "5"   # the broker then drops a retained setpoint when its time is over
 # merged into every EMHASS optim call; flexd's own deferrable keys always win on conflict.
 # Read once at boot: use it for scalars that never change. Forecasts and a live soc_init
 # belong in runtime_params_provider below (the provider wins on overlapping keys).
@@ -36,10 +37,10 @@ extra_runtime_params:
 # soc_init, ...) plus "generated_at" (ISO 8601 with offset). Exactly one of path / url.
 # Older than max_age_s, missing, unreachable or unparsable: the cycle is skipped and
 # reported as `stale_inputs`, the adopted plan stays; flexd never solves on old data.
-# Every list must have exactly horizon_steps entries (per-load lists: see fixed_loads). An optional "first_step_start"
-# (ISO 8601 with offset) names the grid boundary the document was built for; when
-# present it must equal step 0 of the solve, so a mid-slot re-solve cannot read the
-# lists one step shifted. The reason for a stale_inputs cycle is in last_cycle.json.
+# Every list must have exactly horizon_steps entries (per-load lists: see fixed_loads). "first_step_start"
+# (ISO 8601 with offset) names the grid boundary the document was built for. It must
+# equal step 0 of the solve, so that a mid-slot re-solve cannot read the lists one step
+# shifted; only a document without lists may leave it out. The reason for a stale_inputs cycle is in last_cycle.json.
 # Keys flexd sets itself (deferrable lists, prediction_horizon) are dropped with a warning.
 # An external relay that rebuilds EMHASS payloads today can write this document instead.
 # runtime_params_provider:

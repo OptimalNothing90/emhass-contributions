@@ -4,11 +4,14 @@ publish_plan/clear_expired are idempotent by construction (retained messages),
 which the scheduler's at-least-once on_cycle_end delivery requires.
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime
 
 from fastapi import HTTPException
+from paho.mqtt.packettypes import PacketTypes
+from paho.mqtt.properties import Properties
 
 from flexd.models import Demand, utcnow
 from flexd.registry import OwnershipError, RegistryFull
@@ -29,6 +32,7 @@ class MqttBridge:
         scheduler,
         standing=None,
         templates=None,
+        message_expiry: bool = False,
     ):
         self._client = client
         self._base = base_topic.rstrip("/")
@@ -37,6 +41,8 @@ class MqttBridge:
         self._scheduler = scheduler
         self._standing = standing
         self._templates = templates  # template intake
+        self._expiry = message_expiry  # the connection speaks MQTT 5
+        self._timer: asyncio.Task | None = None
 
     # -- intake ---------------------------------------------------------------
     async def handle_message(self, topic: str, payload: str) -> None:
@@ -152,7 +158,6 @@ class MqttBridge:
     async def publish_plan(
         self, state: str, now: datetime | None = None, reason: str | None = None
     ) -> None:
-        now = now or utcnow()
         await self._client.publish(
             f"{self._base}/plan/state",
             json.dumps(
@@ -164,47 +169,78 @@ class MqttBridge:
             ),
             retain=True,
         )
-        for demand in self._registry.list_active(now=now):
-            # same gate as the HTTP reads: a demand registered after the adopted
-            # plan was solved is pending (0), not the withdrawn run's slot
-            dv, _ = live_demand_view(self._registry, self._view, demand.id, now=now)
-            setpoint = round(dv.setpoint_w) if dv else 0
-            on = "1" if (dv and dv.on) else "0"
-            await self._client.publish(
-                f"{self._base}/plan/demands/{demand.id}/setpoint",
-                str(setpoint),
-                retain=True,
-            )
-            await self._client.publish(
-                f"{self._base}/plan/demands/{demand.id}/on", on, retain=True
-            )
-        # ids the adopted plan still maps but the registry no longer holds as active
-        # (expired during the solve, or withdrawn before this cycle's cleanup): OFF now
-        active_ids = {d.id for d in self._registry.list_active(now=now)}
-        for stale_id in self._view.mapped_ids() - active_ids:
-            await self.publish_off(stale_id)
+        await self.publish_demands(now=now)
         raw = self._view.raw_plan
         if raw is not None:
             await self._client.publish(
                 f"{self._base}/plan/full", json.dumps(raw), retain=True
             )
 
+    async def publish_demands(self, now: datetime | None = None) -> None:
+        """Current values of every demand. Runs again by itself when the first `on`
+        value ends, so that a deadline or the end of a plan inside a step reaches
+        consumers without waiting for the next cycle."""
+        pinned, now = now, now or utcnow()
+        ends = []
+        active = self._registry.list_active(now=now)
+        for demand in active:
+            # same gate as the HTTP reads: a demand registered after the adopted
+            # plan was solved is pending (0), not the withdrawn run's slot
+            dv, _ = live_demand_view(self._registry, self._view, demand.id, now=now)
+            if not (dv and dv.on):
+                await self.publish_off(demand.id)
+                continue
+            expiry, until = None, ""
+            if dv.valid_until is not None:
+                ends.append(dv.valid_until)
+                until = dv.valid_until.isoformat()
+                expiry = max(1, int((dv.valid_until - now).total_seconds()))
+            for leaf, value in (
+                ("valid_until", until),  # first: a consumer reads it on `on`
+                ("setpoint", str(round(dv.setpoint_w))),
+                ("on", "1"),
+            ):
+                await self._publish_value(demand.id, leaf, value, expiry)
+        # ids the adopted plan still maps but the registry no longer holds as active
+        # (expired during the solve, or withdrawn before this cycle's cleanup): OFF now
+        for stale_id in self._view.mapped_ids() - {d.id for d in active}:
+            await self.publish_off(stale_id)
+        if self._timer is not None and self._timer is not asyncio.current_task():
+            self._timer.cancel()
+        self._timer = None
+        if ends and pinned is None:
+            delay = max(0.0, (min(ends) - now).total_seconds())
+            self._timer = asyncio.create_task(self._publish_again(delay))
+
+    async def _publish_again(self, delay: float) -> None:
+        await asyncio.sleep(delay + 0.05)  # past the end, not a hair before it
+        try:
+            await self.publish_demands()
+        except Exception as exc:  # broker gone: the reconnect publishes again
+            log.warning("mqtt publish at the end of a setpoint failed: %s", exc)
+
+    async def _publish_value(
+        self, demand_id: str, leaf: str, value: str, expiry_s: int | None = None
+    ) -> None:
+        extra = {}
+        if self._expiry and expiry_s is not None:
+            # MQTT 5: the broker drops the retained value by itself when it is over
+            extra["properties"] = Properties(PacketTypes.PUBLISH)
+            extra["properties"].MessageExpiryInterval = expiry_s
+        topic = f"{self._base}/plan/demands/{demand_id}/{leaf}"
+        await self._client.publish(topic, value, retain=True, **extra)
+
     async def publish_off(self, demand_id: str) -> None:
         """Explicit OFF (retained '0'): a consumer that keeps its last value must stop now.
         Clearing a retained topic (empty payload) is not an OFF command for every
         consumer (plan review finding 1)."""
-        await self._client.publish(
-            f"{self._base}/plan/demands/{demand_id}/setpoint", "0", retain=True
-        )
-        await self._client.publish(
-            f"{self._base}/plan/demands/{demand_id}/on", "0", retain=True
-        )
+        await self._publish_value(demand_id, "setpoint", "0")
+        await self._publish_value(demand_id, "on", "0")
+        await self._publish_value(demand_id, "valid_until", "")
 
     async def _clear_demand_topics(self, demand_id: str) -> None:
         for leaf in ("setpoint", "on"):
-            await self._client.publish(
-                f"{self._base}/plan/demands/{demand_id}/{leaf}", "", retain=True
-            )
+            await self._publish_value(demand_id, leaf, "")
 
     async def clear_expired(self, expired_ids: list[str]) -> None:
         """OFF first, then clear. An id withdrawn before it was ever mapped gets no

@@ -11,12 +11,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openapi_schema_validator import OAS30Validator
 
-from flexd.aggregator import build_runtimeparams, reachable_wh
+from flexd.aggregator import reachable_wh
 from flexd.config import FlexdConfig
 from flexd.emhass_driver import PlanRejected
 from flexd.plan_view import PlanView
 from flexd.transports.evcc_optimizer import create_evcc_router
-from tests.conftest import make_demand
 from tests.test_scheduler import make_scheduler
 
 FIXTURES = Path(__file__).parent / "fixtures" / "evcc"
@@ -49,7 +48,8 @@ class Emhass:
     def __init__(self, clock):
         self.clock, self.calls, self.error, self.battery = clock, [], None, True
 
-    async def run_cycle(self, payload, last_generated_at=None, *, now, **_):
+    async def run_cycle(self, payload, last_generated_at=None):
+        now = self.clock()
         self.calls.append(payload)
         if self.error:
             raise self.error
@@ -100,7 +100,6 @@ class World:
             timestep_min=15,
             horizon_steps=HORIZON,
             clock=self.clock,
-            map_min_power=True,
         )
         app = FastAPI()
         app.include_router(
@@ -340,16 +339,6 @@ def test_reachable_energy_between_step_counts():
     # 10 to 12 kW: one step holds up to 3000 Wh, two steps at least 5000 Wh
     assert reachable_wh(2900, 10000, 12000, 0.25, 8) == pytest.approx(2900)
     assert reachable_wh(4200, 10000, 12000, 0.25, 8) == pytest.approx(5000)
-
-
-def test_minimum_power_is_not_sent_by_default():
-    demand = make_demand(modulating=True, p_min_w=1500)
-    now = datetime.now(timezone.utc)
-    args = dict(now=now, extra={}, timestep_min=30, horizon_steps=48)
-    off, _ = build_runtimeparams([demand], **args)
-    on, _ = build_runtimeparams([demand], map_min_power=True, **args)
-    assert "minimum_power_of_deferrable_loads" not in off
-    assert on["minimum_power_of_deferrable_loads"] == [1500]
 
 
 def test_endpoint_is_off_by_default(client):

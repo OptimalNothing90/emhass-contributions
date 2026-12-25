@@ -16,7 +16,7 @@ from flexd.aggregator import build_runtimeparams, grid_anchor
 from flexd.emhass_driver import PlanRejected
 from flexd.fixed_loads import check_complete
 from flexd.models import utcnow
-from flexd.plan_view import verify_plan_structure
+from flexd.plan_view import PlanStartMoved, verify_plan_structure
 from flexd.runtime_params import MAX_ERROR_BODY_CHARS, StaleInputs
 
 log = logging.getLogger(__name__)
@@ -40,7 +40,6 @@ class Scheduler:
         clock=None,
         ts_round: str = "nearest",
         cycle_offset_s: float = 5.0,
-        map_min_power: bool = False,
         fixed_loads: int = 0,
         solve_without_demands: bool = False,
     ):
@@ -63,7 +62,6 @@ class Scheduler:
         self._clock = clock or utcnow
         self._clock_injected = clock is not None
         self._ts_round = ts_round  # grid anchor rule, must equal EMHASS method_ts_round
-        self._map_min_power = map_min_power  # see aggregator.build_runtimeparams
         self._fixed_loads = fixed_loads  # see flexd.fixed_loads
         self._solve_without_demands = solve_without_demands
         # run_forever fires this many seconds after each grid boundary
@@ -107,30 +105,39 @@ class Scheduler:
                 result = "skipped"
             else:
                 try:
-                    payload, mapping = build_runtimeparams(
-                        demands,
-                        now=now,
-                        extra=await self._fresh_extra(now),
-                        timestep_min=self._timestep_min,
-                        horizon_steps=self._horizon,
-                        ts_round=self._ts_round,
-                        map_min_power=self._map_min_power,
-                        fixed_loads=self._fixed_loads,
-                    )
-                    plan = await self._driver.run_cycle(
-                        payload,
-                        last_generated_at=self._view.generated_at,
-                        now=now,
-                        timestep_min=self._timestep_min,
-                    )
-                    # structural match against what was submitted, before anything is
-                    # credited or adopted (raises PlanRejected)
-                    verify_plan_structure(
-                        plan,
-                        mapping,
-                        timedelta(minutes=self._timestep_min),
-                        anchor=grid_anchor(now, self._timestep_min, self._ts_round),
-                    )
+                    for attempt in (1, 2):
+                        payload, mapping = build_runtimeparams(
+                            demands,
+                            now=now,
+                            extra=await self._fresh_extra(now),
+                            timestep_min=self._timestep_min,
+                            horizon_steps=self._horizon,
+                            ts_round=self._ts_round,
+                            fixed_loads=self._fixed_loads,
+                        )
+                        plan = await self._driver.run_cycle(
+                            payload, last_generated_at=self._view.generated_at
+                        )
+                        # structural match against what was submitted, before anything is
+                        # credited or adopted (raises PlanRejected)
+                        try:
+                            verify_plan_structure(
+                                plan,
+                                mapping,
+                                timedelta(minutes=self._timestep_min),
+                                anchor=grid_anchor(
+                                    now, self._timestep_min, self._ts_round
+                                ),
+                            )
+                            break
+                        except PlanStartMoved as exc:
+                            # EMHASS rounded its own clock to another step: windows and
+                            # forecasts are off by the difference. Ask again, once.
+                            if attempt == 2:
+                                raise
+                            log.info("%s; solving again", exc)
+                            if self._clock_injected or not pinned:
+                                now = max(now, self._clock())
                     # The old plan was served until this instant; credit it up to here,
                     # then make the new plan effective from here (Codex review finding 4).
                     # The cycle's `now` stays the payload anchor; the switch instant is the
@@ -202,7 +209,7 @@ class Scheduler:
             extra = {**self._extra, **fresh}
         if self._fixed_loads:
             try:
-                check_complete(extra, self._fixed_loads, min_power=self._map_min_power)
+                check_complete(extra, self._fixed_loads)
             except ValueError as exc:
                 raise StaleInputs(str(exc)) from exc
         return extra

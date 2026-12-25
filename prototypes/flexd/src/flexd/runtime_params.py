@@ -15,8 +15,8 @@ entry i belongs to step i of the grid the solve anchors on. A relay that
 rebuilds its document once per step is fresh by age for the whole step, but a
 re-solve triggered mid-step (a demand change) anchors on the NEXT boundary
 under ts_round=nearest, so every list would be read one step shifted. The
-optional `first_step_start` stamp lets the relay say which boundary the
-document was built for; when present it must equal the cycle's anchor.
+`first_step_start` stamp says which boundary the document was built for. It
+must equal the cycle's anchor, and a document with lists must carry it.
 """
 
 import asyncio
@@ -27,7 +27,7 @@ import httpx
 
 from flexd.aggregator import FLEXD_CANONICAL_KEYS, FLEXD_LEGACY_ALIASES
 from flexd.config import RuntimeParamsProviderConfig
-from flexd.fixed_loads import GROUPS, PER_LOAD_KEYS, check_lists
+from flexd.fixed_loads import PER_LOAD_KEYS, check_lists
 from flexd.models import parse_generated_at
 
 # bounds the whole fetch, not httpx's per-read timeout: a trickling server must
@@ -47,6 +47,20 @@ MAX_REASON_CHARS = 1000
 # lists the aggregator overrides and drops with a warning anyway: their length says
 # nothing about the forecasts, so they are not held to prediction_horizon
 _FLEXD_OWNED_KEYS = FLEXD_CANONICAL_KEYS | FLEXD_LEGACY_ALIASES
+# one entry per load or battery, and that entry can be a series over the horizon
+PER_LOAD_SERIES = {
+    "cost_forecast_per_deferrable_load",
+    "def_availability",
+    "heater_desired_temperatures",
+}
+PER_BATTERY_SERIES = {
+    "battery_availability",
+    "battery_discharge_availability",
+    "soc_floor",
+}
+THERMAL_SERIES = ("min_temperatures", "max_temperatures", "desired_temperatures")
+# looks back, not ahead: as long as the open tariff interval
+INTERVAL_HISTORY = "capacity_charge_current_interval_history"
 
 
 def _reject_constant(name: str):
@@ -71,6 +85,7 @@ class RuntimeParamsProvider:
         *,
         horizon_steps: int,
         fixed_loads: int = 0,
+        batteries: int | None = None,
     ):
         self._path = cfg.path
         self._url = cfg.url
@@ -80,6 +95,8 @@ class RuntimeParamsProvider:
         self._horizon_steps = horizon_steps
         # per-load lists are as long as this instead (flexd.fixed_loads)
         self._fixed_loads = fixed_loads
+        # number_of_batteries from the static parameters; the document's own wins
+        self._batteries = batteries
 
     async def fetch(self, *, now: datetime, first_step_start: datetime) -> dict:
         """Return the runtime parameters (metadata keys removed) or raise StaleInputs.
@@ -118,13 +135,18 @@ class RuntimeParamsProvider:
                 f"{self.source}: generated_at is {age_s:.0f}s old, "
                 f"max_age_s is {self.max_age_s:.0f}"
             )
-        self._check_first_step(doc.pop("first_step_start", None), first_step_start)
-        self._check_list_lengths(doc)
+        stamp = doc.pop("first_step_start", None)
+        self._check_first_step(stamp, first_step_start)
+        if self._check_lists(doc) and stamp is None:
+            raise StaleInputs(
+                f"{self.source}: first_step_start missing. The document holds lists over "
+                "time, and entry 0 belongs to one step of the grid only"
+            )
         return doc
 
     def _check_first_step(self, raw: object, first_step_start: datetime) -> None:
-        """Optional stamp: when present, the document must be built for this solve's
-        step 0. Absent (None): the age check above is all there is (older relays)."""
+        """The document must be built for this solve's step 0. Only a document without
+        any list over time may leave the stamp out (see fetch)."""
         if raw is None:
             return
         # the text ends up in a retained MQTT payload: never echo an unbounded value
@@ -143,27 +165,83 @@ class RuntimeParamsProvider:
                 f"solve's first step {first_step_start.isoformat()}"
             )
 
-    def _check_list_lengths(self, doc: dict) -> None:
-        """Every top-level list is positional over the horizon: a wrong length would
-        reach EMHASS as a short or shifted forecast, so it is stale, not a warning.
-        Lists that are not per-step (per-plant PV settings) belong in the static
-        extra_runtime_params, which is not checked. With fixed_loads the per-load
-        lists have one entry per fixed load."""
+    def _check_lists(self, doc: dict) -> bool:
+        """Lengths of every list EMHASS reads by position; True when the document holds
+        a series over the horizon. A wrong length would reach EMHASS as a short or
+        shifted forecast, so it is stale, not a warning.
+
+        Three shapes: one value per step (forecasts), one entry per battery, one entry
+        per fixed load. The last two can hold a series per entry. Lists that are none of
+        these (per-plant PV settings) belong in the static extra_runtime_params."""
         if self._fixed_loads:
             try:
                 check_lists(doc, self._fixed_loads)
             except ValueError as exc:
                 raise StaleInputs(f"{self.source}: {exc}") from exc
+        batteries, named_by = self._batteries, "number_of_batteries"
+        if isinstance(doc.get("number_of_batteries"), int):
+            batteries = doc["number_of_batteries"]
+        positional = False
         for key, value in doc.items():
-            if self._fixed_loads and (key in PER_LOAD_KEYS or key == GROUPS):
+            if not isinstance(value, list) or key == INTERVAL_HISTORY:
                 continue
-            if not isinstance(value, list) or key in _FLEXD_OWNED_KEYS:
+            if value and all(isinstance(v, dict) for v in value):
+                if key == "def_load_config" and self._fixed_loads:
+                    positional |= self._check_thermal(value)
+                continue  # load groups, tanks: not lists over time
+            if key in PER_LOAD_KEYS and self._fixed_loads:
+                if key in PER_LOAD_SERIES:
+                    positional |= self._check_inner(key, value)
                 continue
+            if key in _FLEXD_OWNED_KEYS:
+                continue  # dropped with a warning anyway
+            if key.startswith(("battery_", "soc_")):
+                nested = any(v is None or isinstance(v, list) for v in value)
+                per_step = key in PER_BATTERY_SERIES and not nested
+                if not (per_step and len(value) == self._horizon_steps):
+                    if batteries is None:
+                        batteries, named_by = len(value), key
+                    if len(value) != batteries:
+                        raise StaleInputs(
+                            f"{self.source}: {key} has {len(value)} entries, "
+                            f"{named_by} says {batteries} batteries"
+                        )
+                    if key in PER_BATTERY_SERIES:
+                        positional |= self._check_inner(key, value)
+                    continue
             if len(value) != self._horizon_steps:
                 raise StaleInputs(
                     f"{self.source}: {key} has {len(value)} entries, "
                     f"prediction_horizon is {self._horizon_steps}"
                 )
+            positional = True
+        return positional
+
+    def _check_inner(self, key: str, value: list) -> bool:
+        """Entries that are series themselves; True when there is one."""
+        found = False
+        for i, series in enumerate(value):
+            if not isinstance(series, list):
+                continue
+            found = True
+            if len(series) != self._horizon_steps:
+                raise StaleInputs(
+                    f"{self.source}: {key}[{i}] has {len(series)} entries, "
+                    f"prediction_horizon is {self._horizon_steps}"
+                )
+        return found
+
+    def _check_thermal(self, configs: list[dict]) -> bool:
+        found = False
+        for i, config in enumerate(configs):
+            for kind, block in config.items():
+                if not isinstance(block, dict):
+                    continue
+                keys = [k for k in THERMAL_SERIES if k in block]
+                where = f"def_load_config[{i}].{kind}"
+                for key in keys:
+                    found |= self._check_inner(f"{where}.{key}", [block[key]])
+        return found
 
     async def _read(self) -> str:
         if self._path is not None:

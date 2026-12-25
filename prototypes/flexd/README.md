@@ -46,8 +46,7 @@ extra_runtime_params:          # EMHASS's own names, one entry per fixed load
 ```
 
 - The five lists above are required, because flexd sends them for its own demands and EMHASS then
-  no longer reads its saved values. With `evcc_optimizer` on, `minimum_power_of_deferrable_loads`
-  is required too.
+  no longer reads its saved values.
 - Copy every other per-load setting that differs from EMHASS's default as well, such as
   `def_minimum_on_time` or `def_load_config`. While `fixed_loads` is set, flexd describes all loads in
   each request, and EMHASS's saved per-load lists no longer count. flexd logs at start which lists it
@@ -71,6 +70,23 @@ calls `naive-mpc-optim`, each caller overwrites the plan of the other, and flexd
 that was not solved for its demands. Whoever shares an instance lets flexd do the calling and moves
 the inputs of the old automation into the provider document. EMHASS's planned scheduler of its own
 (davidusb-geek/emhass#1493) would be such a second caller too.
+
+## What a setpoint promises
+
+- flexd adopts a plan only when it is EMHASS's answer to flexd's own request, begins at the step the
+  request was built for and has a value for every demand.
+- **The plan stays in force for `stale_after_cycles` steps (default 2) after it was adopted**, also
+  when the next cycle fails (`rejected`, `down`, `stale_inputs`). It was checked for exactly the
+  demands it contains and covers these hours. A failed cycle says nothing against it, and switching
+  every device off whenever EMHASS restarts would do more harm. After that time every setpoint is 0.
+- A demand registered since then is not in that plan. It reads as `pending` and off, never as planned.
+- The state word says how the last cycle went: `ok`, `skipped` (nothing to solve), `rejected`, `down`,
+  `stale_inputs`, and `stale` or `no-run` when there is no usable plan. REST, simple API and MQTT use
+  the same word and the same setpoint. evcc gets the plan or an error, on which it plans by itself.
+- **Every setpoint carries its end** (`valid_until`, or `valid_for_s` for clients that count seconds): the
+  end of the running block, the deadline or the end of the plan, whichever comes first. A client
+  switches off at that time unless it has heard a newer value. That covers a flexd, broker or network
+  that died in between.
 
 ## Architecture
 
@@ -97,3 +113,30 @@ LLM agent ── REST/OpenAPI ─▶       │  ├─ simple_api (plain)   │
 Each demand carries an energy target, a nominal power, a deadline, and a mandatory expiry —
 a demand a consumer forgets to withdraw simply ages out. flexd persists its own state
 (registry, standing-load ledger, last adopted plan) as JSON on a volume; there is no database.
+
+## Changelog
+
+### 2026-12-25
+
+Behaviour that changes for existing installations:
+
+- `/simple/status` and REST's `state` answer `rejected` and `skipped` too. REST also answers `down`
+  and `stale_inputs`. Before, a rejected cycle still read as `ok`.
+- After the plan's time is over (`stale_after_cycles`), setpoints are 0 on every transport. Before, the
+  old values stayed.
+- A plan that begins at another step than the request is solved again, then rejected. Before, one step
+  off was accepted. When every cycle ends as `rejected` with "payload was anchored at", `ts_round`
+  differs from EMHASS's `method_ts_round`.
+- When a new plan begins later than now (`ts_round: nearest` in the second half of a step, `last`
+  always), the plan before it is served until then. Before, the first step was served and counted
+  early, up to one step too long.
+- `p_min_w` reaches EMHASS for modulating demands. `interruptible: false` is planned as one block. A
+  `current_power_w` outside the window is left out.
+- `priority` and `flexibility` with another value than the default are refused with `422`, and so is
+  `interruptible: false` together with `modulating: true`. EMHASS cannot express them, and flexd used
+  to ignore them silently. Demands already registered are kept.
+- A `runtime_params_provider` document with lists over time needs `first_step_start`. Lists per battery
+  are now checked against the number of batteries and no longer refused.
+- MQTT has a new topic per demand, `valid_until`. `mqtt.protocol: "5"` adds message expiry.
+
+New and off by default: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`.

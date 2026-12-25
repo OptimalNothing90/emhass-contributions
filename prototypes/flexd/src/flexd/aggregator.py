@@ -5,11 +5,12 @@ Emits canonical long-name runtime keys (associations.csv col 2); legacy
 aliases are blocked from extra_runtime_params so neither spelling can
 override flexd.
 
-Deliberately-unmapped Demand fields (not expressible in the MVP
-runtimeparams mapping): interruptible, priority, flexibility. p_min_w is sent only
-with map_min_power (on together with the evcc optimizer endpoint) and only for
-modulating demands. Phase-2 candidate: interruptible=False -> set_deferrable_load_single_constant.
-modulating -> treat_deferrable_load_as_semi_cont (inverted).
+How the Demand fields reach EMHASS: modulating -> treat_deferrable_load_as_semi_cont
+(inverted); p_min_w -> minimum_power_of_deferrable_loads for modulating demands (the
+others draw nominal power or nothing); interruptible=False ->
+set_deferrable_load_single_constant; current_power_w -> def_current_power while the
+window is open. The two keys for p_min_w and interruptible are only sent when a demand
+uses them. flexibility and priority have no counterpart; the model refuses them.
 
 Energy is always expressed as operating_hours_of_each_deferrable_load.
 operating_timesteps_of_each_deferrable_load is NEVER sent: EMHASS (v0.18.6 to v0.21.0,
@@ -50,6 +51,9 @@ FLEXD_CANONICAL_KEYS = {
     "end_timesteps_of_each_deferrable_load",
     "def_current_power",
     "prediction_horizon",
+    # a shortened first step moves every boundary after it off flexd's grid
+    "first_time_step_effective_time",
+    "first_time_step_elapsed_import",
 }
 
 FLEXD_LEGACY_ALIASES = {
@@ -110,7 +114,6 @@ def build_runtimeparams(
     timestep_min: int,
     horizon_steps: int,
     ts_round: str = "nearest",
-    map_min_power: bool = False,
     fixed_loads: int = 0,
 ) -> tuple[dict, dict]:
     """Returns (payload, mapping).
@@ -127,7 +130,7 @@ def build_runtimeparams(
     payload: dict = {}
     fixed: dict = {}
     if fixed_loads:
-        fixed = fixed_lists(extra, fixed_loads, min_power=map_min_power)
+        fixed = fixed_lists(extra, fixed_loads)
         extra = {k: v for k, v in extra.items() if k not in PER_LOAD_KEYS}
     for key, value in extra.items():
         if key in FLEXD_CANONICAL_KEYS:
@@ -147,7 +150,7 @@ def build_runtimeparams(
 
     mapping: dict = {}
     nominal, op_hours, semi_cont, starts, ends, currents = ([], [], [], [], [], [])
-    min_power = []
+    min_power, one_block = [], []
     for slot, d in enumerate(ordered, start=fixed_loads):
         # END uses floor: never run past the deadline (ceil overshot by up to
         # one step). START keeps ceil (to_step): never start before window_start.
@@ -173,7 +176,7 @@ def build_runtimeparams(
             capacity_h = capacity_steps * step_h
             wanted_h = d.energy_target_wh / d.nominal_power_w  # inf for subnormal power
             truncated = wanted_h > capacity_h
-            if map_min_power and d.modulating and d.p_min_w > 0:
+            if d.modulating and d.p_min_w > 0:
                 # not rounded to 2 digits: that could fall below one step at p_min_w
                 hours = (
                     reachable_wh(
@@ -210,11 +213,20 @@ def build_runtimeparams(
         op_hours.append(hours)
         semi_cont.append(not d.modulating)
         min_power.append(d.p_min_w if d.modulating else 0)
+        one_block.append(not d.interruptible)
         starts.append(start_step)
         ends.append(end_step)
         # a deactivated load must be allowed to turn off — pinning it would conflict
         # with hours=0 and make the model infeasible
-        currents.append(0 if unschedulable else d.current_power_w)
+        # EMHASS opens the window at step 0 for a pinned load: before the window opens
+        # the pin would start the device early, and above nominal or below the minimum
+        # power it has no solution
+        pinned = (
+            start_step == 0
+            and not unschedulable
+            and (d.current_power_w >= d.p_min_w or not d.modulating)
+        )
+        currents.append(min(d.current_power_w, d.nominal_power_w) if pinned else 0)
         mapping[d.id] = {
             "slot": slot,
             "clamped": clamped,
@@ -242,8 +254,10 @@ def build_runtimeparams(
             "prediction_horizon": horizon_steps,
         }
     )
-    if map_min_power:
+    if any(min_power):
         payload["minimum_power_of_deferrable_loads"] = min_power
+    if any(one_block):
+        payload["set_deferrable_load_single_constant"] = one_block
     if fixed_loads:
         # a topology saved in EMHASS would replace all loads or add its own behind them
         payload["heat_topology"] = {}

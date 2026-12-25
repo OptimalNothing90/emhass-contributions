@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from flexd.models import Demand, utcnow
 from flexd.registry import OwnershipError, RegistryFull
+from flexd.transports import FAILED
 
 log = logging.getLogger(__name__)
 
@@ -129,6 +130,16 @@ def car_task(car: Battery, edges: list[datetime], eta_c: float) -> dict | None:
     return {**task, "energy_target_wh": energy} if energy > 0 else None
 
 
+def overlap_wh(steps, a: datetime, b: datetime) -> float:
+    """Energy in [a, b) of (start, end, watts) steps."""
+    total = 0.0
+    for start, end, watts in steps:
+        seconds = (min(b, end) - max(a, start)).total_seconds()
+        if seconds > 0:
+            total += watts * seconds / 3600
+    return total
+
+
 class PlanSeries:
     """EMHASS plan columns, read as energy or state on evcc's slots."""
 
@@ -141,15 +152,15 @@ class PlanSeries:
         return bool(self._records) and column in self._records[0]
 
     def wh(self, column: str, a: datetime, b: datetime) -> float:
-        """Energy in [a, b). The first record also covers the time before it, as in
-        PlanView; after the last record there is no plan and the answer is 0."""
-        total = 0.0
-        for i, (rec, start) in enumerate(zip(self._records, self._starts)):
-            lo = a if i == 0 else max(a, start)
-            hi = min(b, start + self._step)
-            if hi > lo:
-                total += float(rec.get(column) or 0) * (hi - lo).total_seconds() / 3600
-        return total
+        """Energy in [a, b); 0 where there is no plan."""
+        return overlap_wh(
+            (
+                (start, start + self._step, float(rec.get(column) or 0))
+                for rec, start in zip(self._records, self._starts)
+            ),
+            a,
+            b,
+        )
 
     def state(self, column: str, at: datetime, initial: float) -> float:
         """Linear between step ends: EMHASS states are values at the end of a step."""
@@ -259,10 +270,9 @@ class EvccOptimizer:
         await self._plan(tasks, now)
         self._missing = {k: (now, wh) for k, wh in missing.items()}
 
-        plan, mapping, _ = self._view.snapshot()
         series = None
-        if plan and self._view.state(now=self._clock()) == "ok":
-            series = PlanSeries(plan["plan"], self._view.timestep)
+        if self._view.usable(now=self._clock()):
+            series = PlanSeries(self._view.records(), self._view.timestep)
         slots = list(zip(edges, edges[1:]))
         house = iter(house_results(houses, series, edges))
         batteries = []
@@ -272,8 +282,8 @@ class EvccOptimizer:
                 continue
             wh = [0.0] * len(slots)
             if f"{SOURCE}-{i}" in tasks:
-                column = f"P_deferrable{mapping[f'{SOURCE}-{i}']['slot']}"
-                wh = [series.wh(column, *s) for s in slots]
+                steps = [s[:3] for s in self._view.intervals(f"{SOURCE}-{i}")]
+                wh = [overlap_wh(steps, *s) for s in slots]
                 floor = [NOISE_W * dt / 3600 for dt in req.time_series.dt]
                 wh = [e if e > f else 0.0 for e, f in zip(wh, floor)]
             batteries.append(car_result(b, wh, req.eta_c))
@@ -367,16 +377,15 @@ class EvccOptimizer:
                 )
         except (OwnershipError, RegistryFull) as exc:
             raise NoAnswer(str(exc)) from exc
-        if (
-            wanted == self._solved
-            and self._view.state(now=now) == "ok"
-            and self._scheduler.last_result != "rejected"
-        ):
+        answered = wanted == self._solved and self._view.usable(now)
+        if answered and self._scheduler.last_result not in FAILED:
             return
         result = await self._scheduler.run_once()
         if result == "ok" and set(wanted) <= self._view.mapped_ids():
             self._solved = wanted
             return
+        if answered and result in FAILED:
+            return  # the plan before solved exactly these tasks; same rule everywhere
         self._solved = {}
         if result == "rejected":
             # one impossible car must not cost the rest of the house its plan

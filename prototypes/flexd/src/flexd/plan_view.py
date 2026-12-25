@@ -17,6 +17,12 @@ class PlanStructureError(PlanRejected):
     """The plan does not match the payload flexd submitted (#1 Medium 9)."""
 
 
+class PlanStartMoved(PlanRejected):
+    """The plan begins at another step than the payload assumed: the request crossed a
+    rounding boundary, or ts_round differs from EMHASS's. Every window in the payload is
+    off by the difference, so the answer is to solve again, never to adopt."""
+
+
 @dataclass(frozen=True)
 class _Adopted:
     """One adoption: the plan, the mapping it was solved with and the instant it
@@ -26,6 +32,8 @@ class _Adopted:
     plan: dict
     mapping: dict
     adopted_at: datetime
+    # the record of the plan before it that covers the time up to this plan's first step
+    lead: dict | None = None
 
 
 @dataclass
@@ -38,6 +46,8 @@ class DemandView:
     # registry revision the slot was solved for (None for adopted files written
     # before it was mapped); live_demand_view compares the demand's revision to it
     revision: int | None = None
+    # how long this on/off value holds if flexd falls silent; None when it is not planned
+    valid_until: datetime | None = None
 
 
 def _parse(ts: str) -> datetime:
@@ -67,9 +77,8 @@ def verify_plan_structure(
     - consecutive timestamps are exactly one configured timestep apart;
     - every demand's slot has a finite numeric P_deferrable{slot} in every record
       (slots of fixed loads are EMHASS's business and are not read);
-    - record 0 sits on `anchor` (step 0 of the payload; the mapping's when not given,
-      which has none without demands), one step either way allowed (the
-      rounding-boundary limit documented in aggregator.grid_anchor).
+    - record 0 sits exactly on `anchor` (step 0 of the payload; the mapping's when not
+      given, which has none without demands), else PlanStartMoved.
     """
     records = plan.get("plan")
     if not isinstance(records, list) or not records:
@@ -112,10 +121,10 @@ def verify_plan_structure(
         anchor = _parse(anchors.pop())
     if anchor is not None:
         first = _parse(records[0]["timestamp"])
-        if abs(first - anchor) > timestep:
-            raise PlanStructureError(
+        if first != anchor:
+            raise PlanStartMoved(
                 f"plan starts at {records[0]['timestamp']}, payload was anchored at "
-                f"{anchor.isoformat()} (more than one step apart)"
+                f"{anchor.isoformat()}; check ts_round against EMHASS's method_ts_round"
             )
 
 
@@ -142,6 +151,7 @@ class PlanView:
                 plan=raw["plan"],
                 mapping=raw["mapping"],
                 adopted_at=_parse(raw["adopted_at"]),
+                lead=raw.get("lead"),
             )
         except Exception:
             log.warning(
@@ -152,12 +162,18 @@ class PlanView:
     def adopt(self, plan: dict, mapping: dict, now: datetime) -> None:
         # one reference swap: readers see either the previous adoption whole or this
         # one whole, never plan and mapping from different adoptions
-        self._adopted = _Adopted(plan=plan, mapping=mapping, adopted_at=now)
+        lead = self._lead(plan, now)
+        self._adopted = _Adopted(plan, mapping, adopted_at=now, lead=lead)
         tmp = self._path.with_suffix(".tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(
                 json.dumps(
-                    {"plan": plan, "mapping": mapping, "adopted_at": now.isoformat()}
+                    {
+                        "plan": plan,
+                        "mapping": mapping,
+                        "adopted_at": now.isoformat(),
+                        "lead": lead,
+                    }
                 )
             )
             fh.flush()
@@ -165,6 +181,80 @@ class PlanView:
                 fh.fileno()
             )  # no .bak here: the tmp must be durable before the swap
         os.replace(tmp, self._path)  # atomic: a crash mid-write never corrupts the view
+
+    def _lead(self, plan: dict, now: datetime) -> dict | None:
+        """A plan can begin after its adoption: a solve in the second half of a step
+        starts at the next one under ts_round `nearest`, every solve does under `last`.
+        Until then the plan before it stays in force, with its own mapping: a running
+        load neither stops for the rest of the step nor starts early."""
+        old = self._adopted
+        records = plan.get("plan") or []
+        if old is None or not records or now >= self._served_until(old):
+            return None
+        first = _parse(records[0]["timestamp"])
+        if first <= now:
+            return None
+        step = self._step(old.plan["plan"])
+        for rec in old.plan["plan"]:
+            if _parse(rec["timestamp"]) <= now < _parse(rec["timestamp"]) + step:
+                return {"records": [rec], "mapping": old.mapping}
+        return old.lead  # the plan before had not begun either
+
+    def _served_until(self, snap: _Adopted) -> datetime:
+        """A plan may be used for `stale_after` from its adoption, whatever the cycles
+        after it returned. It was checked as the answer for exactly the demands it maps
+        and covers these hours; that EMHASS restarted or refused the next request says
+        nothing about it, and dropping it at once would switch every device off on each
+        hiccup. Demands registered since are not in it and read as pending."""
+        return snap.adopted_at + self._stale_after
+
+    def usable(self, now: datetime) -> bool:
+        """May a consumer act on the adopted plan now? The one decision behind every
+        transport's setpoint."""
+        snap = self._adopted
+        return snap is not None and now < self._served_until(snap)
+
+    @property
+    def usable_until(self) -> datetime | None:
+        snap = self._adopted
+        return None if snap is None else self._served_until(snap)
+
+    def records(self) -> list[dict]:
+        """Everything in force, in time order: the lead record, then the plan. The
+        P_deferrable columns of a lead record follow its own mapping; use intervals()."""
+        snap = self._adopted
+        if snap is None:
+            return []
+        return (snap.lead["records"] if snap.lead else []) + snap.plan["plan"]
+
+    def intervals(
+        self, demand_id: str
+    ) -> list[tuple[datetime, datetime, float, float]]:
+        """(start, end, watts, nominal watts) of every step in force for this demand.
+        A record covers its own step and nothing before it."""
+        snap = self._adopted
+        return [] if snap is None else self._intervals(snap, demand_id)
+
+    def _intervals(self, snap: _Adopted, demand_id: str) -> list[tuple]:
+        parts = [(snap.plan["plan"], snap.mapping)]
+        first = _parse(snap.plan["plan"][0]["timestamp"])
+        if snap.lead:
+            parts.insert(0, (snap.lead["records"], snap.lead["mapping"]))
+        out = []
+        for records, mapping in parts:
+            entry = mapping.get(demand_id)
+            if entry is None:
+                continue
+            is_lead = snap.lead is not None and records is snap.lead["records"]
+            step = self._timestep if is_lead else self._step(records)
+            # adopted files written before nominal_power_w was mapped have none
+            nominal = float(entry.get("nominal_power_w") or 0.0)
+            for rec in records:
+                start = _parse(rec["timestamp"])
+                end = min(start + step, first) if is_lead else start + step
+                watts = float(rec.get(f"P_deferrable{entry['slot']}", 0))
+                out.append((start, end, watts, nominal))
+        return out
 
     def snapshot(self) -> tuple[dict | None, dict, datetime | None]:
         """(plan, mapping, adopted_at) from ONE adoption. Callers that need more than
@@ -178,9 +268,7 @@ class PlanView:
         snap = self._adopted
         if snap is None:
             return "no-run"
-        if now - snap.adopted_at > self._stale_after:
-            return "stale"
-        return "ok"
+        return "ok" if self.usable(now) else "stale"
 
     @property
     def timestep(self) -> timedelta:
@@ -203,28 +291,6 @@ class PlanView:
     def _step(self, records: list[dict]) -> timedelta:
         return _records_step(records, self._timestep)
 
-    def _record_at(self, records: list[dict], now: datetime) -> dict | None:
-        current = None
-        for rec in records:
-            if _parse(rec["timestamp"]) <= now:
-                current = rec
-            else:
-                break
-        if current is None:
-            # The plan is effective from adoption, not from its first timestamp: with
-            # ts_round nearest EMHASS rounds the start up to half a step ahead, and
-            # serving 0 until then would switch a running load off for up to half a
-            # slot (e2e v0.18.6 observation 3). The first record covers up to one step
-            # before its timestamp; a full step or more early is a real gap.
-            if records and _parse(records[0]["timestamp"]) - now < self._step(records):
-                return records[0]
-            return None
-        # a record only covers its own timestep; past plan end -> no coverage
-        last_ts = _parse(records[-1]["timestamp"])
-        if now >= last_ts + self._step(records):
-            return None
-        return current
-
     def demand_view(self, demand_id: str, now: datetime) -> DemandView | None:
         """View for one demand under the CURRENT adopted plan.
 
@@ -237,26 +303,34 @@ class PlanView:
         if snap is None or demand_id not in snap.mapping:
             return None
         entry = snap.mapping[demand_id]
-        slot = entry["slot"]
-        clamped = entry.get("clamped", False)
-        rec = self._record_at(snap.plan["plan"], now)
-        power = float(rec.get(f"P_deferrable{slot}", 0)) if rec else 0.0
+        served_until = self._served_until(snap)
+        power, until = 0.0, None
+        if now < served_until:
+            for start, end, watts, _ in self._intervals(snap, demand_id):
+                if until is None:
+                    if start <= now < end:
+                        power, until = watts, end
+                elif start == until and (watts > 0) == (power > 0):
+                    until = end  # the on/off value stays the same
+                else:
+                    break
         return DemandView(
             setpoint_w=power,
             on=power > 0,
-            clamped=clamped,
+            clamped=entry.get("clamped", False),
             truncated=entry.get("truncated", False),
             unschedulable=entry.get("unschedulable", False),
             revision=entry.get("revision"),
+            valid_until=None if until is None else min(until, served_until),
         )
 
     def on_hours_elapsed(
         self, demand_id: str, since: datetime, until: datetime
     ) -> float:
-        """Nominal-equivalent on-hours from the CURRENT adopted plan over [since, until).
+        """Nominal-equivalent on-hours served over [since, until) since the adoption.
 
-        Each plan record covers [timestamp, timestamp+step). The credited time is the
-        overlap of that interval with [since, until), scaled by P/nominal (capped at 1).
+        The credited time is the overlap of each step in force (see intervals) with
+        [since, until), scaled by P/nominal (capped at 1).
         Bounds are live wall-clock instants that never sit on the grid, so partial
         slots must count (#1 HIGH 1); the ratio keeps the accounting right under
         continuous deferrables too (#1 Medium 6). Adjacent calls partition exactly.
@@ -265,27 +339,16 @@ class PlanView:
         accrues before each adoption).
         """
         snap = self._adopted
-        if snap is None or demand_id not in snap.mapping:
+        if snap is None:
             return 0.0
-        entry = snap.mapping[demand_id]
-        slot = entry["slot"]
-        # adopted files written before nominal_power_w was mapped: full-slot credit
-        nominal = float(entry.get("nominal_power_w") or 0.0)
-        records = snap.plan["plan"]
-        step = self._step(records)
+        since = max(since, snap.adopted_at)  # nothing was served before that
+        until = min(until, self._served_until(snap))  # nor after that
         total_h = 0.0
-        for i, rec in enumerate(records):
-            ts = _parse(rec["timestamp"])
-            # the first record is also served up to one step early (_record_at); the
-            # ledger credits what consumers were told, so its coverage starts there too,
-            # but never before the plan was adopted (nothing was served before that)
-            covered_from = max(ts - step, snap.adopted_at) if i == 0 else ts
-            lo, hi = max(covered_from, since), min(ts + step, until)
-            if hi <= lo:
+        for start, end, watts, nominal in self._intervals(snap, demand_id):
+            overlap = (min(end, until) - max(start, since)).total_seconds()
+            if overlap <= 0 or watts <= 0:
                 continue
-            power = float(rec.get(f"P_deferrable{slot}", 0))
-            if power <= 0:
-                continue
-            ratio = min(power / nominal, 1.0) if nominal > 0 else 1.0
-            total_h += (hi - lo).total_seconds() / 3600 * ratio
+            total_h += (
+                overlap / 3600 * (min(watts / nominal, 1.0) if nominal > 0 else 1.0)
+            )
         return total_h
