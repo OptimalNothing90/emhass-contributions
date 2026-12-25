@@ -130,6 +130,7 @@ shared_phase() { # config, phase for check_fixed.py
   solve_and_check "$2"
 }
 solve_and_check() {
+  sleep 1.5 # the plan timestamp has whole seconds; flexd may just have solved at start
   cycle_body="$(curl -fsS -X POST "$FLEXD"/api/v1/cycle)"
   echo "$cycle_body" | grep -q '"result":"ok"' || {
     echo "FAIL: $1: cycle did not adopt a plan — $cycle_body" >&2
