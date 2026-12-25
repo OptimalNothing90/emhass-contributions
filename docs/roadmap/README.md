@@ -23,6 +23,9 @@ person), `parked`, `done`.
 | [F6](F6-flexd-plan-trust.md) | flexd uses only the plan it asked for | this | F4 | none | done (2026-12-25, `9112e22`) |
 | [A1](A1-appliance-registry.md) | One registry for every need in the house | this | F4, F6 | none | done (2026-12-25, `45e9ca5`) |
 | [A4](A4-joint-start-times.md) | All needs planned together, a time for each | this | A1 | none | active (2026-12-25, `feat/joint-start-times`) |
+| [Q1](Q1-one-small-flexd.md) | flexd gets smaller and says everything once | this | A4 | none | blocked |
+| [M1](M1-mcp-server.md) | Agents use flexd through MCP | this | Q1 | none | blocked |
+| [M2](M2-admin-page.md) | A page to run flexd by hand | this | M1 | none | blocked |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | done (2026-12-25, `82b2e10`) |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | gate (code on main 2026-12-25, `736b166`; reply in issue 1 waits) |
 | [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A4 | owner | blocked |
@@ -37,6 +40,7 @@ person), `parked`, `done`.
 | [U4](U4-cookbook-ev-models.md) | evcc cookbook shows the v0.21 EV options | fork | E1 | post | ready |
 | [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | ready |
 | [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | ready |
+| [R1](R1-release-check.md) | flexd 0.2.0, checked as a whole | this | A5, A2, A3, F3, E4, M2 | none | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 F4, F6 and F5 are conditions for E2 on real hardware. Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can
@@ -59,6 +63,20 @@ run beside them.
 6. **Close.** Merge (this repo) or hand over to the gate (fork). Set the row to `done` with the PR
    or commit, set followers whose needs are met to `ready`, and update the board card with a
    dated script in `board/` (`board/README.md`).
+
+### Keep it small
+
+These hold for every package that changes flexd. Report on them in `## Outcome`.
+
+- **Reuse first.** Search for a function that does it before writing one. A second copy of a rule is a defect.
+- **One action, many doors.** Logic lives in one place; REST, simple API, MQTT, MCP and the page only translate.
+- **A default for everything.** A new setting needs a default that suits a normal house, and a reason why flexd cannot
+  find the value out by itself. No reason, no setting.
+- **Simplify before review.** Run the `simplify` skill on the diff, then the suite again. Give the lines of source
+  added and removed.
+- **Comments say why**, not which review found it.
+- **Review** the diff with Codex `gpt-6.3-astra` before the merge, and check each finding yourself.
+- **Both readers.** What a person can do on the page, an agent can do through MCP, and the other way round.
 
 ### Gates
 
