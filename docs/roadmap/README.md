@@ -40,7 +40,7 @@ person), `parked`, `done`.
 | [U4](U4-cookbook-ev-models.md) | evcc cookbook shows the v0.21 EV options | fork | E1 | post | ready |
 | [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | ready |
 | [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | ready |
-| [R1](R1-release-check.md) | flexd 0.2.0, checked as a whole | this | A5, A2, A3, F3, E4, M2 | none | ready |
+| [R1](R1-release-check.md) | flexd 0.2.0, checked as a whole | this | A5, A2, A3, F3, E4, M2 | none | active (2026-12-25, `release/flexd-0.2.0`) |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 F4, F6 and F5 are conditions for E2 on real hardware. Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can
