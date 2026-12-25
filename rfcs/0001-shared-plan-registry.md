@@ -2,11 +2,20 @@
 
 **Status:** Draft (Issue-filed)
 **Discussion:** https://github.com/davidusb-geek/emhass/discussions/931
-**Upstream context:** #824 (EV use-cases follow-up to #789); #1157 / #1158 (federated backend, `dry_run`); #610 / #1150 (multi-battery phases 1 to 3)
-**Verification basis:** `audits/2026-05-31-emhass-evcc-coordination-synthesis.md` (facts F1–F16, build menu N1–N7); `prototypes/flexd/` against upstream `v0.18.6`
+**Upstream context:** #824 (EV use-cases follow-up to #789); #1157 / #1158 (federated backend, dry run; both shipped); #610 / #1150 (multi-battery phases 1 to 3); #1493 (built-in scheduler, open)
+**Verification basis:** `audits/2026-05-31-emhass-evcc-coordination-synthesis.md` (facts F1–F16, build menu N1–N7); `audits/2026-12-22-ev-gap-v0210.md`; `prototypes/flexd/`, tested against EMHASS `v0.21.0`
 **Companion document:** `docs/ev-requirements.md` (EV charging requirements from the evcc side)
 **Author:** OptimalNothing90
-**Date:** 2026-06-02 · **Revised:** 2026-06-16, 2026-10-17, 2026-11-04
+**Date:** 2026-06-02 · **Revised:** 2026-06-16, 2026-10-17, 2026-11-04, 2026-12-25
+
+## Changelog
+
+- **2026-12-25.** Brought up to EMHASS `v0.21.0`. The dry run (0.18.7, as a URL of its own) and
+  the federated backend with its participant API (0.19.0) have shipped, so the what-if question
+  is unblocked. "One caller per EMHASS instance" is now a rule with its own section, including
+  the built-in scheduler upstream plans in #1493. The EV mapping follows the measured choice of
+  model. New: evcc's optimizer interface as a possible source of EV demands, and two limitations
+  that work on the prototype showed.
 
 ## Changelog
 
@@ -182,7 +191,7 @@ that cite them still resolve. evcc facts were checked on master at `daacfa7` unl
   - evcc: `phasesConfigured` (0 = automatic, 1, 3; `POST /api/loadpoints/{id}/phases/{n}`;
     automatic needs a charger implementing `api.PhaseSwitcher`, value capped by the physically
     connected phases); `chargerPhases1p3p`; `phasesActive`.
-  - Planner (today and phase 2): no notion of phases, the EV is one power range.
+  - Planner (`v0.21.0`): no notion of phases, the EV is one power range, as a load or as a battery.
   - Sidecar: fixed phase count per demand (`phases` 1 or 3, proposed), `phasesConfigured` set
     before the first slot, or `phases_auto` and accept that the executor may land in the gap.
     Reason `phase_gap` (proposed) with which phase count was realised.
@@ -211,9 +220,10 @@ that cite them still resolve. evcc facts were checked on master at `daacfa7` unl
     whose status returns `ErrAsleep` never triggered the wakeup.
   - evcc: `enabled`, `charging`; `enableDelay` and `disableDelay` (seconds) debounce evcc's
     own PV logic, not the planner's slots.
-  - Planner (today): `set_deferrable_load_single_constant`, `def_minimum_on_time`,
+  - Planner (`v0.21.0`), for loads: `set_deferrable_load_single_constant`, `def_minimum_on_time`,
     `def_minimum_off_time`, `set_deferrable_max_startups`, `set_deferrable_startup_penalty`;
     `def_current_state` and `def_current_on_timesteps` carry running state into the next solve.
+    A battery has no equivalent.
   - Sidecar: `interruptible` (bool, default true; not yet mapped to a runtime parameter in the
     prototype, a documented gap). A demand with `interruptible: false` yields one contiguous
     block or is reported `unschedulable`; one that needs a wake-up gets at most the configured
@@ -239,64 +249,103 @@ that cite them still resolve. evcc facts were checked on master at `daacfa7` unl
     installation, evcc 0.315.2), not the Home Assistant integration; the cookbook's sensor
     names stay placeholders.
 
-## Relation to the federated backend (#1157) and to `dry_run` (#1158)
+## One caller per EMHASS instance
 
-The federated backend proposed in #1157 (draft PR #1158, ameetdesh) coordinates several
-**solvers** by prices at the meter: EMHASS's own models, a dynamic-programming battery solver,
-or an outside participant such as evcc, each answering "what would you do at these prices".
-That is a coordination problem between optimizers. This RFC addresses a different problem:
-one optimizer, many **consumers** that come and go. The two do not compete.
+**Rule: exactly one component starts the live optimizations of an EMHASS instance.** With flexd
+that is flexd. A Home Assistant automation, a Node-RED flow or a second sidecar that posts to
+`/action/dayahead-optim` or `/action/naive-mpc-optim` on the same instance is a second caller.
 
-- The sidecar sits in front of whichever solving path the core offers. If a user turns on a
+- Why: every live solve replaces the plan of the one before, and EMHASS stores one plan. The
+  second caller does not know the registered demands, so its plan leaves them out. flexd in turn
+  may adopt a plan it did not ask for (see "Binding a result to the request that produced it").
+  EMHASS refuses a live run only while another one is still solving (429). One after the other,
+  both are accepted.
+- What is allowed next to it: reading (`GET /api/v1/plan`, `GET /api/v1/last-run`) and dry runs.
+  Neither changes the live plan.
+- A household that needs a second planner runs a second instance with its own data directory, and
+  only one of the two may command a given device.
+- **EMHASS's own scheduler would be a second caller.** Upstream discusses an optional built-in
+  scheduler that starts the day-ahead and MPC runs itself
+  ([davidusb-geek/emhass#1493](https://github.com/davidusb-geek/emhass/issues/1493), open, off by
+  default in the proposal, supported by the maintainer). Once it exists, a household uses either
+  that scheduler or flexd as the caller. If both should work together, the scheduler has to be
+  able to fetch the demands from the sidecar, or the sidecar has to stop solving and only supply
+  parameters. That choice is open and belongs in #1493 before the design settles.
+
+## Relation to the federated backend and to the dry run
+
+The federated backend (#1157) coordinates several **solvers** by prices at the meter: EMHASS's
+own models or a remote solver, each answering "what would you do at these prices". It shipped in
+0.19.0 as `optimization_backend: dantzig_wolfe` with a versioned participant API
+(`/participant/v1/`). That is a coordination problem between optimizers. This RFC addresses a
+different problem: one optimizer, many **consumers** that come and go. The two do not compete.
+
+- The sidecar sits in front of whichever solving path the core offers. If a user turns on the
   coordinated backend, the sidecar's payload is still ordinary runtime parameters and its
   read-back is still `GET /api/v1/plan`. Nothing in this RFC assumes the default MILP.
+- An EV rarely reaches the coordinated backend today: it falls back to the default solver with
+  more than one battery, `battery_availability`, `def_availability`, `soc_target`, `soc_floor`
+  or a per-step grid limit (`docs/coordinated_backend.md`, "What falls back").
 - The sidecar never takes part in price iteration. Its demands are inputs to the solve, not a
   participant with a private cost.
+- The participant API has no demand lifecycle: participants are fixed entries in `site`, a
+  committed plan has no lease, and a consumer would have to be an HTTP server that answers price
+  queries. It does not replace the registry.
 - If the core ever absorbs demand lifecycle itself (a registry endpoint, run-keyed demands,
   or a participant interface that carries expiry and ownership), the sidecar shrinks to what
   cannot live in the core: transport adapters for consumers that speak plain HTTP or MQTT, and
   the conformance tests behind the acceptance criteria above. That outcome would be fine. The
   acceptance criteria are written so that they survive the move.
 
-**`dry_run` is the core primitive this RFC depends on next.** In #931 on 2026-08-30, MMicieli
+**The dry run is the core primitive for questions.** In #931 on 2026-08-30, MMicieli
 proposed that a sidecar distinguish three registration kinds: a *demand* (an energy
 requirement to schedule), a *context* entry (temporary information that changes an input or a
 constraint: an empty house for three weeks, a smoke event depressing PV, a battery SOC floor
 by a given time), and a *query or scenario* (inspect or simulate without changing
 production). LesIT1 replied that demand and context share one lifecycle and need no new
-machinery, and that what-if is less free than it looks because a solve writes
-`opt_res_latest.csv`, feeds `continual_publish` and updates the plan store, so a scenario
-solve against the live instance replaces the live plan. Run-keyed or non-persisting results
-were named as the prerequisite.
+machinery, and that what-if is less free than it looks because a live solve replaces the live
+plan. Non-persisting results were named as the prerequisite.
 
-`dry_run` as specified in #1158 is exactly that prerequisite: the same request, a real solve,
-the plan returned in the HTTP response, and nothing written (no results CSV, no plan store, no
-last-run record, no publish, a private `Optimization` so the live cache and warm start are
-untouched). With it, the sidecar's roadmap becomes:
+EMHASS has them since 0.18.7: `POST /api/v1/dry-run/<action>` takes the body of
+`/action/<action>`, solves, returns the plan in the response and writes nothing
+(`docs/dry_run.md`). The sidecar's roadmap becomes:
 
 1. **Demands** (today): folded into the live solve, result read from `GET /api/v1/plan`.
 2. **Context entries** (after the shadow run): same registry, same `expires_at` and
-   ownership, folded into validated runtime parameters (for example `soc_target` and
-   `soc_target_timestep` for the SOC-floor case) instead of a deferrable slot.
-3. **Queries and what-if** (needs `dry_run`): the sidecar submits the live payload plus the
-   hypothetical change with `dry_run: true` and returns the plan to the asker without touching
-   the live plan. "What if the car had to be at 80 % by 17:00" and "what does the import cap
-   cost me" are this kind of request.
+   ownership, folded into validated runtime parameters instead of a deferrable slot. For the
+   SOC-floor case that is `soc_floor` (soft, a reserve to hold) or `soc_target` with
+   `soc_target_timestep` (hard, infeasible when out of reach).
+3. **Queries and what-if** (possible now, not built in flexd): the sidecar sends the live payload
+   plus the hypothetical change to the dry-run URL and returns the plan to the asker. "What if
+   the car had to be at 80 % by 17:00" and "when should the dishwasher start to be ready at
+   06:30" are this kind of request. Roadmap packages A1 (start times) and F3 (what-if).
 
-Two properties of `dry_run` matter to the sidecar specifically, both already raised in #1157
-by MMicieli and LesIT1: a release that does not know the flag must not silently run a live
-solve (so the sidecar gates on a version or capability signal before sending it), and
-actions that cannot honour it should reject it rather than ignore it. This RFC supports
-splitting `dry_run` out of #1158 into its own PR; the sidecar is a concrete user of it
-independent of the federated backend.
+Both safety properties that MMicieli and LesIT1 asked for in #1157 hold. An EMHASS older than
+0.18.7 answers 404 at the URL instead of running live, so no version check is needed. And
+`dry_run` as a parameter of `/action/<action>` is refused with 400 by a version that knows it, so
+a sidecar must use the URL, never the parameter. One dry run runs at a time; another gets a 429
+with `Retry-After`.
+
+## evcc as a source of EV demands (2026-12-25)
+
+evcc describes each connected car to its optimizer: energy now, upper limit, goal with its time,
+minimum and maximum power. Since 0.318.0 it can also carry out the answer. The server behind
+`OPTIMIZER_URI` can be self-hosted. If the sidecar answers those calls from the EMHASS plan, the
+car arrives as a complete demand and no glue has to rebuild the vehicle side. What the request
+covers is listed in `docs/ev-requirements.md`, "What evcc's optimizer request already carries".
+It would be one more transport of the sidecar; EMHASS core stays untouched (#789).
+
+**No verdict yet.** Roadmap package [E2](../docs/roadmap/E2-evcc-optimizer-backend.md) tests this
+with a simulated evcc. Until it is decided, the working path is that EMHASS plans and glue
+translates the plan into evcc commands (`docs/cookbook/ev_evcc_nodered_mqtt.md` upstream).
 
 ## EMHASS-core change: N1, structured plan output (shipped)
 
 A read-only endpoint that returns the most recent optimization result as JSON.
 
-- `GET /api/v1/plan` — the latest `opt_res` as JSON records, carrying `emhass_schema_version`
-  and `generated_at`. Shipped upstream as #995; the sidecar prototype builds against the
-  pinned release `v0.18.6`.
+- `GET /api/v1/plan`: the latest `opt_res` as JSON records, carrying `emhass_schema_version`
+  and `generated_at`. Shipped upstream as #995; the sidecar prototype is tested against the
+  pinned release `v0.21.0` and reads every plan schema `1.x`.
 - Columns follow the existing plan-output schema (`docs/plan_output_schema.md`, #835); the
   version follows `EMHASS_SCHEMA_VERSION`.
 - It mirrors `GET /api/v1/last-run` (#851), which already returns run metadata.
@@ -311,14 +360,15 @@ production setup (an external MPC loop every 15 minutes) and MMicieli's run-corr
 in #931 both show the assumption is not safe in general: a second caller, or a re-served
 previous plan after an infeasible solve, breaks it silently.
 
-The target is **request-bound results**: a solve that returns its own plan in its own
-response, or a plan store keyed by a run id that the response names. `dry_run` already
-returns the plan in the response for the non-persisting case; a run id on the persisting case
-would close the gap for live solves. Until one of those exists, the sidecar uses an interim
+The target is **request-bound results** for live solves: a solve that returns its own plan in its
+own response, or a plan store keyed by a run id that the response names. The dry run returns its
+plan in the response, which settles the non-persisting case. For live solves the gap remains at
+`v0.21.0`: EMHASS gives every stored plan an internal `plan_id`, but `GET /api/v1/plan` removes it
+from the answer. Until that changes, the sidecar uses an interim
 guard: it adopts a plan only if `status` is `ok`, the schema version is known, and
 `generated_at` is strictly newer than the last adopted plan's. The guard rejects a re-served
-plan; it cannot tell two fresh plans from two callers apart, so the documented operating rule
-remains one caller per instance.
+plan; it cannot tell two fresh plans from two callers apart, which is why "One caller per EMHASS
+instance" is a rule and not a recommendation.
 
 ## The sidecar (external, not an EMHASS change)
 
@@ -347,8 +397,8 @@ the surface:
 
 - **EMHASS-core side: near-zero new surface.** The only addition is `GET /api/v1/plan`. It is
   read-only, takes no input, persists nothing, and returns the same data EMHASS already
-  publishes to HA. The injection-risk surface is unchanged from today. `dry_run`, when it
-  lands, removes writes rather than adding them.
+  publishes to HA. The dry run writes nothing either. Since 0.18.10 EMHASS asks for an API token
+  on its API, so the sidecar holds one secret (`FLEXD_EMHASS_TOKEN`).
 - **Sidecar side: owns the persistence risk, out of core.** JSON-only (no pickle, no
   deserialization of code), validated on load with hand-rolled checks, writes confined to the
   sidecar's own data directory, ids never used to build filesystem paths, single-writer atomic
@@ -371,39 +421,47 @@ This RFC delivered **N1**. The rest is sequenced, not bundled:
 
 - **EMHASS-core siblings** (separate RFCs/PRs, later): **N2** EV with a state of charge.
   The June text called N2 "independent of multi-battery"; that was true of the deferrable-
-  load-plus-accumulator route (synthesis b-i) and is no longer the route of record. Since
-  then LesIT1's multi-battery programme (#610) shipped phase 1 (N stationary batteries,
-  #1032, in 0.18.0), has phase 3 (per-inverter modelling, #1150) in design, and names
-  phase 2, an intermittently connected battery with SOC re-anchoring on reconnection and a
-  per-battery SOC target at departure, as the home of V2G and the EV. N2 therefore becomes
-  the EV **requirements** input to phase 2, written now from the evcc side in
-  `docs/ev-requirements.md`, rather than a competing core model. Until phase 2 exists, the
-  sidecar maps an EV to a windowed deferrable load, charge-only, and says so in the
-  per-demand reasons. The **load-priority MILP** (EMHASS has no inter-load ranking today)
+  load-plus-accumulator route (synthesis b-i) and is no longer the route of record. LesIT1's
+  multi-battery programme (#610) shipped N stationary batteries (#1032, 0.18.0), and the parts an
+  EV needs have followed: `battery_availability` and `soc_target` per battery in 0.18.8. What N2
+  still lacks is in `docs/ev-requirements.md`: a minimum charge power for a battery (R10), energy
+  used while away (R5), a soft target with a reported shortfall (R16) and a grid rule per tier
+  (R21). For a car that only charges, the sidecar keeps mapping to a windowed deferrable load.
+  That is now a measured choice and not a stopgap
+  (`audits/2026-12-22-ev-model-choice.md`): a battery in EMHASS plans charging below 6 A, which a
+  charger cannot carry out. The **load-priority MILP** (EMHASS has no inter-load ranking today)
   and **N5** soft-constraint / never-infeasible behaviour remain their own sibling items.
-- **Core primitives this RFC consumes:** `dry_run` (#1158, split requested), and a run id or
-  request-bound plan for live solves (see "Binding a result").
+- **Core primitives this RFC consumes:** the dry run (shipped, 0.18.7), and a run id or
+  request-bound plan for live solves (open, see "Binding a result").
 - **Sidecar features** (not EMHASS RFCs): context entries as a second registration type,
-  what-if queries over `dry_run`, template store, MQTT intake, recurrence/seasonal
-  enablement, per-source identity, persistence. The shadow run against LesIT1's setup gates
-  the move from demands to context.
-- **Minimal first slice:** delivered (`GET /api/v1/plan`, #995) and consumed by the prototype.
+  start-time suggestions and what-if queries over the dry run, template store, MQTT intake,
+  recurrence/seasonal enablement, per-source identity, persistence. The shadow run against
+  LesIT1's setup gates the move from demands to context.
 
 ## Known limitations (interim, with a closure path)
 
 - **EV is modeled as a deferrable load, lossy.** The sidecar maps an EV charge need to a
-  deferrable with an energy target and a window. It cannot express an SOC curve
-  ("40% → 80% by 07:00"), several availability windows per horizon, or energy used while
-  away (synthesis F10). The closure path is multi-battery phase 2; the requirements are in
-  `docs/ev-requirements.md`. Until then the mapping is an approximation, not a permanent
-  ceiling, and the consumer sees it as such through the reduction reasons.
+  deferrable with an energy target and a window. It cannot express an SOC curve, discharging, or
+  "as much surplus as there is". For a charge-only car this is the recommended model. A
+  bidirectional car needs the battery route, which the sidecar does not offer. EMHASS accepts
+  several windows per load since 0.18.9 (`def_availability`); the sidecar still takes one window
+  per demand. Energy used while away stays open in both models (synthesis F10).
+- **One-off demands do not count what they received.** Only standing demands subtract delivered
+  energy. A one-off demand whose consumer does not refresh the remaining energy asks for the full
+  amount again on every cycle: a 1.4 kWh dishwasher job was given 11.0 kWh in a rolling
+  simulation (`audits/2026-12-25-appliance-model.md`). Machines with a program are not to be
+  controlled by the sidecar; the plan for them is a suggested start time (roadmap A1).
+- **The minimum power is stored and not sent.** The prototype keeps `p_min_w` but does not pass
+  it as `minimum_power_of_deferrable_loads`, so a `modulating` car can still get steps below 6 A.
+- **The sidecar must own the instance's deferrable loads.** It sets
+  `number_of_deferrable_loads` to its own demands, so loads from EMHASS's configuration drop out,
+  and it does not solve without a demand (roadmap F4).
 - **No user-intent priority.** When not everything fits, conflicts fall to the existing cost
   objective rather than an explicit per-load priority, until the priority sibling lands.
-- **One caller per instance.** Until results are request-bound, a second caller of the same
-  EMHASS instance can make the sidecar adopt a plan it did not ask for. The `generated_at`
-  guard narrows but does not close this.
-- **No what-if without `dry_run`.** A scenario solve against the live instance would replace
-  the live plan; the sidecar does not offer queries until the flag exists upstream.
+- **One caller per instance.** Until results are request-bound, the rule above is an operating
+  rule that nothing enforces.
+- **What-if is possible but not built.** The dry run removed the obstacle; the sidecar does not
+  offer queries yet (roadmap A1, F3).
 
 ## Open questions
 
@@ -411,8 +469,9 @@ This RFC delivered **N1**. The rest is sequenced, not bundled:
   references. This is the maintainer's call to steer; the only hard requirement is that it
   stays separate from and non-binding on EMHASS core.
 - **Run identity on live solves.** Whether the persisting actions should return a run id (or
-  the plan itself) in the response, so that request binding does not depend on `dry_run`.
-  Core question; raised by MMicieli and LesIT1 in #931.
+  the plan itself) in the response. The internal `plan_id` exists since the participant API and
+  is not served. Core question; raised by MMicieli and LesIT1 in #931.
+- **Who calls once EMHASS has a scheduler.** See "One caller per EMHASS instance" (#1493).
 - **Reason vocabulary.** Whether the per-demand reduction reasons (`truncated`, `clamped`,
   `timesteps`, `unschedulable`) should align with whatever machine-readable reasons the core
   adopts under #1185, so a consumer reads one vocabulary end to end.

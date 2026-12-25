@@ -33,4 +33,6 @@ dry-run and the federated backend as open pull requests.
 - `grep -n "0\.18\.6" docs/ev-requirements.md rfcs/0001-shared-plan-registry.md` lists only
   statements about history.
 - Each line of the section 6 tables is either changed or has a reason in the commit message.
-- Every EMHASS key named in the document exists in `upstream/src/emhass`: extract them and grep.
+- Every EMHASS key named in the document exists in `upstream/src/emhass`: extract them and grep. This
+  covers what the document presents as existing. Names marked "proposed" or "not built" are exempt, and
+  so are evcc fields and flexd's own fields, which have other sources.

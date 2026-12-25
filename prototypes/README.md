@@ -4,7 +4,7 @@ Feature-flagged Python additions running alongside vanilla EMHASS in production.
 
 ## Status
 
-Initial scaffold — `flags.py` (config reader) lives here. Concrete feature modules (e.g. `api_last_run.py`, `api_healthz.py`) arrive when corresponding RFCs are approved.
+`flags.py` (config reader) lives here. No flag-gated module exists at the moment: the two that were planned first, last-run metadata and a health check, are part of EMHASS itself (`GET /api/v1/last-run` and `GET /healthz`). The active prototype is the standalone service `flexd`, see below.
 
 ## Flag file
 
