@@ -30,6 +30,7 @@ person), `parked`, `done`.
 | [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | blocked |
 | [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | A4 | none | blocked |
 | [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | done (2026-12-25, verdict: build it, [audit](../../audits/2026-12-22-evcc-optimizer-backend.md)) |
+| [E4](E4-evcc-backend-ready.md) | The evcc backend is ready for a real car | this | F5, F6, A1 | owner | blocked |
 | [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1510) |
 | [U2](U2-openapi-action-bodies.md) | `/action/*` bodies in `openapi.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1511) |
 | [U3](U3-llms-full.md) | `llms-full.txt` carries the machine-readable contracts | fork | davidusb-geek/emhass#1510 merged | post | blocked |
