@@ -65,19 +65,45 @@ NOTES = {
         "token, foreign web pages and unknown host names refused, and a bundled broker "
         "without anonymous access in which only flexd can write a plan."
     ),
+    "E4": (
+        "flexd as evcc's optimizer is ready for the owner's decision. Forced charging, "
+        "goals beside it, the house battery and different tariffs are covered, and five "
+        "simulated runs show the charger against EMHASS's plan (sun below the minimum "
+        "current, phase switching, two cars, a car that leaves, mode now). Off by "
+        "default; the guide for the first evening is prototypes/flexd/docs/evcc.md."
+    ),
+    "A5": (
+        "The dryer waits for the washer, both placed together, and named machines run "
+        "one at a time, pauses included. Checked against every possible order on random "
+        "days. Machines are on MQTT now, with commands and retained times."
+    ),
+    "F3": (
+        "flexd answers questions without changing anything: what if we charge the car "
+        "too, and what does another start cost. Tried out with EMHASS's dry run, over "
+        "REST and for agents."
+    ),
+    "R1": (
+        "flexd 0.2.0. One command tries it without settings or a Home Assistant. A day "
+        "of a whole house was played through against EMHASS v0.21.0, with a restart, an "
+        "outage and the clock change. A test keeps the documents and the code together."
+    ),
 }
+
+
+CARDS = {"E4": "EPIC-EVCC"}
 
 
 def main(package: str) -> int:
     data = load_items()
-    it = find_item(data, "FLEXD-1")
+    card = CARDS.get(package, "FLEXD-1")
+    it = find_item(data, card)
     marker = f"## {package} done 2026-12-25"
     changed, body = append_to_body_idempotent(
         it["draft_id"], marker, f"\n\n{marker}\n{NOTES[package]}\n"
     )
     it["body"] = body
     save_items(data)
-    print(f"FLEXD-1 {package}: {'appended' if changed else 'already present'}")
+    print(f"{card} {package}: {'appended' if changed else 'already present'}")
     return 0
 
 
