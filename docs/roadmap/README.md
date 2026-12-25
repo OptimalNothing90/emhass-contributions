@@ -28,9 +28,9 @@ person), `parked`, `done`.
 | [M2](M2-admin-page.md) | A page to run flexd by hand | this | M1 | none | done (2026-12-25, `5bde3d6`) |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | done (2026-12-25, `82b2e10`) |
 | [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | gate (code on main 2026-12-25, `736b166`; reply in issue 1 waits) |
-| [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A4 | owner | active (2026-12-25, `feat/appliance-clients`) |
+| [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A4 | owner | gate (code on main 2026-12-25, `914fe58`; the owner starts one real program or declines) |
 | [A5](A5-chains-and-exclusive.md) | Washer before dryer, and one at a time | this | A4 | none | done (2026-12-25, `91ae9fb`) |
-| [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | ready |
+| [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | done (2026-12-25, `df85a86`) |
 | [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | A4 | none | done (2026-12-25, `f49643d`) |
 | [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | done (2026-12-25, verdict: build it, [audit](../../audits/2026-12-22-evcc-optimizer-backend.md)) |
 | [E4](E4-evcc-backend-ready.md) | The evcc backend is ready for a real car | this | F5, F6, A1 | owner | gate (code on main 2026-12-25, `13208f0`; the owner has [the guide](../../prototypes/flexd/docs/evcc.md) and decides) |
@@ -40,7 +40,7 @@ person), `parked`, `done`.
 | [U4](U4-cookbook-ev-models.md) | evcc cookbook shows the v0.21 EV options | fork | E1 | post | ready |
 | [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | ready |
 | [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | ready |
-| [R1](R1-release-check.md) | flexd 0.2.0, checked as a whole | this | A5, A2, A3, F3, E4, M2 | none | blocked |
+| [R1](R1-release-check.md) | flexd 0.2.0, checked as a whole | this | A5, A2, A3, F3, E4, M2 | none | ready |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 F4, F6 and F5 are conditions for E2 on real hardware. Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can

@@ -55,7 +55,7 @@ the wrong place. A metering socket that stays on, or a meter in the circuit, see
 - **The audit's example:** learned from readings every 10 s, the dishwasher gets the same start as with the
   written profile.
 - No private readings: all curves are in the test file and made up.
-- `simplify` with two readers: about 14 items taken. Source: 822 lines added, 23 removed.
+- `simplify` with two readers: about 14 items taken. Source: 818 lines added, 21 removed.
 - Review with `gpt-6.3-astra`, three passes with 15, 8 and 6 findings. All fixed, each with a test. The detector was rewritten
   twice for them and now keeps the readings of a run and decides from them again each time (0.04 ms per reading on a desktop computer). The worst: the end of a run
   was reported for whatever need was the newest, so it could end the next one; a program that took longer than expected was over for the
