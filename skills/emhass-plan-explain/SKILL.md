@@ -1,6 +1,6 @@
 ---
 name: emhass-plan-explain
-description: Use when an EMHASS user asks why the plan looks the way it does - "why does my dishwasher / heat pump / EV not run tonight", "why is the battery charging from the grid", "why is the load split in two blocks", "did the optimizer pick the cheapest hours", "what did the last run decide", or when /api/v1/plan, opt_res_latest.csv, P_deferrable, SOC_opt, optim_status show up in the question. Works on any EMHASS v0.18.x install, no home-automation stack needed.
+description: Use when an EMHASS user asks why the plan looks the way it does - "why does my dishwasher / heat pump / EV not run tonight", "why is the battery charging from the grid", "why is the load split in two blocks", "did the optimizer pick the cheapest hours", "what did the last run decide", or when /api/v1/plan, opt_res_latest.csv, P_deferrable, SOC_opt, optim_status show up in the question. Written for EMHASS v0.21.0 (older plans read the same way), no home-automation stack needed.
 ---
 
 # EMHASS plan explanation
@@ -17,16 +17,19 @@ The bundled script reads the public read API and prints per-load / per-battery f
 | config | the `config.json` EMHASS ran with (window + operating hours comparison) | optional, recommended |
 
 `/api/v1/plan` returns `status: "no-run"` until an optimization has completed. Both
-endpoints are read-only and need no token when reached on the EMHASS port.
+endpoints are read-only, but since EMHASS v0.21.0 they require the API token
+(`401` without it). Set `EMHASS_API_TOKEN` in the environment the script runs in, or
+pass `--token`. Do not ask the user to paste the token into the chat: have them set the
+variable, or save the plan JSON to a file and pass the file.
 
 ## Run
 
 ```bash
-python ${CLAUDE_SKILL_DIR}/scripts/explain_plan.py plan.json [--last-run last_run.json] [--config config.json] [--tz Europe/Berlin] [--json]
+python ${CLAUDE_SKILL_DIR}/scripts/explain_plan.py plan.json [--last-run last_run.json] [--config config.json] [--token TOKEN] [--tz Europe/Berlin] [--json]
 ```
 
 File paths or `http(s)://` URLs both work for `plan` and `--last-run`. Exit 0 when the
-plan is Optimal (incl. `Optimal_Inaccurate`, `Optimal (Relaxed)`), 1 otherwise, 2 when an
+plan is Optimal (incl. `Optimal_Inaccurate`, `Optimal (Relaxed)`, `Optimal (Incumbent)`), 1 otherwise, 2 when an
 input cannot be read. `--json` gives the same facts as a machine-readable object.
 
 ## Read the output
@@ -36,6 +39,8 @@ input cannot be read. `--json` gives the same facts as a machine-readable object
    `Optimal (Relaxed)` means the MILP was infeasible and EMHASS re-solved without the
    semi-continuous / single-constant constraints: loads may run at partial power or in
    many pieces. Tell the user that, then look for the constraint that broke.
+   `Optimal (Incumbent)` means the solver hit its time limit and kept the best plan found:
+   usable, not necessarily the cheapest.
 2. **Deferrable load k** = `P_deferrable{k}` column, 0-based, same order as
    `nominal_power_of_deferrable_loads`. The paragraph gives steps on, blocks, start/end
    time (UTC unless `--tz`), energy, and with `--config` the window plus the expected
@@ -64,11 +69,13 @@ Answer the user's question in their words ("the dishwasher runs 01:00-02:30 beca
 those are the two cheapest half-hours; it cannot start earlier because
 start_timesteps is 2"). Quote numbers from the script, do not recompute by hand.
 
-## Sign conventions (v0.18.6)
+## Sign conventions (v0.21.0)
 
 `P_batt` > 0 discharge, < 0 charge. `P_grid_pos` import, `P_grid_neg` export (≤ 0).
 SOC columns are fractions 0..1 (Home Assistant shows percent). Timestamps are UTC
-instants; the first step is the start of the horizon.
+instants; the first step is the start of the horizon. When the run was given
+`first_time_step_effective_time`, rows carry `step_duration_seconds` and the script uses
+it for energies.
 
 ## Not covered
 

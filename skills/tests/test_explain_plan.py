@@ -2,14 +2,17 @@
 
 Synthetic plan: 8 half-hour steps, one deferrable load that runs 2 steps in the
 two cheapest hours, one battery that charges at night and discharges in the
-evening. The shape mirrors GET /api/v1/plan at v0.18.6 (plan_store.serialize).
+evening. The shape mirrors GET /api/v1/plan at v0.21.0 (plan_store.serialize).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -59,7 +62,7 @@ def _plan(**kw):
     return {
         "status": "ok",
         "generated_at": "2026-10-16T23:55:00Z",
-        "emhass_schema_version": "1.0",
+        "emhass_schema_version": "1.2",
         "plan": _records(**kw),
     }
 
@@ -429,3 +432,74 @@ def test_cli_scalar_root_exits_two(tmp_path):
     proc = _run_cli(p)
     assert proc.returncode == 2
     assert "Traceback" not in proc.stderr
+
+
+# ---------------------------------------------------------------- v0.21.0
+
+
+def test_incumbent_status_is_usable(explain_plan_mod):
+    summary = explain_plan_mod.analyze(
+        explain_plan_mod.load_plan(_plan(status="Optimal (Incumbent)"))
+    )
+    assert summary.optim_status in explain_plan_mod.OK_STATUSES
+    assert "best plan" in explain_plan_mod.render(summary)
+
+
+def test_energy_uses_step_duration_of_a_shortened_first_step(explain_plan_mod):
+    records = _records()
+    records[0]["P_deferrable0"] = 3000
+    for i, rec in enumerate(records):
+        rec["step_duration_seconds"] = 600 if i == 0 else 1800
+    summary = explain_plan_mod.analyze(explain_plan_mod.load_plan(records))
+    # 3 kW for 10 min + 2 x 30 min
+    assert summary.deferrables[0].energy_kwh == pytest.approx(3.5)
+    assert summary.horizon_hours == pytest.approx(3.5 + 1 / 6)
+    assert any("step_duration_seconds" in n for n in summary.notes)
+
+
+@pytest.fixture
+def api_server():
+    """Local stand-in for EMHASS: serves the plan only with the right token."""
+    seen: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            ok = seen[-1] == "Bearer test-token-0123456789"
+            self.send_response(200 if ok else 401)
+            self.end_headers()
+            if ok:
+                self.wfile.write(json.dumps(_plan()).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/api/v1/plan", seen
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("how", ["env", "option"])
+def test_token_is_sent_as_bearer(api_server, how):
+    url, seen = api_server
+    env = {k: v for k, v in os.environ.items() if k != "EMHASS_API_TOKEN"}
+    args = [sys.executable, str(SCRIPT), url]
+    if how == "env":
+        env["EMHASS_API_TOKEN"] = "test-token-0123456789"
+    else:
+        args += ["--token", "test-token-0123456789"]
+    proc = subprocess.run(args, capture_output=True, text=True, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert seen == ["Bearer test-token-0123456789"]
+
+
+def test_missing_token_is_explained(api_server):
+    url, _ = api_server
+    env = {k: v for k, v in os.environ.items() if k != "EMHASS_API_TOKEN"}
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), url], capture_output=True, text=True, env=env
+    )
+    assert proc.returncode == 2
+    assert "EMHASS_API_TOKEN" in proc.stdout

@@ -1,7 +1,7 @@
 """Tests for skills/emhass-anomaly/scripts/scan_logs.py.
 
 Synthetic action_logs.txt built from the exact logger strings in EMHASS
-v0.18.6 (forecast.py, command_line.py, optimization.py, retrieve_hass.py,
+v0.21.0 (forecast.py, command_line.py, optimization.py, retrieve_hass.py,
 web_server.py, utils.py). action_logs.txt lines are
 "<LEVEL> - <logger name> - <message>" (web_server._configure_logging); the
 CLI/file logger adds a leading "%(asctime)s - " which the scanner must accept too.
@@ -9,7 +9,9 @@ CLI/file logger adds a leading "%(asctime)s - " which the scanner must accept to
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -25,8 +27,8 @@ SCRIPT = (
 
 ACTION_LOG = """INFO - emhass.command_line - Setting up needed data
 INFO - emhass.command_line - Performing naive MPC optimization
-WARNING - emhass.optimization - Optimization failed with status: 'infeasible'. Retrying with relaxed constraints (Continuous LP)...
-INFO - emhass.optimization - Solving relaxed problem (LP)...
+WARNING - emhass.optimization - Optimization failed with status: 'infeasible'. Retrying with the on/off constraints relaxed...
+INFO - emhass.optimization - Solving relaxed problem...
 INFO - emhass.optimization - Relaxed optimization successful!
 INFO - emhass.command_line - Publishing data to HASS instance
 INFO - emhass.command_line - Setting up needed data
@@ -276,3 +278,88 @@ def test_skipped_blend_is_a_warn_class_not_nan_forecast(scan_logs_mod):
     assert c["forecast_blend_skipped"].count == 1
     assert report.has_error is False
     assert "blend" in c["forecast_blend_skipped"].hint.lower()
+
+
+# -------------------------------------------------- refusals added in v0.21.0
+
+
+@pytest.mark.parametrize(
+    ("line", "class_id"),
+    [
+        (
+            "WARNING - emhass.web_server - 3 failed API authentication attempt(s) since the last report",
+            "auth_failed",
+        ),
+        (
+            "ERROR - emhass.api_auth - EMHASS_API_TOKEN is too short. Every request except "
+            "/healthz and /logout will get 503 until this is fixed and EMHASS is restarted.",
+            "auth_unusable",
+        ),
+        (
+            "WARNING:  1 request(s) refused since the last report because of their server name "
+            "or origin (see EMHASS_ALLOWED_HOSTS in the documentation)",
+            "host_refused",
+        ),
+        (
+            "WARNING - emhass.web_server - Another live optimization is running; "
+            "naive-mpc-optim rejected (429)",
+            "busy_429",
+        ),
+    ],
+)
+def test_refusals_are_classified(scan_logs_mod, line, class_id):
+    assert set(_classes(scan_logs_mod.scan([line]))) == {class_id}
+
+
+# ------------------------------------------------------- drift against upstream
+
+UPSTREAM_SRC = Path(__file__).resolve().parents[2] / "upstream" / "src" / "emhass"
+# %s / %d / %.2f style and {name} placeholders
+_PLACEHOLDER = re.compile(r"%(?:\.\d+)?[sdrf]|\{[^{}]*\}")
+
+
+def _upstream_strings() -> list[str]:
+    """Every string literal in upstream's source, docstrings and comments excluded.
+
+    f-string fields and %-placeholders become "0", which satisfies both the ``\\d+``
+    and the ``.*`` a signature pattern may hold at that position.
+    """
+    strings: list[str] = []
+    for path in UPSTREAM_SRC.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        skip: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+                skip.add(id(node.value))  # docstring
+            if isinstance(node, ast.JoinedStr):
+                skip.update(id(part) for part in node.values)
+                text = "".join(
+                    part.value if isinstance(part, ast.Constant) else "0"
+                    for part in node.values
+                )
+                strings.append(_PLACEHOLDER.sub("0", text))
+        strings.extend(
+            _PLACEHOLDER.sub("0", node.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in skip
+        )
+    return strings
+
+
+@pytest.fixture(scope="module")
+def upstream_strings() -> list[str]:
+    if not (UPSTREAM_SRC / "command_line.py").is_file():
+        pytest.skip("upstream/ submodule is not checked out")
+    return _upstream_strings()
+
+
+def test_every_pattern_occurs_in_upstream_source(scan_logs_mod, upstream_strings):
+    patterns = [p for sig in scan_logs_mod.SIGNATURES for p in sig.patterns]
+    patterns += [
+        re.escape(scan_logs_mod.RUN_MARKER),
+        re.escape(scan_logs_mod.PUBLISH_MARKER),
+    ]
+    dead = [p for p in patterns if not any(re.search(p, s) for s in upstream_strings)]
+    assert dead == []

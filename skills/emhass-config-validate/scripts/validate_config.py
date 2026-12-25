@@ -4,12 +4,13 @@
 Checks every key against EMHASS's own machine-readable schema files
 (param_definitions.json, runtime_params.json, config_defaults.json,
 associations.csv). Stdlib only; YAML configs need PyYAML, JSON needs nothing.
-A copy of the v0.18.6 schema files ships next
-to this script under ../schema/v0.18.6 and is used when --schema-dir is omitted.
+Copies of the v0.21.0 and v0.18.6 schema files
+ship next to this script under ../schema; v0.21.0 is used unless --emhass-version
+or --schema-dir says otherwise.
 
 Usage:
     validate_config.py <config.json|config.yaml> [--runtime runtimeparams.json]
-                       [--schema-dir <dir>] [--quiet]
+                       [--emhass-version 0.21.0|0.18.6 | --schema-dir <dir>] [--quiet]
 
 Output: one finding per line, "<SEVERITY>  <key>: <message>", sorted by severity
 (ERROR, WARN, INFO). Exit code 0 = no errors, 1 = at least one ERROR,
@@ -29,10 +30,13 @@ from pathlib import Path
 
 SEVERITY_ORDER = {"ERROR": 0, "WARN": 1, "INFO": 2}
 
-# Default schema bundle (upstream v0.18.6 copies). Override with --schema-dir.
-BUNDLED_SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schema" / "v0.18.6"
+# Bundled schema copies, one directory per EMHASS release.
+SCHEMA_ROOT = Path(__file__).resolve().parent.parent / "schema"
+DEFAULT_VERSION = "0.21.0"
+BUNDLED_VERSIONS = ("0.21.0", "0.18.6")
+BUNDLED_SCHEMA_DIR = SCHEMA_ROOT / f"v{DEFAULT_VERSION}"
 
-# Upstream constants (src/emhass/utils.py @ v0.18.6). Kept verbatim so the
+# Upstream constants (src/emhass/utils.py @ v0.21.0). Kept verbatim so the
 # validator agrees with build_params / treat_runtimeparams.
 DEF_LOAD_ARRAY_PARAMS = (
     "start_timesteps_of_each_deferrable_load",
@@ -40,6 +44,7 @@ DEF_LOAD_ARRAY_PARAMS = (
     "set_deferrable_load_single_constant",
     "treat_deferrable_load_as_semi_cont",
     "set_deferrable_startup_penalty",
+    "deferrable_power_change_cost",
     "deferrable_load_max_cost",
     "set_deferrable_max_startups",
     "operating_hours_of_each_deferrable_load",
@@ -63,6 +68,7 @@ DEF_LOAD_ARRAY_LEGACY_NAMES = {
 BATT_ARRAY_PARAMS = (
     "battery_discharge_power_max",
     "battery_charge_power_max",
+    "battery_self_discharge_power",
     "battery_discharge_efficiency",
     "battery_charge_efficiency",
     "battery_nominal_energy_capacity",
@@ -82,6 +88,46 @@ BATT_ARRAY_PARAMS = (
     "sensor_power_battery",
     "sensor_battery_state_of_charge",
 )
+# Per-inverter settings (#1150). With number_of_inverters=1 they are scalars; above
+# one, the broadcast group takes a scalar or one entry per inverter, the caps need a
+# list, and the two index lists say what hangs on which inverter.
+INVERTER_BROADCAST_PARAMS = (
+    "inverter_efficiency_dc_ac",
+    "inverter_efficiency_ac_dc",
+    "inverter_stress_cost",
+    "compute_curtailment",
+)
+INVERTER_CAP_PARAMS = ("inverter_ac_output_max", "inverter_ac_input_max")
+INVERTER_INDEX_PARAMS = ("battery_inverter_index", "pv_plant_inverter_index")
+SCALAR_OR_LIST_PARAMS = (
+    BATT_ARRAY_PARAMS + INVERTER_BROADCAST_PARAMS + INVERTER_CAP_PARAMS
+)
+# Range limits (PARAM_BOUNDS, v0.21.0): (kind, low, high). "int" whole number,
+# "number" finite number, "positive" number above low, "steps" number or list of them,
+# "list" list length. num_threads is further capped by the host's core count.
+PARAM_BOUNDS = {
+    "prediction_horizon": ("int", 2, 5760),
+    "optimization_time_step": ("int", 1, 1440),
+    "freq": ("int", 1, 1440),
+    "delta_forecast_daily": ("int", 1, 5760),
+    "delta_forecast": ("int", 1, 5760),
+    "number_of_deferrable_loads": ("int", 0, 100),
+    "num_def_loads": ("int", 0, 100),
+    "def_load_config": ("list", 0, 100),
+    "historic_days_to_retrieve": ("int", 0, 730),
+    "days_to_retrieve": ("int", 0, 730),
+    "calibration_days_to_retrieve": ("int", 0, 730),
+    "curtailment_margin": ("int", 0, 48),
+    "lookback_hours": ("int", 0, 730 * 24),
+    "lp_solver_timeout": ("positive", 0, 300),
+    "num_threads": ("int", 0, 64),
+    "lp_solver_mip_rel_gap": ("number", 0, 1),
+    "def_minimum_on_time": ("steps", 0, 5760),
+    "def_minimum_off_time": ("steps", 0, 5760),
+    "n_trials": ("int", 1, 500),
+    "num_lags": ("int", 1, 10080),
+}
+
 SOC_FRACTION_PARAMS = (
     "battery_minimum_state_of_charge",
     "battery_maximum_state_of_charge",
@@ -98,11 +144,28 @@ RUNTIME_FORECAST_KEYS = (
     "prod_price_forecast",
     "outdoor_temperature_forecast",
 )
-# Runtime keys read by utils.treat_runtimeparams / command_line.py at v0.18.6 that
-# are not listed in runtime_params.json (publish ids, ML actions, legacy names).
+# Runtime keys read by utils.py / command_line.py at v0.21.0 that are not listed in
+# runtime_params.json (publish ids, ML and thermal actions, legacy names).
 EXTRA_RUNTIME_KEYS = {
     "csv_file",
+    "current_cooling_constant",
+    "current_heating_rate",
+    "current_thermal_inertia",
     "date_features",
+    "date_ranges",
+    "dt_hours",
+    "entity_power",
+    "entity_switch",
+    "entity_t_in",
+    "entity_t_out",
+    "entity_t_pred",
+    "heater_power",
+    "indoor_temperature",
+    "load_index",
+    "lookback_hours",
+    "n_trials",
+    "outdoor_temperature",
+    "predicted_temperature",
     "delta_forecast",
     "delta_forecast_daily",
     "entity_save",
@@ -187,7 +250,7 @@ def _flatten_sections(doc: dict) -> dict:
 
 
 def load_schemas(schema_dir: str | Path | None = None) -> dict:
-    """Load the four schema files from schema_dir (default: bundled v0.18.6)."""
+    """Load the four schema files from schema_dir (default: bundled v0.21.0)."""
     base = Path(schema_dir) if schema_dir else BUNDLED_SCHEMA_DIR
     param_defs = _flatten_sections(
         json.loads((base / "param_definitions.json").read_text(encoding="utf-8"))
@@ -352,11 +415,11 @@ def _check_types(config: dict, schemas: dict, out: list[Finding]) -> None:
             continue
         spec = definition.get("input", "")
         if (
-            key in BATT_ARRAY_PARAMS
+            key in SCALAR_OR_LIST_PARAMS
             and spec.startswith("array.")
             and not isinstance(value, list)
         ):
-            spec = spec[len("array.") :]  # scalar is broadcast to every battery (#610)
+            spec = spec[len("array.") :]  # scalar: every battery / the one inverter
         err = _type_error(value, spec)
         if err:
             out.append(Finding("ERROR", key, err))
@@ -419,6 +482,157 @@ def _check_battery_arrays(config: dict, out: list[Finding]) -> None:
             )
 
 
+def _number(value) -> float | None:
+    """value as a finite number the way EMHASS reads it (numeric strings count)."""
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return None
+    return float(value) if _is_finite_number(value) else None
+
+
+def _bound_fault(key: str, value) -> str | None:
+    """Message when value is outside PARAM_BOUNDS[key], else None."""
+    kind, low, high = PARAM_BOUNDS[key]
+    if kind == "list":
+        if isinstance(value, list) and len(value) > high:
+            return f"has {len(value)} entries; at most {high} are accepted"
+        return None
+    entries = value if kind == "steps" and isinstance(value, list) else [value]
+    for entry in entries:
+        if entry is None:
+            continue
+        number = _number(entry)
+        if number is None:
+            continue  # not a number: the type check reports it
+        if kind == "int" and not number.is_integer():
+            return f"{number:g} must be a whole number from {low} to {high}"
+        too_low = number <= low if kind == "positive" else number < low
+        if too_low or number > high:
+            lower = "above" if kind == "positive" else "from"
+            return f"{number:g} is out of range: {lower} {low} to {high}"
+    return None
+
+
+def _check_bounds(
+    values: dict, schemas: dict, out: list[Finding], prefix: str = ""
+) -> None:
+    if "number_of_inverters" not in schemas["param_defs"]:
+        return  # schema older than the release that introduced the limits
+    for key in PARAM_BOUNDS:
+        value = values.get(key)
+        if value is None:
+            continue
+        message = _bound_fault(key, value)
+        if message:
+            out.append(Finding("ERROR", prefix + key, message))
+
+
+def _is_unset(value) -> bool:
+    """True for an index list that points at nothing (absent, null, empty, blanks)."""
+    values = value if isinstance(value, list) else [value]
+    return all(v is None or str(v).strip().lower() in ("", "null") for v in values)
+
+
+def _inverter_count(config: dict) -> int | None:
+    """number_of_inverters as EMHASS reads it; None when it is not a positive integer."""
+    raw = config.get("number_of_inverters")
+    if _is_unset(raw):
+        return 1
+    number = _number(raw)
+    if number is None or not number.is_integer() or number < 1:
+        return None
+    return int(number)
+
+
+def _check_inverters(config: dict, schemas: dict, out: list[Finding]) -> None:
+    if "number_of_inverters" not in schemas["param_defs"]:
+        return
+    n = _inverter_count(config)
+    if n is None:
+        out.append(
+            Finding("ERROR", "number_of_inverters", "must be a positive integer")
+        )
+        return
+    for key in INVERTER_BROADCAST_PARAMS + INVERTER_CAP_PARAMS:
+        value = config.get(key)
+        if isinstance(value, list) and len(value) != n:
+            out.append(
+                Finding(
+                    "ERROR",
+                    key,
+                    f"has {len(value)} entries but number_of_inverters={n}",
+                )
+            )
+    if n == 1:
+        for key in INVERTER_INDEX_PARAMS:
+            if not _is_unset(config.get(key)):
+                out.append(
+                    Finding("WARN", key, "ignored while number_of_inverters is 1")
+                )
+        return
+    for key in INVERTER_CAP_PARAMS:
+        if not isinstance(config.get(key), list):
+            out.append(
+                Finding(
+                    "ERROR",
+                    key,
+                    f"needs a list of {n} caps (one per inverter) when "
+                    f"number_of_inverters={n}; a single value is not broadcast",
+                )
+            )
+    batteries = _int_or_none(config.get("number_of_batteries")) or 1
+    attached: set[int] = set()
+    usable = True
+    for key in INVERTER_INDEX_PARAMS:
+        value = config.get(key)
+        if _is_unset(value) or not isinstance(value, list):
+            out.append(
+                Finding(
+                    "ERROR",
+                    key,
+                    f"needs a list of inverter numbers when number_of_inverters={n}",
+                )
+            )
+            usable = False
+            continue
+        numbers = [_number(v) for v in value]
+        if any(v is None or not v.is_integer() or not 0 <= v < n for v in numbers):
+            out.append(
+                Finding("ERROR", key, f"entries must be whole numbers 0 to {n - 1}")
+            )
+            usable = False
+            continue
+        if key == "battery_inverter_index" and len(numbers) != batteries:
+            out.append(
+                Finding(
+                    "ERROR",
+                    key,
+                    f"has {len(numbers)} entries but number_of_batteries={batteries}",
+                )
+            )
+        attached.update(int(v) for v in numbers)
+    if usable:
+        missing = [i for i in range(min(n, len(attached) + 10)) if i not in attached]
+        if missing:
+            out.append(
+                Finding(
+                    "ERROR",
+                    "number_of_inverters",
+                    f"inverter(s) {missing} have no battery and no PV plant attached",
+                )
+            )
+    if config.get("inverter_is_hybrid") is True:
+        out.append(
+            Finding(
+                "WARN",
+                "inverter_is_hybrid",
+                "ignored when number_of_inverters is above 1",
+            )
+        )
+
+
 def _soc_values(value):
     """Yield (suffix, number) for a scalar or per-battery list."""
     if isinstance(value, list):
@@ -473,10 +687,12 @@ def _check_soc(
 
 
 def _check_hybrid_inverter(config: dict, out: list[Finding]) -> None:
-    if config.get("inverter_is_hybrid") is not True:
+    if config.get("inverter_is_hybrid") is not True or _inverter_count(config) != 1:
         return
-    for key in ("inverter_ac_output_max", "inverter_ac_input_max"):
+    for key in INVERTER_CAP_PARAMS:
         value = config.get(key)
+        if isinstance(value, list) and len(value) == 1:
+            value = value[0]
         if _is_finite_number(value) and value <= 0:
             out.append(
                 Finding(
@@ -597,7 +813,7 @@ def _check_runtime(
             continue
         spec = definition.get("input", "")
         if (
-            key in BATT_ARRAY_PARAMS
+            key in SCALAR_OR_LIST_PARAMS
             and spec.startswith("array.")
             and not isinstance(value, list)
         ):
@@ -616,7 +832,12 @@ def _check_runtime(
     _check_soc(runtime, out, params=RUNTIME_SOC_FRACTION_PARAMS, prefix=prefix)
     _check_soc(runtime, out, params=SOC_FRACTION_PARAMS, prefix=prefix)
     horizon = runtime.get("prediction_horizon")
-    if _is_finite_number(horizon) and horizon < MPC_MIN_HORIZON:
+    horizon_too_short = _is_finite_number(horizon) and horizon < MPC_MIN_HORIZON
+    bounded = dict(runtime)
+    if horizon_too_short:
+        del bounded["prediction_horizon"]  # reported once, with the stricter minimum
+    _check_bounds(bounded, schemas, out, prefix=prefix)
+    if horizon_too_short:
         out.append(
             Finding(
                 "ERROR",
@@ -680,6 +901,8 @@ def validate(config: dict, schemas: dict, runtime: dict | None = None) -> list[F
     out: list[Finding] = []
     _check_keys(config, schemas, out)
     _check_types(config, schemas, out)
+    _check_bounds(config, schemas, out)
+    _check_inverters(config, schemas, out)
     _check_deferrable_arrays(config, out)
     _check_battery_arrays(config, out)
     _check_soc(config, out)
@@ -699,14 +922,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--runtime", help="runtimeparams JSON file (the POST /action payload)"
     )
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--emhass-version",
+        choices=BUNDLED_VERSIONS,
+        default=DEFAULT_VERSION,
+        help="bundled schema to check against (default: %(default)s)",
+    )
+    source.add_argument(
         "--schema-dir", help="directory holding param_definitions.json etc."
     )
     parser.add_argument("--quiet", action="store_true", help="hide INFO findings")
     args = parser.parse_args(argv)
 
     try:
-        schemas = load_schemas(args.schema_dir)
+        schemas = load_schemas(
+            args.schema_dir or SCHEMA_ROOT / f"v{args.emhass_version}"
+        )
     except (OSError, ValueError) as exc:
         print(f"ERROR schema: cannot read schema files: {exc}")
         return 2

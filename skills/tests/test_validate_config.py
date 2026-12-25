@@ -1,6 +1,6 @@
 """Tests for skills/emhass-config-validate/scripts/validate_config.py.
 
-Fixtures derive from upstream config_defaults.json (v0.18.6) plus deliberately
+Fixtures derive from upstream config_defaults.json (v0.21.0) plus deliberately
 broken variants. Every finding is a (severity, key, message) tuple; the CLI
 prints one finding per line and exits non-zero when an ERROR is present.
 """
@@ -633,3 +633,107 @@ def test_quoted_hash_in_yaml_string_survives(validate_config_mod, tmp_path):
 
 def test_no_builtin_yaml_parser_remains(validate_config_mod):
     assert not hasattr(validate_config_mod, "_mini_yaml")
+
+
+# ------------------------------------------------------------------ v0.21.0
+
+
+def test_bundled_defaults_are_clean_via_cli():
+    """Done-when of S1: no errors and no unknown keys on EMHASS's own defaults."""
+    bundled = SCRIPT.parent.parent / "schema" / "v0.21.0" / "config_defaults.json"
+    proc = _run_cli(bundled)
+    assert proc.returncode == 0, proc.stdout
+    assert "OK: 0 error(s), 0 warning(s)" in proc.stdout
+    assert "unknown key" not in proc.stdout
+
+
+def test_old_schema_stays_selectable(tmp_path):
+    old = SCRIPT.parent.parent / "schema" / "v0.18.6" / "config_defaults.json"
+    proc = _run_cli(old, "--emhass-version", "0.18.6")
+    assert proc.returncode == 0, proc.stdout
+    assert "v0.18.6" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "inverter_ac_output_max",
+        "inverter_efficiency_dc_ac",
+        "compute_curtailment",
+        "battery_self_discharge_power",
+    ],
+)
+def test_scalar_is_valid_for_inverter_and_self_discharge_keys(
+    validate_config_mod, config_defaults, key
+):
+    assert not isinstance(config_defaults[key], list)
+    findings = _findings(validate_config_mod, config_defaults)
+    assert _by_key(findings, key) == []
+
+
+def test_power_change_cost_is_a_per_load_list(validate_config_mod, config_defaults):
+    cfg = dict(config_defaults, deferrable_power_change_cost=[0.0])
+    findings = _findings(validate_config_mod, cfg)
+    assert _by_key(findings, "deferrable_power_change_cost")[0].severity == "WARN"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("number_of_deferrable_loads", 101),
+        ("historic_days_to_retrieve", 731),
+        ("lp_solver_mip_rel_gap", 2),
+        ("lp_solver_timeout", 0),
+        ("def_minimum_on_time", [0, -1]),
+        ("curtailment_margin", 49),
+    ],
+)
+def test_value_outside_bounds_is_error(
+    validate_config_mod, config_defaults, key, value
+):
+    findings = _findings(validate_config_mod, dict(config_defaults, **{key: value}))
+    assert any(f.severity == "ERROR" for f in _by_key(findings, key))
+
+
+def test_runtime_horizon_above_bound_is_error(validate_config_mod, config_defaults):
+    findings = _findings(
+        validate_config_mod, config_defaults, runtime={"prediction_horizon": 5761}
+    )
+    assert _by_key(findings, "runtime.prediction_horizon")[0].severity == "ERROR"
+
+
+def _two_inverters(defaults: dict, **changes) -> dict:
+    cfg = dict(
+        defaults,
+        number_of_inverters=2,
+        inverter_ac_output_max=[5000, 3000],
+        inverter_ac_input_max=[5000, 3000],
+        battery_inverter_index=[0],
+        pv_plant_inverter_index=[1],
+    )
+    cfg.update(changes)
+    return cfg
+
+
+def test_two_inverters_with_lists_are_clean(validate_config_mod, config_defaults):
+    findings = _findings(validate_config_mod, _two_inverters(config_defaults))
+    assert [f for f in findings if f.severity != "INFO"] == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "key"),
+    [
+        ({"inverter_ac_output_max": 5000}, "inverter_ac_output_max"),
+        ({"inverter_stress_cost": [0.0]}, "inverter_stress_cost"),
+        ({"battery_inverter_index": None}, "battery_inverter_index"),
+        ({"pv_plant_inverter_index": [2]}, "pv_plant_inverter_index"),
+        ({"pv_plant_inverter_index": [0]}, "number_of_inverters"),
+    ],
+)
+def test_broken_two_inverter_setups_are_errors(
+    validate_config_mod, config_defaults, changes, key
+):
+    findings = _findings(
+        validate_config_mod, _two_inverters(config_defaults, **changes)
+    )
+    assert any(f.severity == "ERROR" for f in _by_key(findings, key))

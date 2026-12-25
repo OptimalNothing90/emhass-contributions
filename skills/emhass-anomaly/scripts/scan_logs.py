@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Classify known EMHASS failure signatures in action_logs.txt (or logger_emhass.log).
 
-Each signature class carries the exact logger strings from EMHASS v0.18.6
+Each signature class carries the exact logger strings from EMHASS v0.21.0
 (src/emhass/forecast.py, command_line.py, optimization.py, retrieve_hass.py,
-web_server.py, utils.py), a severity and a one-line hint. The scanner counts
+web_server.py, utils.py, api_auth.py, browser_guard.py), a severity and a one-line hint. The scanner counts
 matches per class with first/last line numbers (and timestamps when the log
 has them) and exits 1 when any ERROR class fired.
 
@@ -41,7 +41,8 @@ class Signature:
     source: str  # upstream file(s) the strings come from
 
 
-# Strings quoted from EMHASS v0.18.6. Keep them verbatim; regex-escape where needed.
+# Strings quoted from EMHASS v0.21.0. Keep them verbatim; regex-escape where needed.
+# tests/test_scan_logs.py checks every pattern against the upstream/ source.
 SIGNATURES: tuple[Signature, ...] = (
     Signature(
         "infeasible",
@@ -60,9 +61,9 @@ SIGNATURES: tuple[Signature, ...] = (
         "relaxed",
         "WARN",
         (
-            r"Solving relaxed problem \(LP\)\.\.\.",
+            r"Solving relaxed problem\.\.\.",
             r"Relaxed optimization successful!",
-            r"Retrying with relaxed constraints \(Continuous LP\)",
+            r"Retrying with the on/off constraints relaxed",
         ),
         "MILP infeasible, EMHASS published a relaxed LP (status 'Optimal (Relaxed)'): loads may run "
         "at partial power or in pieces. Find the constraint that broke (see 'infeasible').",
@@ -134,12 +135,47 @@ SIGNATURES: tuple[Signature, ...] = (
             r"Home Assistant returned 400 Bad Request\. URL: ",
             r"ERROR: passed action is not valid",
             r"The passed action set_type parameter '.*' is not valid",
-            r"params\.pkl is corrupted or truncated \(race condition\); cannot proceed",
-            r"Unable to find params\.pkl file",
         ),
         "The POST /action payload or action name was rejected: send valid JSON (true/false, no "
-        "trailing commas), a known action, and save the config once so params.pkl exists.",
+        "trailing commas) and a known action.",
         "web_server.py, retrieve_hass.py, command_line.py",
+    ),
+    Signature(
+        "auth_failed",
+        "WARN",
+        (r"failed API authentication attempt\(s\) since the last report",),
+        "A caller sent a wrong or outdated API token (or session cookie): update the token in "
+        "rest_command, scripts and dashboards. Logged at most once a minute.",
+        "api_auth.py",
+    ),
+    Signature(
+        "auth_unusable",
+        "ERROR",
+        (
+            r"Every request except /healthz and /logout will get 503 until this is fixed",
+            r"API access control is on but no ",
+        ),
+        "EMHASS has no usable API token and answers 503: set EMHASS_API_TOKEN (16+ characters, "
+        "not a documented placeholder) and restart.",
+        "api_auth.py",
+    ),
+    Signature(
+        "host_refused",
+        "WARN",
+        (
+            r"request\(s\) refused since the last report because of their server name or origin",
+        ),
+        "403: the Host or Origin name is not accepted. Add it to EMHASS_ALLOWED_HOSTS. In the "
+        "server log (docker logs / add-on log), not in action_logs.txt.",
+        "browser_guard.py",
+    ),
+    Signature(
+        "busy_429",
+        "WARN",
+        (r"Another live optimization is running",),
+        "429: a second optimization arrived while one was running and was not run. Space out the "
+        "callers (timers, automations) or retry after Retry-After.",
+        "web_server.py",
     ),
     Signature(
         "websocket",

@@ -7,7 +7,7 @@ deferrable load and battery: when it runs, how many timesteps, energy, whether
 the configured window was clamped, whether the solver status was Optimal, and
 a cheapest-hours check from the price columns when present.
 
-Stdlib only. Column names follow the opt_res DataFrame at EMHASS v0.18.6
+Stdlib only. Column names follow the opt_res DataFrame at EMHASS v0.21.0
 (P_deferrable{k}, P_batt / P_batt_{k}, SOC_opt / SOC_opt_{k}, P_grid_pos,
 P_grid_neg, P_PV, P_Load, unit_load_cost, unit_prod_price, optim_status,
 cost_profit). P_batt > 0 is discharge, < 0 is charge.
@@ -15,9 +15,13 @@ cost_profit). P_batt > 0 is discharge, < 0 is charge.
 Usage:
     explain_plan.py <plan.json|http://host:5000/api/v1/plan>
                     [--last-run <last_run.json|URL>] [--config config.json]
-                    [--tz Europe/Berlin] [--json]
+                    [--token TOKEN] [--tz Europe/Berlin] [--json]
 
-Exit codes: 0 plan is Optimal (incl. Optimal_Inaccurate / Optimal (Relaxed)),
+EMHASS v0.21.0 requires its API token on /api/v1/plan and /api/v1/last-run. Set
+EMHASS_API_TOKEN (preferred: not visible in the process list) or pass --token.
+
+Exit codes: 0 plan is Optimal (incl. Optimal_Inaccurate / Optimal (Relaxed) /
+Optimal (Incumbent)),
 1 plan status is not optimal or no run yet, 2 input unreadable.
 """
 
@@ -26,13 +30,21 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
+import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-OK_STATUSES = ("Optimal", "Optimal_Inaccurate", "Optimal (Relaxed)")
+OK_STATUSES = (
+    "Optimal",
+    "Optimal_Inaccurate",
+    "Optimal (Relaxed)",
+    "Optimal (Incumbent)",
+)
+TOKEN_ENV = "EMHASS_API_TOKEN"
 ON_THRESHOLD_W = 1.0  # a deferrable load with P below this is "off"
 
 
@@ -110,17 +122,29 @@ class Summary:
 # --------------------------------------------------------------------------- input
 
 
-def _read_source(source: str) -> str:
-    if source.startswith(("http://", "https://")):
-        with urllib.request.urlopen(source, timeout=15) as resp:
+def _read_source(source: str, token: str | None = None) -> str:
+    if not source.startswith(("http://", "https://")):
+        return Path(source).read_text(encoding="utf-8")
+    request = urllib.request.Request(source)
+    if token:
+        # unredirected: a redirect to another host must not receive the token
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=15) as resp:
             return resp.read().decode("utf-8")
-    return Path(source).read_text(encoding="utf-8")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            raise OSError(
+                f"401 from EMHASS: {'the token was refused' if token else 'no token sent'}; "
+                f"set {TOKEN_ENV} or pass --token"
+            ) from exc
+        raise
 
 
-def load_plan(obj) -> Plan:
+def load_plan(obj, token: str | None = None) -> Plan:
     """Accept the /api/v1/plan envelope, a bare record list, a path or a URL."""
     if isinstance(obj, (str, Path)):
-        obj = json.loads(_read_source(str(obj)))
+        obj = json.loads(_read_source(str(obj), token))
     if isinstance(obj, list):
         return Plan(records=_records(obj))
     if isinstance(obj, dict):
@@ -145,8 +169,8 @@ def _records(items: list) -> list[dict]:
     return list(items)
 
 
-def load_json(source: str) -> dict:
-    data = json.loads(_read_source(source))
+def load_json(source: str, token: str | None = None) -> dict:
+    data = json.loads(_read_source(source, token))
     if not isinstance(data, dict):
         raise TypeError(f"{source}: expected a JSON object")
     return data
@@ -238,11 +262,20 @@ def analyze(
         notes.append(
             "timestep unknown (no timestamps, no config); energies not computed"
         )
-    energy = (
-        (lambda watts: sum(w for w in watts if w) * dt_h / 1000.0)
-        if dt_h
-        else (lambda watts: 0.0)
-    )
+    # hours each row stands for; step_duration_seconds marks a shortened first step
+    hours = []
+    for r in records:
+        seconds = _num(r.get("step_duration_seconds"))
+        hours.append(seconds / 3600.0 if seconds is not None else dt_h or 0.0)
+    if dt_h and any(abs(h - dt_h) > 1e-6 for h in hours):
+        notes.append(
+            f"first step lasts {hours[0] * 60:g} min, not {step_minutes} min; "
+            "energies use step_duration_seconds"
+        )
+
+    def energy(watts: list[float | None]) -> float:
+        """kWh of a column aligned with the records (None counts as 0)."""
+        return sum(w * h for w, h in zip(watts, hours) if w) / 1000.0
 
     status = next(
         (r.get("optim_status") for r in records if r.get("optim_status")), None
@@ -271,7 +304,7 @@ def analyze(
         power = _col(records, key)
         on = [(p or 0.0) > ON_THRESHOLD_W for p in power]
         d = DeferrableSummary(index=k, on_steps=sum(on), runs=_runs(on))
-        d.energy_kwh = energy([p for p, flag in zip(power, on) if flag])
+        d.energy_kwh = energy([p if flag else None for p, flag in zip(power, on)])
         d.peak_w = max((p for p in power if p), default=0.0)
         if d.on_steps:
             first = d.runs[0][0]
@@ -331,8 +364,14 @@ def analyze(
         b.discharge_steps = [
             i for i, p in enumerate(power) if p is not None and p > ON_THRESHOLD_W
         ]
-        b.charge_kwh = energy([-power[i] for i in b.charge_steps])
-        b.discharge_kwh = energy([power[i] for i in b.discharge_steps])
+        charging = set(b.charge_steps)
+        discharging = set(b.discharge_steps)
+        b.charge_kwh = energy(
+            [-p if i in charging else None for i, p in enumerate(power)]
+        )
+        b.discharge_kwh = energy(
+            [p if i in discharging else None for i, p in enumerate(power)]
+        )
         b.grid_charge_steps = [
             i
             for i in b.charge_steps
@@ -348,16 +387,16 @@ def analyze(
 
     # ---- grid
     grid = GridSummary()
-    grid.import_kwh = energy([g for g in grid_pos if g])
-    grid.export_kwh = energy([-g for g in grid_neg if g])
+    grid.import_kwh = energy(grid_pos)
+    grid.export_kwh = energy([-g if g else None for g in grid_neg])
     grid.peak_import_w = max((g for g in grid_pos if g), default=0.0)
-    grid.pv_kwh = energy([p for p in pv if p])
-    grid.load_kwh = energy([p for p in load if p])
+    grid.pv_kwh = energy(pv)
+    grid.load_kwh = energy(load)
     costs = _col(records, "cost_profit")
     if any(c is not None for c in costs):
         grid.cost_total = sum(c for c in costs if c is not None)
 
-    horizon_hours = (n * dt_h) if dt_h else None
+    horizon_hours = sum(hours) if dt_h else None
     return Summary(
         n_steps=n,
         step_minutes=step_minutes,
@@ -477,6 +516,11 @@ def render(s: Summary) -> str:
         elif status == "Optimal_Inaccurate":
             verdict = (
                 "usable, solver hit its tolerance or time limit (Optimal_Inaccurate)"
+            )
+        elif status == "Optimal (Incumbent)":
+            verdict = (
+                "usable, the solver stopped at its time limit and returned the best plan "
+                "found so far (lp_solver_timeout); it may not be the cheapest one"
             )
     else:
         verdict = (
@@ -598,6 +642,10 @@ def main(argv: list[str] | None = None) -> int:
         "--config", help="config.json used for the run (window / hours comparison)"
     )
     parser.add_argument(
+        "--token",
+        help=f"EMHASS API token for URL sources (default: env {TOKEN_ENV})",
+    )
+    parser.add_argument(
         "--tz", help="IANA zone for displayed times, e.g. Europe/Berlin"
     )
     parser.add_argument("--json", action="store_true", help="machine-readable summary")
@@ -612,9 +660,10 @@ def main(argv: list[str] | None = None) -> int:
         except (ZoneInfoNotFoundError, ValueError):
             print(f"ERROR: unknown time zone {args.tz}")
             return 2
+    token = args.token or os.environ.get(TOKEN_ENV) or None
     try:
-        plan = load_plan(args.plan)
-        last_run = load_json(args.last_run) if args.last_run else None
+        plan = load_plan(args.plan, token)
+        last_run = load_json(args.last_run, token) if args.last_run else None
         config = load_json(args.config) if args.config else None
     except (OSError, ValueError, TypeError) as exc:
         print(f"ERROR: cannot read input: {exc}")

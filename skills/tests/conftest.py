@@ -14,7 +14,8 @@ import pytest
 
 SKILLS_DIR = Path(__file__).resolve().parent.parent
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
-SCHEMA_DIR = SKILLS_DIR / "emhass-config-validate" / "schema" / "v0.18.6"
+SCHEMA_ROOT = SKILLS_DIR / "emhass-config-validate" / "schema"
+SCHEMA_DIR = SCHEMA_ROOT / "v0.21.0"
 
 
 def load_script(skill: str, script: str):
