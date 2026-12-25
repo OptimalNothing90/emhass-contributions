@@ -123,7 +123,7 @@ class MqttBridge:
         self._actions.announce(device, **body.model_dump())
 
     async def _set_start(self, source: str, device: str, payload: str) -> None:
-        """The bare time: HH:MM, ISO 8601 or `now`."""
+        """The bare time: HH:MM, ISO 8601, `suggested` or `now`."""
         self._actions.set_start(device, payload.strip())
 
     async def _running(self, source: str, device: str, payload: str) -> None:

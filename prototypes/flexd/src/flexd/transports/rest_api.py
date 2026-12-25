@@ -1,11 +1,12 @@
 """JSON over HTTP. Routes only: what they do is in flexd.actions."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from flexd.actions import Actions
 from flexd.errors import Refused
@@ -13,6 +14,7 @@ from flexd.models import ID_PATTERN, Demand
 from flexd.transports.simple_api import create_simple_router
 
 SOURCE = Field(pattern=ID_PATTERN)
+DelayStep = Annotated[int, Field(ge=1, le=24 * 60)]
 MAX_BODY_BYTES = 64 * 1024  # a demand is a few hundred bytes; anything bigger is abuse
 
 
@@ -67,10 +69,21 @@ class Announce(BaseModel):
     transfer_min: float | None = None  # 15 when left out
 
 
+class AnnounceAndWait(Announce):
+    wait_s: float = Field(default=0, ge=0, le=300)  # for the start time
+
+
 class SetStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    start: str  # a time, or "now"
+    start: str | None = None  # a time, "suggested" or "now"
+    in_min: float | None = Field(default=None, ge=0, le=7 * 24 * 60)  # a delay instead
+
+    @model_validator(mode="after")
+    def _one(self):
+        if (self.start is None) == (self.in_min is None):
+            raise ValueError("give start or in_min")
+        return self
 
 
 class Running(BaseModel):
@@ -191,19 +204,31 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         return actions.list_needs(ended)
 
     @app.post("/api/v1/devices/{device}/announce", status_code=201)
-    def announce(device: str, body: Announce, response: Response):
+    async def announce(device: str, body: AnnounceAndWait, response: Response):
         """201 for a new need, 200 when the device already has one: that one is returned
-        unchanged."""
-        need, new = actions.announce(device, **body.model_dump())
+        unchanged. With `wait_s` the answer comes when it has a start or a reason, at
+        the latest after so many seconds."""
+        wishes = body.model_dump(exclude={"wait_s"})
+        # it writes to the disk; nobody else has to wait for that
+        need, new = await run_in_threadpool(actions.announce, device, **wishes)
+        if body.wait_s:
+            await actions.wait_for_times(body.wait_s, need=need["id"])
+            need = actions.need(need["id"])
         if not new:
             response.status_code = 200
         return need
 
     # `need` below is the id of a need, or of a device for its newest one
 
+    @app.get("/api/v1/needs/{need}")
+    def one_need(need: str, delay_step_min: DelayStep | None = None):
+        """404 when a device has announced nothing yet. `delay_step_min`: the steps in
+        which the machine's own delay is set; `delay_min` is then the delay to set."""
+        return actions.need(need, delay_step_min=delay_step_min)
+
     @app.post("/api/v1/needs/{need}/set")
     def set_start(need: str, body: SetStart):
-        return actions.set_start(need, body.start)
+        return actions.set_start(need, body.start, in_min=body.in_min)
 
     @app.post("/api/v1/needs/{need}/running")
     def running(need: str, body: Running):

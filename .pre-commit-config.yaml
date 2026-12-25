@@ -10,7 +10,8 @@ repos:
       - id: end-of-file-fixer
       - id: check-yaml
         # exclude prod/dev compose mount target (which has placeholder ${VARS})
-        exclude: '^docker/compose-(prod|dev)\.yml$'
+        # and Home Assistant blueprints, which have tags of their own (tests/test_clients.py loads them)
+        exclude: '^docker/compose-(prod|dev)\.yml$|^prototypes/flexd/(docs|tests/e2e)/clients/home-assistant/'
       - id: check-json
       - id: check-added-large-files
         args: ['--maxkb=500']

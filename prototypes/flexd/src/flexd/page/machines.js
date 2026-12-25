@@ -1,7 +1,7 @@
 // The machines of the house: the list, and one form to add or change one.
 import { api, change, draw, field, h, kwh, span, state, t } from "./page.js";
 
-let types = {}; // kind -> typical programs
+let types = {}; // kind -> the definition it brings
 let draft = null; // what the form holds; null: the list is shown
 export const isEditing = () => draft !== null;
 
@@ -45,23 +45,26 @@ const ruleText = (r) =>
 // -- the form ----------------------------------------------------------------------------
 const edit = (device) => change(async () => {
   types = await api("GET", "device-types");
-  const d = device?.definition ?? { type: Object.keys(types)[0], quiet: [] };
+  const d = device?.definition ?? types[Object.keys(types)[0]];
   draft = {
     id: device?.id,
     type: d.type ?? "",
     name: d.name ?? (device ? "" : t(d.type)),
-    typical: Boolean(d.type) && isTypical(d.programs ?? []),
-    programs: (d.programs ?? []).map(row),
-    ownRules: Boolean(d.deadline_rules),
-    rules: (d.deadline_rules ?? []).map((r) => ({
-      from: r.if_started_between[0], to: r.if_started_between[1], by: r.finish_by, opens: r.not_before ?? "" })),
-    quiet: d.quiet.map((q) => ({ from: q.slice(0, 5), to: q.slice(6) })),
+    typical: Boolean(d.type) && isTypical(d.programs),
+    programs: device ? d.programs.map(row) : [],
+    ...times(d),
   };
   // the entry itself, as its name may change; undefined: the first one
   draft.usual = listed().find((p) => p.id === d.default_program);
 }).then(() => document.getElementById("name")?.focus());
 
-const listed = () => (draft.typical ? types[draft.type] : draft.programs);
+const listed = () => (draft.typical ? types[draft.type].programs : draft.programs);
+const times = (d) => ({
+  ownRules: Boolean(d.deadline_rules),
+  rules: (d.deadline_rules ?? []).map((r) => ({
+    from: r.if_started_between[0], to: r.if_started_between[1], by: r.finish_by, opens: r.not_before ?? "" })),
+  quiet: d.quiet.map((q) => ({ from: q.slice(0, 5), to: q.slice(6) })),
+});
 const row = (p) => ({ kept: p, id: p.id, min: minutes(p), kwh: energy(p) / 1000, peak: p.peak_w ?? "" });
 
 function form() {
@@ -80,7 +83,11 @@ function form() {
 
   const kind = h("select", { id: "kind", onchange: (e) => {
     if (!draft.name || draft.name === t(draft.type)) draft.name = e.target.value && t(e.target.value);
+    const brought = () => times(types[draft.type] ?? { quiet: [] });
+    const before = brought();
     draft.type = e.target.value;
+    // times somebody has entered stay
+    if (Object.keys(before).every((k) => JSON.stringify(draft[k]) === JSON.stringify(before[k]))) Object.assign(draft, brought());
     if (draft.programs.every((p) => p.kept?.origin === "typical")) draft.programs = []; // of the kind before
     draft.typical = Boolean(draft.type) && !draft.programs.length;
     draft.usual = undefined;

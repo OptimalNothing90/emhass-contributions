@@ -8,7 +8,60 @@ Miniserver should turn that into an `Authorization` header (not tried on one).
 Replace `<flexd-host>` below with the flexd container's address on your LAN (e.g. its Docker
 host IP) and `8321` with your configured port.
 
-## 1. Register a demand — Virtual Output (HTTP)
+## Machines with a program
+
+Dishwasher, washing machine, dryer: a button per machine, and the time to start it on the panel. Loxone
+switches nothing here, and nobody should cut the power of such a machine. First tell flexd about the machine, for
+example on [its page](../page.md); below its id is `dishwasher`.
+
+**Buttons.** One Virtual Output with the address `http://<flexd-host>:8321`, and in it one command per button,
+method POST:
+
+```
+POST /simple/devices/dishwasher/announce?source=loxone
+POST /simple/devices/dishwasher/set?start=suggested
+POST /simple/devices/dishwasher/running?source=loxone
+POST /simple/devices/dishwasher/done
+POST /simple/devices/dishwasher/cancel
+```
+
+| Button | When |
+|---|---|
+| Loaded (`announce`) | the machine is loaded. This one is needed, the others make the plan better |
+| I set it (`set`) | you have set the suggested time as the machine's own delay |
+| It runs (`running`) | you have started it, or a power meter in the circuit says so |
+| Finished (`done`) | optional; a run ends by itself after the length of its program |
+| Not today (`cancel`) | the door was opened again, or you have changed your mind |
+
+**Panel.** One Virtual HTTP Input with the address of flexd, asked every 60 seconds, and a command per value:
+
+```
+GET /simple/devices/dishwasher/state
+GET /simple/devices/dishwasher/start_at_in_min
+GET /simple/devices/dishwasher/latest_start_in_min
+GET /simple/devices/dishwasher/start_at
+```
+
+- `state` is a word: `none`, `open` (waits), `set`, `running`, `done`, `cancelled`, `missed`.
+- The two `_in_min` values are whole minutes from now, so they are what you set as the machine's delay. `-1`
+  means none. After `announce` it takes some seconds, sometimes minutes, until there is a start.
+- `start_at` is the same time as text with the date, `-` for none.
+
+**A reminder** needs only two of them: when `start_at_in_min` reaches 0 while `state` is `open`, let Loxone send
+a message to start the machine. All machines at once, with buttons, are on
+[flexd's own page](../page.md#on-a-wall-display), for a tablet on the wall.
+
+**A dryer** of `type: dryer` does not run between 22:00 and 06:00 unless you say otherwise
+([why](home-assistant.md#the-dryer-at-night-and-when-nobody-is-home)). flexd does not know whether somebody is at
+home. If Loxone does, press "Loaded" for the dryer only then.
+
+A test runs these addresses in this order (`tests/test_clients.py`). A Miniserver has not run them yet.
+
+## Loads that may be switched at any time
+
+A pool pump, a water heater, an EV charger.
+
+### 1. Register a demand — Virtual Output (HTTP)
 
 Create a **Virtual Output** in Loxone Config with the command:
 
@@ -23,18 +76,18 @@ Parameters:
 | Param | Meaning |
 |---|---|
 | `source=loxone` | ownership tag — only requests with this `source` may later update or withdraw this demand id |
-| `id` | a stable identifier for this load, `[a-z0-9-]`, e.g. `dishwasher` |
+| `id` | a stable identifier for this load, `[a-z0-9-]`, e.g. `water-heater` |
 | `power_w` | nominal power draw in watts while running |
 | `energy_wh` | total energy this run needs, in Wh |
 | `hours` | alternative to `energy_wh`: how many hours at `power_w`. **If both `energy_wh` and `hours` are given, `energy_wh` wins** — `hours` is silently ignored, not an error |
 | `deadline_in_h` | hours from now by which the energy must be delivered (default 8 if omitted) |
-| `modulating` | `1` only for devices that can run at any power up to `power_w` (modulating heat pump, variable-speed pump): flexd then plans fractional hours. Omit for everything else: the device runs at `power_w` or not at all, and flexd rounds the energy UP to whole timesteps (a 1400 Wh / 2000 W dishwasher on a 30-minute grid becomes two slots) |
+| `modulating` | `1` only for devices that can run at any power up to `power_w` (modulating heat pump, variable-speed pump): flexd then plans fractional hours. Omit for everything else: the device runs at `power_w` or not at all, and flexd rounds the energy UP to whole timesteps (a 1400 Wh / 2000 W water heater on a 30-minute grid becomes two slots) |
 
-Example: a dishwasher needing 1.4 kWh at 2000 W, done within 8 hours (not modulating, so
+Example: a water heater needing 1.4 kWh at 2000 W, done within 8 hours (not modulating, so
 `modulating` is omitted; a modulating device would add `&modulating=1`):
 
 ```
-POST /simple/demands/register?source=loxone&id=dishwasher&power_w=2000&energy_wh=1400&deadline_in_h=8
+POST /simple/demands/register?source=loxone&id=water-heater&power_w=2000&energy_wh=1400&deadline_in_h=8
 ```
 
 A successful call returns `1`. In Loxone Config, wire this Virtual Output's command to a
@@ -43,32 +96,32 @@ considered.
 
 ![TODO screenshot: Virtual Output configuration dialog]
 
-## 2. Mark it done, or refresh — a second Virtual Output
+### 2. Mark it done, or refresh — a second Virtual Output
 
 When the appliance actually finishes (or you want to cancel), call:
 
 ```
-POST /simple/demands/dishwasher/done?source=loxone
+POST /simple/demands/water-heater/done?source=loxone
 ```
 
 To extend an active demand's expiry without changing its target (e.g. a periodic "still
 running" heartbeat), call refresh instead:
 
 ```
-POST /simple/demands/dishwasher/refresh?source=loxone
+POST /simple/demands/water-heater/refresh?source=loxone
 ```
 
 `source` must match the one used at registration, or the call is rejected.
 
 ![TODO screenshot: second Virtual Output for done/refresh]
 
-## 3. Read the setpoint — Virtual Inputs (HTTP polling)
+### 3. Read the setpoint — Virtual Inputs (HTTP polling)
 
 Create two **Virtual Inputs** polling every 30 seconds:
 
 ```
-GET /simple/demands/dishwasher/setpoint
-GET /simple/demands/dishwasher/on
+GET /simple/demands/water-heater/setpoint
+GET /simple/demands/water-heater/on
 ```
 
 `setpoint` returns the current recommended power draw in watts as a bare number (e.g. `2000`).
@@ -82,13 +135,13 @@ misconfigured Virtual Output is visible in the Miniserver's log.
 
 ![TODO screenshot: Virtual Input polling configuration]
 
-## 4. Watchdog — switch off when flexd falls silent
+### 4. Watchdog — switch off when flexd falls silent
 
 flexd switches a demand off itself when the plan behind it is no longer usable. It cannot do that when
 the container or the network is gone, so poll a third value along with the other two:
 
 ```
-GET /simple/demands/dishwasher/valid_for_s
+GET /simple/demands/water-heater/valid_for_s
 ```
 
 It returns for how many seconds the current `on` holds, `0` when it is off. Load it into a countdown in
@@ -117,36 +170,19 @@ After `rejected`, `down` or `stale_inputs` the plan before it stays in force for
 
 ![TODO screenshot: watchdog logic block]
 
-## 5. Trigger a template — one button, deadline computed for you
+### 5. Trigger a template — one button, deadline computed for you
 
-If you've configured a [trigger template](../devices.md#templates) (e.g. `dishwasher`) in
+If you've configured a [trigger template](../devices.md#templates) (e.g. `water-heater`) in
 `flexd.yaml`, wire a Loxone start button to:
 
 ```
-POST /simple/templates/dishwasher/start?source=loxone
+POST /simple/templates/water-heater/start?source=loxone
 ```
 
 flexd works out the deadline from the template's `deadline_rules` and the current time — you
 don't need to compute `deadline_in_h` yourself. Pressing the button again while the instance is
 still active is a harmless refresh (the deadline is not recomputed); to restart with a fresh
 deadline, call `done` first, then `start` again.
-
-## Worked example: dishwasher
-
-> **For a machine with a program use a [device](../devices.md), not a demand.** flexd then tells when to
-> start it and keeps the run in one piece. A demand, as used below, is planned again every cycle without
-> subtracting what already ran, and it may be split
-> ([audit](../../../../audits/2026-12-25-appliance-model.md)). If you use one all the same, let `on`
-> only *start* the machine, never stop it, and withdraw the demand as soon as the machine has
-> **started**. Never switch the mains of a dishwasher or washing machine.
-
-1. Physical dishwasher start button (or a Loxone program-start sensor) triggers the Virtual
-   Output from step 1 (or step 5, if you're using the template) — this registers the demand.
-2. When `on` from step 3 becomes `1` and the watchdog from step 4 agrees, Loxone gives the start
-   signal once: a remote start command, or a notification to start the machine by hand.
-3. As soon as the machine is running, a second Virtual Output calls
-   `/simple/demands/dishwasher/done?source=loxone` — the demand is withdrawn and its topics
-   clear.
 
 ## Fail-safe contract
 

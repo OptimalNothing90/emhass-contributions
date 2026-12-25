@@ -1,0 +1,274 @@
+[
+ {
+  "id": "flexd-tell",
+  "type": "tab",
+  "label": "flexd: tell me",
+  "disabled": false,
+  "info": "Set the variables: double-click the tab, Environment Variables.",
+  "env": [
+   {
+    "name": "FLEXD",
+    "value": "http://<flexd-host>:8321",
+    "type": "str"
+   },
+   {
+    "name": "FLEXD_TOKEN",
+    "value": "",
+    "type": "str"
+   },
+   {
+    "name": "NTFY",
+    "value": "https://<your-ntfy>",
+    "type": "str"
+   },
+   {
+    "name": "TOPIC",
+    "value": "<your-topic>",
+    "type": "str"
+   },
+   {
+    "name": "TIMEZONE",
+    "value": "Europe/Berlin",
+    "type": "str"
+   },
+   {
+    "name": "NODE_RED",
+    "value": "http://<node-red-host>:1880",
+    "type": "str"
+   },
+   {
+    "name": "DELAY_STEP",
+    "value": "60",
+    "type": "str"
+   }
+  ]
+ },
+ {
+  "id": "flexd-tell-note",
+  "type": "comment",
+  "z": "flexd-tell",
+  "name": "One flow for all machines. Set the variables in the tab's properties.",
+  "info": "",
+  "x": 330,
+  "y": 40,
+  "wires": []
+ },
+ {
+  "id": "flexd-tell-press",
+  "type": "inject",
+  "z": "flexd-tell",
+  "name": "dryer is loaded",
+  "props": [
+   {
+    "p": "machine",
+    "v": "dryer",
+    "vt": "str"
+   },
+   {
+    "p": "step",
+    "v": "loaded",
+    "vt": "str"
+   }
+  ],
+  "repeat": "",
+  "once": false,
+  "topic": "",
+  "x": 130,
+  "y": 120,
+  "wires": [
+   [
+    "flexd-tell-next"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-tell-in",
+  "type": "http in",
+  "z": "flexd-tell",
+  "name": "",
+  "url": "/flexd/:machine/loaded",
+  "method": "post",
+  "upload": false,
+  "x": 160,
+  "y": 180,
+  "wires": [
+   [
+    "flexd-tell-called"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-tell-called",
+  "type": "change",
+  "z": "flexd-tell",
+  "name": "",
+  "rules": [
+   {
+    "t": "set",
+    "p": "machine",
+    "pt": "msg",
+    "to": "req.params.machine",
+    "tot": "msg"
+   },
+   {
+    "t": "set",
+    "p": "step",
+    "pt": "msg",
+    "to": "loaded",
+    "tot": "str"
+   },
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "ok",
+    "tot": "str"
+   }
+  ],
+  "x": 380,
+  "y": 180,
+  "wires": [
+   [
+    "flexd-tell-next",
+    "flexd-tell-ok"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-tell-answer",
+  "type": "http in",
+  "z": "flexd-tell",
+  "name": "",
+  "url": "/flexd/:machine/:key/:what",
+  "method": "post",
+  "upload": false,
+  "x": 180,
+  "y": 240,
+  "wires": [
+   [
+    "flexd-tell-answered"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-tell-answered",
+  "type": "change",
+  "z": "flexd-tell",
+  "name": "",
+  "rules": [
+   {
+    "t": "set",
+    "p": "machine",
+    "pt": "msg",
+    "to": "req.params.machine",
+    "tot": "msg"
+   },
+   {
+    "t": "set",
+    "p": "key",
+    "pt": "msg",
+    "to": "req.params.key",
+    "tot": "msg"
+   },
+   {
+    "t": "set",
+    "p": "what",
+    "pt": "msg",
+    "to": "req.params.what",
+    "tot": "msg"
+   },
+   {
+    "t": "set",
+    "p": "step",
+    "pt": "msg",
+    "to": "answer",
+    "tot": "str"
+   },
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "ok",
+    "tot": "str"
+   }
+  ],
+  "x": 400,
+  "y": 240,
+  "wires": [
+   [
+    "flexd-tell-next",
+    "flexd-tell-ok"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-tell-ok",
+  "type": "http response",
+  "z": "flexd-tell",
+  "name": "",
+  "statusCode": "200",
+  "headers": {},
+  "x": 570,
+  "y": 240,
+  "wires": []
+ },
+ {
+  "id": "flexd-tell-next",
+  "type": "function",
+  "z": "flexd-tell",
+  "name": "what comes next",
+  "func": "// Calls flexd, and comes back here with msg.step\nfunction flexd(step, method, path, payload) {\n    msg.step = step;\n    msg.method = method;\n    msg.url = env.get(\"FLEXD\") + \"/api/v1/\" + path;\n    msg.headers = env.get(\"FLEXD_TOKEN\") ? { Authorization: \"Bearer \" + env.get(\"FLEXD_TOKEN\") } : {};\n    msg.payload = payload;\n    return [msg, null, null];\n}\nconst clock = (iso) => new Date(iso).toLocaleTimeString(\"en-GB\", { hour: \"2-digit\", minute: \"2-digit\", timeZone: env.get(\"TIMEZONE\") });\nfunction tell(message, actions) {\n    msg.method = \"POST\";\n    msg.url = env.get(\"NTFY\");\n    msg.headers = {};\n    msg.payload = { topic: env.get(\"TOPIC\"), title: msg.name || msg.machine, message, actions };\n    return [null, null, msg];\n}\nconst said = msg.payload || {};\nconst no = () => said.detail ? `flexd says no: ${said.detail}` : \"flexd does not answer.\";\nconst refused = !(msg.statusCode < 400); // a word when flexd does not answer\nif (said.name) msg.name = said.name;\n\n// The buttons carry a random key and not the need: only those of a machine's last message count, once.\nconst asked = () => flow.get(\"asked\") || {};\nconst remember = (what) => flow.set(\"asked\", { ...asked(), [msg.machine]: what });\nfunction ask(message, need, answers) {\n    const key = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);\n    remember({ key, need, what: Object.keys(answers) });\n    return tell(message, Object.entries(answers).map(([what, label]) => ({\n        action: \"http\", label, method: \"POST\", clear: true,\n        url: `${env.get(\"NODE_RED\")}/flexd/${msg.machine}/${key}/${what}`,\n    })));\n}\n\nswitch (msg.step) {\ncase \"loaded\": // flexd plans before it answers; that takes seconds, sometimes minutes\n    return flexd(\"announced\", \"POST\", `devices/${msg.machine}/announce`, { source: \"node-red\", wait_s: 110 });\ncase \"announced\":\n    if (refused) return tell(no());\n    msg.found = said;\n    return flexd(\"planned\", \"GET\", `needs/${said.id}?delay_step_min=${env.get(\"DELAY_STEP\")}`);\n\ncase \"planned\": {\n    const need = refused ? msg.found : said;\n    const latest = need.latest_start ? ` Latest start ${clock(need.latest_start)}.` : \"\";\n    if (!need.start_at) return tell(`flexd has no time for it: ${need.reason}.${latest}`);\n    const delay = need.delay_min ?? null; // none: no step of the button hits an hour at which it may run\n    const words = delay < 60 ? `${delay} min` : `${Math.floor(delay / 60)} h` + (delay % 60 ? ` ${delay % 60} min` : \"\");\n    const best = delay === 0 ? \"Best start: now.\" : `Best start ${clock(need.start_at)}.` + (delay ? ` Set the delay to ${words}.` : \"\");\n    return ask(best + latest, { id: need.id, delay }, { set: \"I set it\", now: \"Start now\", cancel: \"Not today\" });\n}\n\ncase \"answer\": {\n    const { key, need, what } = asked()[msg.machine] || {};\n    if (!key || key !== msg.key || !what.includes(msg.what)) return null;\n    remember(undefined);\n    if (msg.what === \"now\") return ask(\"Start it now, then tell me.\", need, { running: \"It runs\", cancel: \"Not today\" });\n    const body = {\n        set: need.delay === null ? { start: \"suggested\" } : { in_min: need.delay }, // the machine counts from now\n        running: { source: \"node-red\" },\n        cancel: {},\n    }[msg.what];\n    return flexd(\"reported\", \"POST\", `needs/${need.id}/${msg.what}`, body);\n}\n\ncase \"reported\":\n    if (refused) return tell(no());\n    if (said.misses_ready_by) return tell(`It will be ready at ${clock(said.ready_at)}, later than wanted.`);\n}\nreturn null;\n",
+  "outputs": 3,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 600,
+  "y": 120,
+  "wires": [
+   [
+    "flexd-tell-flexd"
+   ],
+   [],
+   [
+    "flexd-tell-phone"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-tell-flexd",
+  "type": "http request",
+  "z": "flexd-tell",
+  "name": "flexd",
+  "method": "use",
+  "ret": "obj",
+  "paytoqs": "ignore",
+  "url": "",
+  "persist": false,
+  "senderr": false,
+  "x": 790,
+  "y": 80,
+  "wires": [
+   [
+    "flexd-tell-next"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-tell-phone",
+  "type": "http request",
+  "z": "flexd-tell",
+  "name": "message to the phone (ntfy)",
+  "method": "use",
+  "ret": "obj",
+  "paytoqs": "ignore",
+  "url": "",
+  "persist": false,
+  "senderr": false,
+  "x": 850,
+  "y": 160,
+  "wires": [
+   []
+  ]
+ }
+]

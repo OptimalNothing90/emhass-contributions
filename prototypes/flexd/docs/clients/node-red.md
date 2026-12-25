@@ -1,6 +1,61 @@
 # Node-RED
 
-An importable flow covering the three things most consumers need: register a demand on a
+## Machines with a program
+
+Dishwasher, washing machine, dryer, without Home Assistant. flexd names the best time, and the machine or you
+start it; nothing switches the machine, and nobody should cut its power. First tell flexd about the
+machine, for example on [its page](../page.md).
+
+Import the file that fits (menu, Import, select a file), double-click the new tab and fill in its
+**environment variables**:
+
+| Variable | Meaning |
+|---|---|
+| `FLEXD`, `FLEXD_TOKEN` | flexd's address, and the value of `FLEXD_API_TOKEN` if you have set one |
+| `NTFY`, `TOPIC` | your [ntfy](https://docs.ntfy.sh/) server and topic, for messages with buttons on the phone |
+| `NODE_RED` | the address at which your phone reaches Node-RED, for the buttons |
+| `TIMEZONE` | for the times in messages |
+
+Use a [server of your own](https://docs.ntfy.sh/install/) for ntfy: on the public one everybody who knows or guesses
+the topic reads along and could press the buttons. Any other messenger works too; replace the last node.
+
+### Any machine: a message with three answers
+
+[`flexd-tell-me.json`](node-red/flexd-tell-me.json), one tab for all machines. "Loaded" is the inject node, whose
+`msg.machine` is the machine's id in flexd, or `POST http://<node-red-host>:1880/flexd/dryer/loaded` from a button.
+
+> **dryer.** Best start 01:15. Set the delay to 3 h. Latest start 03:40.
+> *I set it* · *Start now* · *Not today*
+
+`DELAY_STEP` is the step of the machine's delay button in minutes. "Start now" asks you to start the machine, and flexd
+hears that it runs when you confirm it. Use this one for a dryer
+([why](home-assistant.md#the-dryer-at-night-and-when-nobody-is-home)).
+
+Each message has buttons of its own that work once, and only those of a machine's last message. "Loaded" can be pressed by everybody who
+reaches Node-RED, unless you protect its HTTP nodes (`httpNodeAuth`). After a restart of Node-RED press "loaded" again.
+
+### Home Connect (Bosch, Siemens, Neff, Gaggenau)
+
+[`flexd-home-connect.json`](node-red/flexd-home-connect.json), one tab per machine. Needs
+[`node-red-contrib-homeconnect`](https://github.com/alexkn/node-red-contrib-homeconnect) and an application of your own at Home Connect's developer
+page; its README says how. Also fill in `MACHINE` (the id in flexd) and `HAID` (the appliance's id at Home Connect).
+
+What you do: load the machine, choose the program, close the door, press **remote start** on the machine. The flow
+announces it, gives the machine the start as its own delay and tells flexd. **From then on the machine keeps the
+timer**, whatever happens to Node-RED or flexd. A door that is opened, or a remote start that has ended, cancels the
+run in flexd, and your phone says so.
+
+**All machines on a wall display:** [flexd's page](../page.md#on-a-wall-display).
+
+### Tested with
+
+Node-RED 5.0.12 in Docker, both flows, two Home Connect machines and an ntfy server that were stand-ins
+([`run_node_red.py`](../../tests/e2e/clients/run_node_red.py)). Not yet with a real machine or the real
+Home Connect node.
+
+## Loads that may be switched at any time
+
+A pool pump, a water heater, an EV charger. An importable flow covering the three things most consumers need: register a demand on a
 trigger, poll the setpoint and drive a device, and watch flexd's health so you can fall back
 when it's unavailable.
 
@@ -11,7 +66,7 @@ included.
 With `FLEXD_API_TOKEN` set, open the `http request` nodes, tick "Use authentication", choose basic
 authentication, and enter any user name and the token as the password.
 
-## Import this flow
+### Import this flow
 
 In Node-RED: hamburger menu → Import → paste the JSON below → Import to a new flow.
 
@@ -20,7 +75,7 @@ In Node-RED: hamburger menu → Import → paste the JSON below → Import to a 
   {
     "id": "flexd-register-inject",
     "type": "inject",
-    "name": "Start dishwasher demand",
+    "name": "Register the water heater",
     "props": [
       {
         "p": "payload"
@@ -39,7 +94,7 @@ In Node-RED: hamburger menu → Import → paste the JSON below → Import to a 
     "name": "POST /simple/demands/register",
     "method": "POST",
     "ret": "txt",
-    "url": "http://<flexd-host>:8321/simple/demands/register?source=node-red&id=dishwasher&power_w=2000&energy_wh=1400&deadline_in_h=8",
+    "url": "http://<flexd-host>:8321/simple/demands/register?source=node-red&id=water-heater&power_w=2000&energy_wh=1400&deadline_in_h=8",
     "wires": [["flexd-register-log"]]
   },
   {
@@ -71,7 +126,7 @@ In Node-RED: hamburger menu → Import → paste the JSON below → Import to a 
     "name": "GET .../valid_for_s",
     "method": "GET",
     "ret": "txt",
-    "url": "http://<flexd-host>:8321/simple/demands/dishwasher/valid_for_s",
+    "url": "http://<flexd-host>:8321/simple/demands/water-heater/valid_for_s",
     "wires": [["flexd-on-switch"]]
   },
   {
@@ -202,18 +257,18 @@ In Node-RED: hamburger menu → Import → paste the JSON below → Import to a 
 ]
 ```
 
-## Walkthrough
+### Walkthrough
 
 **Register** — the `inject` node fires (wire it to a real trigger in your own flow: a button, a
-program-start MQTT message, whatever starts the dishwasher). It calls the Simple-API register
-endpoint with `source=node-red` so this flow owns the `dishwasher` demand id. Swap the query
+thermostat, an MQTT message). It calls the Simple-API register
+endpoint with `source=node-red` so this flow owns the `water-heater` demand id. Swap the query
 parameters for your load's actual power/energy/deadline; see the
 [Loxone guide](loxone.md#1-register-a-demand--virtual-output-http) for what each parameter
 means — the Simple-API is identical regardless of which client calls it.
 
 **Poll and drive** — every 30 seconds, two parallel requests go out:
 
-- `GET /simple/demands/dishwasher/valid_for_s` says for how many seconds the device may run, `0` for
+- `GET /simple/demands/water-heater/valid_for_s` says for how many seconds the device may run, `0` for
   off. The `switch` node takes nothing else, so an error page counts as no answer.
 - The `trigger` node in front of your device (`<your-device-node>`: a relay node, an `http request` to
   Home Assistant, an MQTT out node) sends `on` and starts that time. Every new answer starts it again.
@@ -222,11 +277,7 @@ means — the Simple-API is identical regardless of which client calls it.
   notification. It must not switch the device: `on` already contains every reason to be off.
 
 **Withdraw** — add a mirror of the register `http request` node pointed at
-`POST /simple/demands/dishwasher/done?source=node-red`, triggered as soon as the machine has started
-(not when it ends: flexd would plan the same run again, see the
-[audit](../../../../audits/2026-12-25-appliance-model.md)). Use `on` only to start such a machine, never
-to stop it. Better, register it as a [device](../devices.md): then flexd tells when to start it, and `POST
-/simple/devices/dishwasher/running?source=node-red` keeps the run in the plan.
+`POST /simple/demands/water-heater/done?source=node-red`, triggered when the water is hot.
 Not included above to keep the flow minimal; it's the same pattern as register with a different
 URL and no query parameters beyond `source`.
 

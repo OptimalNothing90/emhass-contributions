@@ -192,6 +192,9 @@ Behaviour that changes for existing installations:
 - flexd shows a page at `/` ([guide](docs/page.md)). Its files need no token; everything on it comes from the REST
   API behind the token and host checks. An energy need in `GET /api/v1/needs` also has `on` and `pending`.
 - A start given as `HH:MM` that is the current minute means now. Before, it meant tomorrow.
+- **`type: dryer` without `quiet` and `deadline_rules` does not run from 22:00 to 06:00** and is ready by 22:00, or by
+  14:00 the next day ([why](docs/clients/home-assistant.md#the-dryer-at-night-and-when-nobody-is-home)). `quiet: []` keeps it as
+  it was. `GET /api/v1/device-types` answers with whole definitions.
 - flexd answers at `/mcp` for agents ([guide](docs/clients/agents.md)), behind the same token and host checks as
   the REST API.
 

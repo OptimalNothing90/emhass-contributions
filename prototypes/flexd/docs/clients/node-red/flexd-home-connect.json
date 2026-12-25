@@ -1,0 +1,223 @@
+[
+ {
+  "id": "flexd-hc",
+  "type": "tab",
+  "label": "flexd: dishwasher (Home Connect)",
+  "disabled": false,
+  "info": "One tab per machine. Set the variables: double-click the tab, Environment Variables.",
+  "env": [
+   {
+    "name": "FLEXD",
+    "value": "http://<flexd-host>:8321",
+    "type": "str"
+   },
+   {
+    "name": "FLEXD_TOKEN",
+    "value": "",
+    "type": "str"
+   },
+   {
+    "name": "NTFY",
+    "value": "https://<your-ntfy>",
+    "type": "str"
+   },
+   {
+    "name": "TOPIC",
+    "value": "<your-topic>",
+    "type": "str"
+   },
+   {
+    "name": "TIMEZONE",
+    "value": "Europe/Berlin",
+    "type": "str"
+   },
+   {
+    "name": "MACHINE",
+    "value": "dishwasher",
+    "type": "str"
+   },
+   {
+    "name": "HAID",
+    "value": "<haId of the appliance>",
+    "type": "str"
+   }
+  ]
+ },
+ {
+  "id": "flexd-hc-note",
+  "type": "comment",
+  "z": "flexd-hc",
+  "name": "One tab per machine. Set the variables in the tab's properties.",
+  "info": "",
+  "x": 330,
+  "y": 40,
+  "wires": []
+ },
+ {
+  "id": "flexd-hc-auth",
+  "type": "home-connect-auth",
+  "name": "Home Connect",
+  "simulation_mode": false,
+  "scope": "IdentifyAppliance Monitor Control",
+  "callback_url": ""
+ },
+ {
+  "id": "flexd-hc-event",
+  "type": "home-connect-event",
+  "z": "flexd-hc",
+  "auth": "flexd-hc-auth",
+  "name": "events",
+  "haid": "${HAID}",
+  "x": 110,
+  "y": 120,
+  "wires": [
+   [
+    "flexd-hc-next"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-hc-next",
+  "type": "function",
+  "z": "flexd-hc",
+  "name": "what comes next",
+  "func": "// Calls flexd, and comes back here with msg.step\nfunction flexd(step, method, path, payload) {\n    msg.step = step;\n    msg.method = method;\n    msg.url = env.get(\"FLEXD\") + \"/api/v1/\" + path;\n    msg.headers = env.get(\"FLEXD_TOKEN\") ? { Authorization: \"Bearer \" + env.get(\"FLEXD_TOKEN\") } : {};\n    msg.payload = payload;\n    return [msg, null, null];\n}\nconst clock = (iso) => new Date(iso).toLocaleTimeString(\"en-GB\", { hour: \"2-digit\", minute: \"2-digit\", timeZone: env.get(\"TIMEZONE\") });\nfunction tell(message, actions) {\n    msg.method = \"POST\";\n    msg.url = env.get(\"NTFY\");\n    msg.headers = {};\n    msg.payload = { topic: env.get(\"TOPIC\"), title: msg.name || msg.machine, message, actions };\n    return [null, null, msg];\n}\nconst said = msg.payload || {};\nconst no = () => said.detail ? `flexd says no: ${said.detail}` : \"flexd does not answer.\";\nconst refused = !(msg.statusCode < 400); // a word when flexd does not answer\nif (said.name) msg.name = said.name;\n\nmsg.machine = env.get(\"MACHINE\");\nconst homeConnect = (step, operationId, more) => {\n    Object.assign(msg, { step, tag: \"programs\", operationId, body: undefined, programkey: undefined }, more);\n    return [null, null, null, msg];\n};\nconst cannot = (why) => tell(why + \" Start it yourself\"\n    + (msg.found ? `, best at ${clock(msg.found.start_at)}, at the latest at ${clock(msg.found.latest_start)}.` : \".\"));\n// every new event at the machine ends what was going on\nconst begin = (step) => { msg.attempt = (flow.get(\"attempt\") || 0) + 1; flow.set(\"attempt\", msg.attempt); msg.step = step; };\n\nif (!msg.step) { // an event of the machine\n    const value = String(said.value).split(\".\").pop();\n    if (said.key === \"BSH.Common.Status.OperationState\") {\n        const before = flow.get(\"operation\");\n        flow.set(\"operation\", value);\n        if (value === \"Run\" && before !== \"Pause\") begin(\"runs\");\n        else if (value === \"Finished\") begin(\"finished\");\n        else if (before === \"DelayedStart\" && value !== before && value !== \"Pause\") begin(\"disarmed\");\n    } else if (said.key === \"BSH.Common.Status.DoorState\") {\n        flow.set(\"door\", value);\n        if (value === \"Open\") begin(\"disarmed\");\n    } else if (said.key === \"BSH.Common.Status.RemoteControlStartAllowed\") {\n        const before = flow.get(\"armed\");\n        flow.set(\"armed\", said.value === true);\n        if (said.value === true) { // said again, or after it has its order: nothing new\n            if (!before && ![\"DelayedStart\", \"Run\", \"Pause\"].includes(flow.get(\"operation\"))) begin(\"armed\");\n        } else { // it may go off because the machine has taken the order: look again in a minute\n            msg.attempt = flow.get(\"attempt\");\n            msg.lapsed = true;\n            flexd(\"disarm\", \"GET\", `needs/${msg.machine}`);\n            return [null, msg, null, null];\n        }\n    }\n    if (!msg.step) return null;\n} else if (msg.attempt !== undefined && msg.attempt !== flow.get(\"attempt\")) return null; // overtaken\n\nswitch (msg.step) {\ncase \"runs\":\n    flow.set(\"ordered\", false);\n    return flexd(\"over\", \"POST\", `needs/${msg.machine}/running`, { source: \"node-red\" });\ncase \"finished\":\n    return flexd(\"over\", \"POST\", `needs/${msg.machine}/done`, {});\ncase \"disarmed\":\n    return flexd(\"disarm\", \"GET\", `needs/${msg.machine}`);\ncase \"disarm\": {\n    if (msg.lapsed && (flow.get(\"armed\") || [\"DelayedStart\", \"Run\", \"Pause\"].includes(flow.get(\"operation\")))) return null;\n    // nothing announced, or it runs; without flexd what counts is whether the machine had its order\n    if (refused ? !flow.get(\"ordered\") : ![\"open\", \"set\"].includes(said.state)) return null;\n    flow.set(\"ordered\", false);\n    msg.attempt = undefined;\n    const told = RED.util.cloneMessage(msg);\n    flexd(\"over\", \"POST\", `needs/${said.id || msg.machine}/cancel`, {});\n    const cancel = msg;\n    msg = told;\n    tell(\"It will not start by itself any more: the door was opened or remote start has ended. \"\n        + \"Close the door and press remote start on the machine again.\");\n    return [cancel, null, msg, null];\n}\n\ncase \"armed\": // flexd plans before it answers; that takes seconds, sometimes minutes\n    return flexd(\"announced\", \"POST\", `devices/${msg.machine}/announce`, { source: \"node-red\", wait_s: 110 });\ncase \"announced\": {\n    if (refused) return tell(no());\n    const latest = said.latest_start ? ` Start it yourself by ${clock(said.latest_start)}.` : \"\";\n    if (!said.start_at) return tell(`flexd has no time for it: ${said.reason}.${latest}`);\n    if (said.state === \"running\") return null;\n    msg.found = said;\n    return homeConnect(\"selected\", \"get_selected_program\");\n}\ncase \"selected\":\n    msg.program = said.data;\n    return homeConnect(\"available\", \"get_available_program\", { programkey: said.data.key });\ncase \"available\": { // what was chosen at the machine, as far as it may be sent, and the delay\n    const writable = (said.data.options || []).map((o) => o.key);\n    // dishwashers count to the start, washing machines and dryers to the end\n    const [toStart, toEnd] = [\"Start\", \"Finish\"].map((name) => `BSH.Common.Option.${name}InRelative`);\n    // a delay somebody has set at the machine must not stay\n    const options = (msg.program.options || []).filter((o) => writable.includes(o.key) && ![toStart, toEnd].includes(o.key));\n    const wait = Math.max(0, Math.round((new Date(msg.found.start_at) - Date.now()) / 60000)) * 60;\n    const length = (new Date(msg.found.ready_at) - new Date(msg.found.start_at)) / 1000;\n    if (wait && !writable.includes(toStart) && !writable.includes(toEnd)) return cannot(\"The machine takes no delay with this program.\");\n    if (wait) options.push(writable.includes(toStart)\n        ? { key: toStart, value: wait, unit: \"seconds\" }\n        : { key: toEnd, value: Math.round(wait + length), unit: \"seconds\" });\n    msg.wait = wait;\n    // planning took a while; the event that disarmed it tells the person\n    if (!flow.get(\"armed\") || flow.get(\"door\") === \"Open\") return null;\n    return homeConnect(\"ordered\", \"start_program\", { body: { data: { key: msg.program.key, options } } });\n}\ncase \"ordered\": // the machine has it and keeps the timer; when it runs at once, its event says so\n    flow.set(\"ordered\", true);\n    return msg.wait ? flexd(\"over\", \"POST\", `needs/${msg.found.id}/set`, { in_min: msg.wait / 60 }) : null;\ncase \"failed\":\n    return cannot(\"The machine did not take the start time.\");\ncase \"over\":\n    if (msg.statusCode >= 400 || !refused) return null; // flexd knows better, or knows it now\n    return flow.get(\"ordered\") ? tell(\"The machine has its start time and keeps it, but flexd does not answer.\") : null;\n}\nreturn null;\n",
+  "outputs": 4,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 320,
+  "y": 120,
+  "wires": [
+   [
+    "flexd-hc-flexd"
+   ],
+   [
+    "flexd-hc-wait"
+   ],
+   [
+    "flexd-hc-phone"
+   ],
+   [
+    "flexd-hc-request"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-hc-flexd",
+  "type": "http request",
+  "z": "flexd-hc",
+  "name": "flexd",
+  "method": "use",
+  "ret": "obj",
+  "paytoqs": "ignore",
+  "url": "",
+  "persist": false,
+  "senderr": false,
+  "x": 530,
+  "y": 60,
+  "wires": [
+   [
+    "flexd-hc-next"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-hc-wait",
+  "type": "delay",
+  "z": "flexd-hc",
+  "name": "1 min",
+  "pauseType": "delay",
+  "timeout": "60",
+  "timeoutUnits": "seconds",
+  "rate": "1",
+  "x": 530,
+  "y": 100,
+  "wires": [
+   [
+    "flexd-hc-flexd"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-hc-phone",
+  "type": "http request",
+  "z": "flexd-hc",
+  "name": "message to the phone (ntfy)",
+  "method": "use",
+  "ret": "obj",
+  "paytoqs": "ignore",
+  "url": "",
+  "persist": false,
+  "senderr": false,
+  "x": 590,
+  "y": 140,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "flexd-hc-request",
+  "type": "home-connect-request",
+  "z": "flexd-hc",
+  "auth": "flexd-hc-auth",
+  "name": "machine",
+  "tag": "",
+  "operationId": "",
+  "haid": "${HAID}",
+  "body": "",
+  "optionkey": "",
+  "programkey": "",
+  "settingkey": "",
+  "commandkey": "",
+  "statuskey": "",
+  "imagekey": "",
+  "x": 540,
+  "y": 180,
+  "wires": [
+   [
+    "flexd-hc-next"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-hc-catch",
+  "type": "catch",
+  "z": "flexd-hc",
+  "name": "machine says no",
+  "scope": [
+   "flexd-hc-request"
+  ],
+  "uncaught": false,
+  "x": 120,
+  "y": 180,
+  "wires": [
+   [
+    "flexd-hc-failed"
+   ]
+  ]
+ },
+ {
+  "id": "flexd-hc-failed",
+  "type": "change",
+  "z": "flexd-hc",
+  "name": "",
+  "rules": [
+   {
+    "t": "set",
+    "p": "step",
+    "pt": "msg",
+    "to": "failed",
+    "tot": "str"
+   }
+  ],
+  "x": 320,
+  "y": 180,
+  "wires": [
+   [
+    "flexd-hc-next"
+   ]
+  ]
+ }
+]

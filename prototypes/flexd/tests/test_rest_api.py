@@ -1,6 +1,10 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
+from fastapi.testclient import TestClient
+
 from tests.conftest import _payload, make_demand
+from tests.house import ECO, House, device
 from tests.test_simple_api import _app_with_on_view, _client_with_on_view
 
 
@@ -418,3 +422,74 @@ def test_the_same_demand_again_costs_no_solve_and_no_write(tmp_path):
     assert registry.get(first.id).expires_at == longer
     flexd.register(first.model_copy(update={"energy_target_wh": 900}))
     assert (len(asked), len(writes)) == (2, 1)
+
+
+def test_announce_can_wait_for_the_start(tmp_path):
+    house = House(tmp_path, [device("washer", ECO) | {"name": "Washer"}])
+    with TestClient(house.flexd.web_app()) as web:
+        url = "/api/v1/devices/washer/announce"
+        need = web.post(url, json={"source": "ha", "wait_s": 5})
+        assert need.status_code == 201 and need.json()["start_at"]
+        assert need.json()["name"] == "Washer"
+        again = web.post(url, json={"source": "ha", "wait_s": 5})
+        assert (again.status_code, again.json()) == (200, need.json())
+        assert web.post(url, json={"source": "ha", "wait_s": 999}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "ready_by, step, delay",
+    [
+        ("18:00", 60, 4 * 60),  # the best start is at 10:45, in 3 h 45 min
+        ("18:00", 15, 3 * 60 + 45),
+        ("18:00", 1, 3 * 60 + 45),
+        ("09:50", 60, 0),  # one hour would be ten minutes too late
+        ("09:50", 45, 45),
+    ],
+)
+def test_the_delay_to_set_on_a_machine(tmp_path, ready_by, step, delay):
+    house = House(tmp_path, [device("washer", ECO)])
+    house.announce("washer", ready_by=ready_by)
+    house.cycle()
+    web = TestClient(house.flexd.web_app())
+    need = web.get(f"/api/v1/needs/washer?delay_step_min={step}").json()
+    assert need["delay_min"] == delay, need["start_at"]
+    assert "delay_min" not in web.get("/api/v1/needs/washer").json()
+    taken = web.post("/api/v1/needs/washer/set", json={"in_min": need["delay_min"]})
+    assert taken.json()["misses_ready_by"] is False
+    assert house.start("washer") == house.now + timedelta(minutes=delay)
+
+
+def test_a_rounded_delay_keeps_the_rules(tmp_path):
+    house = House(tmp_path, [device("dryer", ECO, quiet=["22:00-07:20"])])
+    web = TestClient(house.flexd.web_app())
+    need = "/api/v1/needs/dryer?delay_step_min="
+    house.announce("dryer", ready_by="09:30")
+    house.cycle()
+    assert house.start("dryer") == house.now + timedelta(minutes=30)
+    assert web.get(need + "15").json()["delay_min"] == 30
+    # now is too early, one hour too late
+    assert web.get(need + "60").json()["delay_min"] is None
+
+
+def test_waiting_for_one_machine_does_not_wait_for_others(tmp_path):
+    house = House(tmp_path, [device("washer", ECO), device("dryer", ECO)])
+    house.announce("washer")
+    house.cycle()
+    house.report("set", "washer", start="11:00")
+    house.announce("dryer")
+    with TestClient(house.flexd.web_app()) as web:
+        before = len(house.driver.live)
+        url = "/api/v1/devices/washer/announce"
+        again = web.post(url, json={"source": "ha", "wait_s": 60})
+        assert again.json()["state"] == "set" and len(house.driver.live) == before
+
+
+def test_a_start_or_a_delay(tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    house.announce("washer")
+    web = TestClient(house.flexd.web_app())
+    for body in ({}, {"start": "now", "in_min": 5}, {"in_min": -1}):
+        assert web.post("/api/v1/needs/washer/set", json=body).status_code == 422
+    refused = web.post("/api/v1/needs/washer/set", json={"start": "suggested"})
+    assert refused.status_code == 409 and "planning" in refused.json()["detail"]
+    assert web.get("/api/v1/needs/dryer").status_code == 404

@@ -352,6 +352,23 @@ def test_two_people_add_a_machine_at_once(browser, tmp_path):
         assert len(house.actions.list_devices()) == 2
 
 
+def test_a_kind_brings_its_times(browser, tmp_path):
+    house = House(tmp_path, [])
+    with visit(browser, house, at="#machines") as page:
+        page.get_by_role("button", name="Add a machine").click()
+        page.locator("#kind").select_option("dryer")
+        assert page.locator("#q0-from").input_value() == "22:00"
+        page.locator("#kind").select_option("dishwasher")
+        assert page.locator("#q0-from").count() == 0
+        page.locator("#kind").select_option("dryer")
+        page.locator("#q0-from").fill("21:00")
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("Saved.").wait_for()
+        (saved,) = house.actions.list_devices()
+        assert saved["definition"]["quiet"] == ["21:00-06:00"]
+        assert len(saved["definition"]["deadline_rules"]) == 2
+
+
 def test_changing_a_name_changes_nothing_else(browser, tmp_path):
     house = House(tmp_path, [])
     house.actions.save_device("washer", {"type": "washing-machine"})

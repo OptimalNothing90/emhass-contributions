@@ -1,0 +1,18 @@
+# the stand-in house; the rest_commands are the ones of docs/clients/home-assistant.md
+homeassistant:
+  name: Stand-in
+  time_zone: Europe/Berlin
+  unit_system: metric
+  currency: EUR
+  country: DE
+http:
+api:
+onboarding:
+auth:
+home_connect:
+input_button:
+  dryer_loaded: {name: Dryer loaded}
+rest_command: !include rest_command.yaml
+automation: !include automations.yaml
+logger:
+  default: warning

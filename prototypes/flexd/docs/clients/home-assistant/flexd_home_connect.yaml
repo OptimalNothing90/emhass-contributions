@@ -1,0 +1,166 @@
+blueprint:
+  name: "flexd: start a Home Connect machine at the best time"
+  description: >-
+    Load the machine, choose the program, press remote start on the machine. flexd names the
+    best time, the machine gets it as its own delay and keeps the timer, so nothing
+    depends on Home Assistant or flexd afterwards.
+    Needs the two rest_commands from the flexd guide for Home Assistant.
+  domain: automation
+  homeassistant:
+    min_version: 2025.4.0
+  input:
+    machine:
+      name: Machine in flexd
+      description: Its id there, such as dishwasher
+      selector: {text: {}}
+    appliance:
+      name: Appliance
+      selector: {device: {integration: home_connect}}
+    remote_start:
+      name: Remote start
+      selector: {entity: {filter: [{integration: home_connect, domain: binary_sensor}]}}
+    operation_state:
+      name: Operation state
+      selector: {entity: {filter: [{integration: home_connect, domain: sensor}]}}
+    door:
+      name: Door
+      selector: {entity: {filter: [{integration: home_connect, domain: sensor}]}}
+    delay_by:
+      name: The machine's delay counts to
+      description: Dishwashers take the start, washing machines and dryers the end
+      default: b_s_h_common_option_start_in_relative
+      selector:
+        select:
+          options:
+            - {label: the start, value: b_s_h_common_option_start_in_relative}
+            - {label: the end, value: b_s_h_common_option_finish_in_relative}
+    notify_action:
+      name: Who gets a message when it does not work
+      default: notify.mobile_app_phone
+      selector: {text: {}}
+    program:
+      name: Program in flexd
+      description: Its id there; leave it empty for the usual one
+      default: ""
+      selector: {text: {}}
+    ready_by:
+      name: Ready by
+      description: HH:MM; leave it empty for the machine's usual times
+      default: ""
+      selector: {text: {}}
+
+# a door that opens while flexd is planning ends the attempt
+mode: restart
+
+triggers:
+  # also when it comes back from "unavailable": somebody has armed the machine
+  - {id: armed, trigger: state, entity_id: !input remote_start, to: "on"}
+  # it may go off because the machine has taken the order, before the state says so
+  - {id: disarmed, trigger: state, entity_id: !input remote_start, from: "on", to: "off", for: {minutes: 1}}
+  - {id: disarmed, trigger: state, entity_id: !input door, to: open}
+  - {id: disarmed, trigger: state, entity_id: !input operation_state, from: delayedstart, to: [ready, inactive, error, aborting]}
+  - {id: runs, trigger: state, entity_id: !input operation_state, to: run, not_from: pause}
+  - {id: finished, trigger: state, entity_id: !input operation_state, to: finished, not_from: [unavailable, unknown]}
+
+variables:
+  machine: !input machine
+  appliance: !input appliance
+  remote_start: !input remote_start
+  operation_state: !input operation_state
+  door: !input door
+  notify_action: !input notify_action
+  delay_by: !input delay_by
+  program: !input program
+  ready_by: !input ready_by
+
+actions:
+  - choose:
+      - conditions: "{{ trigger.id == 'runs' }}"
+        sequence:
+          - action: rest_command.flexd_post
+            data: {path: "needs/{{ machine }}/running", body: "{{ dict(source='home-assistant') }}"}
+          - stop: reported
+
+      - conditions: "{{ trigger.id == 'finished' }}"
+        sequence:
+          - action: rest_command.flexd_post
+            data: {path: "needs/{{ machine }}/done", body: "{{ dict() }}"}
+          - stop: reported
+
+      - conditions: "{{ trigger.id == 'disarmed' }}"
+        sequence:
+          - action: rest_command.flexd_get
+            data: {path: "needs/{{ machine }}"}
+            response_variable: found
+            continue_on_error: true
+          - variables:
+              # what the machine itself was doing, for when flexd does not answer
+              waited: "{{ 'delayedstart' in [states(operation_state), trigger.from_state.state] }}"
+              lapsed: "{{ trigger.entity_id != remote_start or states(operation_state) not in ['delayedstart', 'run', 'pause'] }}"
+          - if: "{{ lapsed and (waited if found is not defined else found.status == 200 and found.content.state in ['open', 'set']) }}"
+            then:
+              # the message first: another event may end this run at any moment
+              - action: "{{ notify_action }}"
+                data:
+                  title: "{{ found.content.name if found is defined else machine }}"
+                  message: >-
+                    It will not start by itself any more: the door was opened or remote start has ended.
+                    Close the door and press remote start on the machine again.
+                  data: {tag: "flexd-{{ machine }}"}
+              - action: rest_command.flexd_post
+                data: {path: "needs/{{ found.content.id if found is defined else machine }}/cancel", body: "{{ dict() }}"}
+                continue_on_error: true
+          # always, or the steps for an armed machine would follow
+          - stop: disarmed
+
+  # armed; after a restart the machine may have its order already
+  - wait_template: "{{ states(operation_state) not in ['unavailable', 'unknown'] }}"
+    timeout: {minutes: 1}
+  - condition: "{{ states(operation_state) not in ['delayedstart', 'run', 'pause', 'unavailable', 'unknown'] }}"
+  - action: rest_command.flexd_post
+    data:
+      path: "devices/{{ machine }}/announce"
+      # flexd plans before it answers; that takes seconds, sometimes minutes
+      body: >-
+        {{ dict(source='home-assistant', ready_by=ready_by or none, program=program or none, wait_s=110) }}
+    response_variable: answer
+    continue_on_error: true
+  - variables:
+      need: "{{ answer.content if answer is defined else dict(detail='it does not answer') }}"
+      name: "{{ need.name or machine }}"
+  - if: "{{ not need.start_at }}"
+    then:
+      - action: "{{ notify_action }}"
+        data:
+          title: "{{ name }}"
+          message: >-
+            flexd has no time for it: {{ need.detail or need.reason }}. Nothing starts by itself.
+            {% if need.latest_start %}Start it yourself by {{ as_timestamp(need.latest_start) | timestamp_custom('%H:%M') }}.{% endif %}
+      - stop: no time
+  - condition: "{{ need.state != 'running' }}"
+  - variables:
+      until_start: "{{ [((as_timestamp(need.start_at) - as_timestamp(now())) / 60) | round(0) | int, 0] | max * 60 }}"
+      until_end: "{{ until_start + as_timestamp(need.ready_at) | int - as_timestamp(need.start_at) | int }}"
+      seconds: "{{ until_start if delay_by.endswith('start_in_relative') else until_end }}"
+      # a delay somebody has set at the machine must not stay
+      order: "{{ {delay_by: seconds} if until_start or delay_by.endswith('start_in_relative') else {} }}"
+  # planning took a while; the trigger above tells the person
+  - condition: "{{ is_state(remote_start, 'on') and not is_state(door, 'open') }}"
+  - action: home_connect.start_selected_program
+    continue_on_error: true
+    data: "{{ dict(device_id=appliance, **order) }}"
+  - wait_template: "{{ states(operation_state) in ['delayedstart', 'run'] }}"
+    timeout: {minutes: 1}
+  - if: "{{ wait.completed }}"
+    then:
+      - condition: "{{ until_start > 0 }}" # else it runs, and the trigger for that reports it
+      - action: rest_command.flexd_post
+        data: {path: "needs/{{ need.id }}/set", body: "{{ dict(in_min=until_start / 60) }}"}
+    else:
+      - action: "{{ notify_action }}"
+        data:
+          title: "{{ name }}"
+          message: >-
+            The machine did not take the start time. Start it yourself, best at
+            {{ as_timestamp(need.start_at) | timestamp_custom('%H:%M') }}, at the latest at
+            {{ as_timestamp(need.latest_start) | timestamp_custom('%H:%M') }}.

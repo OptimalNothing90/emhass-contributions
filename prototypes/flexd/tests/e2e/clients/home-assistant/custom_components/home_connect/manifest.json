@@ -1,0 +1,9 @@
+{
+  "domain": "home_connect",
+  "name": "Stand-in for Home Connect",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://www.home-assistant.io/integrations/home_connect/",
+  "iot_class": "local_push",
+  "version": "0.0.1"
+}

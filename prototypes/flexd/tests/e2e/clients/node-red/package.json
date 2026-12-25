@@ -1,0 +1,6 @@
+{
+  "name": "home-connect-stand-in",
+  "version": "0.0.1",
+  "description": "Stand-in for node-red-contrib-homeconnect 0.6.8: same nodes, no cloud",
+  "node-red": {"nodes": {"home-connect": "home-connect.js"}}
+}

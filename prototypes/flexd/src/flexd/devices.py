@@ -48,7 +48,7 @@ class TemplateRunWithdrawn(Conflict):
     """The run was withdrawn while it was being triggered again. Trigger once more."""
 
 
-def _as_json(device: DeviceDefinition) -> dict:
+def as_json(device: DeviceDefinition) -> dict:
     return device.model_dump(mode="json", exclude_none=True)
 
 
@@ -149,7 +149,7 @@ class DeviceManager:
     def _write(self, saved: dict[str, DeviceDefinition]) -> None:
         if self._path is None:
             raise Conflict("flexd has no place to save devices")
-        kept = [_as_json(d) for d in saved.values()]
+        kept = [as_json(d) for d in saved.values()]
         write_json(self._path, kept, backup=True)
         self._saved = saved
 
@@ -176,7 +176,7 @@ class DeviceManager:
             if only_new and device_id in self._saved:
                 raise Conflict(f"there is a device {device_id!r} already")
             if keep and device_id in self._saved:
-                before = _as_json(self._saved[device_id])
+                before = as_json(self._saved[device_id])
                 other_type = definition.get("type", before.get("type")) != before.get(
                     "type"
                 )
@@ -230,7 +230,7 @@ class DeviceManager:
             "default_program": d.default_program,
             # "file": described in flexd.yaml and read-only here
             "origin": "file" if d.id in self._from_file else "saved",
-            "definition": _as_json(d),
+            "definition": as_json(d),
         }
 
     @contextmanager
@@ -444,8 +444,14 @@ class DeviceManager:
             newest = self._newest(need.device, now)
             if newest.id != need.id and newest.is_live:
                 raise Conflict(f"{need.id} has ended; {newest.id} is the one to set")
-            # the minute that has just begun is meant, not the same one tomorrow
-            at = now if start == "now" else parse_when(start, now - JUST_NOW, self._tz)
+            if start == "suggested":
+                at, why = self._start_and_reason(need, now)
+                if at is None:
+                    raise Conflict(f"{need.id} has no suggested start: {why}")
+            elif start == "now":
+                at = now
+            else:  # the minute that has just begun is meant, not the same one tomorrow
+                at = parse_when(start, now - JUST_NOW, self._tz)
             if at < now - JUST_NOW:
                 raise Invalid(
                     f"{self.iso(at)} has passed; report the machine as running instead"
@@ -593,6 +599,16 @@ class DeviceManager:
         times = self._start_times(house, now)
         return [self.describe(n, now, times) for n in house if ended or n.is_live]
 
+    def _start_and_reason(
+        self, need: ProgramNeed, now: datetime, times: dict | None = None
+    ) -> tuple[datetime | None, str | None]:
+        if times is None:
+            times = self._start_times(self._registry.program_needs(now), now)
+        return times.get(need.id) or (
+            need.start if need.is_live else None,
+            self._reason(need, now),
+        )
+
     def describe(
         self, need: ProgramNeed, now: datetime, times: dict | None = None
     ) -> dict:
@@ -601,15 +617,11 @@ class DeviceManager:
         program, latest = need.program, need.latest_start
         if need.due and need.latest_useful >= max(now, need.earliest or now):
             latest = need.latest_useful
-        if times is None:
-            times = self._start_times(self._registry.program_needs(now), now)
-        start, reason = times.get(need.id) or (
-            need.start if need.is_live else None,
-            self._reason(need, now),
-        )
+        start, reason = self._start_and_reason(need, now, times)
         return {
             "id": need.id,
             "device": need.device,
+            "name": self.names().get(need.device, need.device),
             "source": need.source,
             "state": need.state,
             "phase": _phase(need, start, reason, now),
