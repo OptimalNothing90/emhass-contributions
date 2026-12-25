@@ -11,7 +11,7 @@ import logging
 import math
 from collections.abc import Sequence as Many
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from flexd.fixed_loads import (
     APPENDED,
@@ -20,6 +20,7 @@ from flexd.fixed_loads import (
     PER_LOAD_KEYS,
     fixed_lists,
 )
+from flexd.localtime import is_quiet
 from flexd.models import Demand
 
 log = logging.getLogger(__name__)
@@ -133,15 +134,21 @@ class PowerGroup:
         return watts > limit + max(1.0, 0.001 * limit)
 
 
-def pin_fits(pin: float, total: float, least: float, most: float) -> bool:
-    """Can a modulating load draw `pin` Wh in step 0 and still reach exactly `total`?
-    The rest has to be 0, or at least one step at minimum power, and at most what the
-    other steps hold. Otherwise EMHASS's pin and its energy equality have no
-    solution."""
-    rest = total - pin
-    if pin < least:
-        return False
-    return abs(rest) < 1e-6 or least <= rest <= most + 1e-6
+PIN_SLACK_WH = 5.0  # what is missing by rounding only
+
+
+def pin_that_fits(pin: float, total: float, least: float, most: float) -> float:
+    """`pin` when a modulating load can draw so many Wh in step 0 and still reach exactly
+    `total`, moved a little where only rounding is in the way; else 0. The rest has to be
+    0, or at least one step at minimum power, and at most what the other steps hold.
+    Otherwise EMHASS's pin and its energy equality have no solution."""
+    rest, rests = total - pin, [0.0]
+    if most >= least:
+        rests.append(max(least, min(rest, most)))
+    for possible in rests:
+        if abs(rest - possible) <= PIN_SLACK_WH and total - possible >= least:
+            return total - possible
+    return 0.0
 
 
 def build_runtimeparams(
@@ -186,13 +193,27 @@ def build_runtimeparams(
     # step 0 sits where EMHASS will put it, not at the raw `now`
     anchor = grid_anchor(now, timestep_min, ts_round)
     step_h = timestep_min / 60
+    step = timedelta(minutes=timestep_min)
 
     def to_step(dt: datetime) -> int:
         return math.ceil((dt - anchor).total_seconds() / 60 / timestep_min)
 
     mapping: dict = {}
     nominal, op_hours, semi_cont, starts, ends, currents = ([], [], [], [], [], [])
-    min_power, one_block, running_block = [], [], []
+    min_power, one_block, running_block, masks = [], [], [], []
+
+    def add_course(powers: list[float], start: int, end: int) -> None:
+        """A load whose power EMHASS does not choose."""
+        nominal.append(powers)
+        op_hours.append(len(powers) * step_h)  # not read: the list says it all
+        semi_cont.append(True)
+        min_power.append(0)
+        one_block.append(False)
+        running_block.append(False)
+        starts.append(start)
+        ends.append(end)
+        currents.append(0)
+
     for slot, d in enumerate(ordered, start=fixed_loads):
         # rounded into the window: never past the deadline, never before it opens
         end_raw = math.floor((d.deadline - anchor).total_seconds() / 60 / timestep_min)
@@ -205,18 +226,49 @@ def build_runtimeparams(
             if d.window_start is None
             else min(max(to_step(d.window_start), 0), horizon_steps)
         )
-        unschedulable = end_step <= start_step
-        truncated = False
+        course = d.course_from(anchor, step)[:horizon_steps]
+        while course and not course[-1]:  # it ends with power: only one place fits
+            course.pop()
+        free = [
+            not is_quiet(d.quiet, anchor + k * step, anchor + (k + 1) * step)
+            for k in range(horizon_steps)
+        ]
+        masks.append(None if all(free) else [int(f) for f in free])
+        capacity_steps = sum(free[start_step:end_step])
+        unschedulable = not course and (d.course_w is not None or not capacity_steps)
+        truncated = (
+            not (course or unschedulable)
+            and d.energy_target_wh / d.nominal_power_w  # inf for subnormal power
+            > capacity_steps * step_h
+        )
+        mapping[d.id] = {
+            "slot": slot,
+            "clamped": clamped,
+            "truncated": truncated,
+            "unschedulable": unschedulable,
+            # read-back accrual scales P_deferrable by this (nominal-equivalent hours)
+            "nominal_power_w": d.nominal_power_w,
+            # what the device can run at besides 0: a plan below it is no plan for it
+            "min_power_w": (
+                0 if course else d.p_min_w if d.modulating else d.nominal_power_w
+            ),
+            "anchor": anchor.isoformat(),
+            # the registry run this slot was solved for: a demand whose revision is
+            # newer is a different run (deleted and registered again during the
+            # solve) and must read as pending until the next adoption
+            "revision": d.revision,
+        }
+        if course:
+            add_course(course, 0, len(course))
+            continue
         if unschedulable:
             # deadline expired or window degenerate: hours 0 deactivates the load
             # upstream (no energy constraint, power pinned to zero); slot numbering
             # stays stable.
             hours = 0.0
         else:
-            capacity_steps = end_step - start_step
             capacity_h = capacity_steps * step_h
-            wanted_h = d.energy_target_wh / d.nominal_power_w  # inf for subnormal power
-            truncated = wanted_h > capacity_h
+            wanted_h = d.energy_target_wh / d.nominal_power_w
             if d.modulating and d.p_min_w > 0:
                 # not rounded to 2 digits: that could fall below one step at p_min_w
                 hours = (
@@ -251,42 +303,21 @@ def build_runtimeparams(
         # the pin would start the device early, and above nominal or below the minimum
         # power it has no solution
         now_w = min(d.current_power_w, d.nominal_power_w)
-        runs_now = now_w > 0 and start_step == 0 and not unschedulable
-        fits = not d.modulating or pin_fits(
-            now_w * step_h,
-            hours * d.nominal_power_w,
-            d.p_min_w * step_h,
-            (end_step - start_step - 1) * d.nominal_power_w * step_h,
-        )
-        currents.append(now_w if runs_now and fits else 0)
+        runs_now = now_w > 0 and start_step == 0 and free[0] and not unschedulable
+        if d.modulating and runs_now:
+            pinned_wh = pin_that_fits(
+                now_w * step_h,
+                hours * d.nominal_power_w,
+                d.p_min_w * step_h,
+                (capacity_steps - 1) * d.nominal_power_w * step_h,
+            )
+            now_w = min(pinned_wh / step_h, d.nominal_power_w)
+        currents.append(now_w if runs_now else 0)
         # EMHASS keeps a running block in place by its state, not by its power
         running_block.append(runs_now and not d.interruptible)
-        mapping[d.id] = {
-            "slot": slot,
-            "clamped": clamped,
-            "truncated": truncated,
-            "unschedulable": unschedulable,
-            # read-back accrual scales P_deferrable by this (nominal-equivalent hours)
-            "nominal_power_w": d.nominal_power_w,
-            # what the device can run at besides 0: a plan below it is no plan for it
-            "min_power_w": d.p_min_w if d.modulating else d.nominal_power_w,
-            "anchor": anchor.isoformat(),
-            # the registry run this slot was solved for: a demand whose revision is
-            # newer is a different run (deleted and registered again during the
-            # solve) and must read as pending until the next adoption
-            "revision": d.revision,
-        }
 
     for seq in sequences:
-        nominal.append(seq.sent)
-        op_hours.append(len(seq.powers) * step_h)  # not read: the list says it all
-        semi_cont.append(True)
-        min_power.append(0)
-        one_block.append(False)
-        running_block.append(False)
-        starts.append(seq.starts[0])
-        ends.append(seq.end)
-        currents.append(0)
+        add_course(seq.sent, seq.starts[0], seq.end)
     count = fixed_loads + len(nominal)
     # EMHASS counts them itself when flexd is not told of any
     in_use = payload.get("set_use_battery", True)
@@ -327,7 +358,12 @@ def build_runtimeparams(
                 payload[key] = value + payload.get(
                     key, [APPENDED.get(key)] * len(nominal)
                 )
-    _add_sequence_lists(payload, sequences, fixed_loads + len(ordered), horizon_steps)
+    if any(isinstance(n, list) for n in nominal):
+        _add_sequence_lists(payload, sequences, fixed_loads + len(ordered))
+    masks += [q.mask(horizon_steps) for q in sequences]
+    if any(masks):
+        given = payload.get("def_availability") or [None] * fixed_loads
+        payload["def_availability"] = given[:fixed_loads] + masks
     slots = [*(d.id for d in ordered), *(q.id for q in sequences)]
     limits = []
     for group in groups:
@@ -346,14 +382,10 @@ def build_runtimeparams(
     return payload, mapping
 
 
-def _add_sequence_lists(
-    payload: dict, sequences: Many[Sequence], before: int, horizon_steps: int
-) -> None:
+def _add_sequence_lists(payload: dict, sequences: Many[Sequence], before: int) -> None:
     """Lists only programs need, at full length. A program that has to run carries no
     reward and no startup penalty: the first would make it optional, the second makes
     EMHASS v0.21.0 fail on a sequence (davidusb-geek/emhass#1507)."""
-    if not sequences:
-        return
 
     def append(key: str, neutral, tail: list) -> None:
         payload[key] = (payload.get(key) or [neutral] * before)[:before] + tail
@@ -365,6 +397,3 @@ def _add_sequence_lists(
         payload["lp_solver_mip_rel_gap"] = 0
         # "self-consumption" weighs an import a thousand times, more than any reward
         payload["costfun"] = "profit"
-    masks = [q.mask(horizon_steps) for q in sequences]
-    if any(masks):
-        append("def_availability", None, masks)

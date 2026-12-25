@@ -35,7 +35,7 @@ MCP (`/mcp`, [agents](clients/agents.md)) goes through the same checks. Its requ
 every one of them needs it, reading too.
 
 With `FLEXD_API_TOKEN_FOR_READS` the reading calls of every guide need it too. In evcc's `OPTIMIZER_URI` the
-token goes into the address in the same way (not tried).
+token goes into the address in the same way ([guide](evcc.md)).
 
 There is no `?token=` in the URL, because addresses end up in logs. The token belongs to the household and not
 to one client: `source` says who owns a demand and proves nothing.

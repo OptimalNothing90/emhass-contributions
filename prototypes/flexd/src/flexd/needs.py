@@ -8,7 +8,6 @@ flexd controls no machine. The household starts it and says so; what nobody repo
 flexd does not claim to know.
 """
 
-import math
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Literal
@@ -24,7 +23,7 @@ from pydantic import (
 )
 
 from flexd.localtime import is_quiet, latest_start, quiet_blocks
-from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W
+from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, on_grid
 
 MAX_DURATION_MIN = 24 * 60
 # "now" reaches flexd a little late
@@ -88,20 +87,9 @@ class Program(BaseModel):
 
     def on_grid(self, step: timedelta, offset: timedelta = timedelta(0)) -> list[float]:
         """Mean watts per grid step when the program begins `offset` after the start of the
-        first one. The energy is the program's own; the outer steps may be partly idle.
-        A negative offset leaves out what lies before the first step."""
+        first one."""
         powers = self.profile_w or [self.mean_w]
-        entry = self.duration / len(powers)
-        count = math.ceil((offset + self.duration) / step - 1e-9)
-        out = [0.0] * max(0, count)
-        for i, watts in enumerate(powers):
-            begin, end = offset + i * entry, offset + (i + 1) * entry
-            for k in range(max(0, int(begin / step)), len(out)):
-                overlap = min(end, (k + 1) * step) - max(begin, k * step)
-                if overlap <= timedelta(0):
-                    break
-                out[k] += watts * (overlap / step)
-        return out
+        return on_grid(powers, self.duration / len(powers), step, offset)
 
     def draws(
         self, start: datetime, origin: datetime, step: timedelta

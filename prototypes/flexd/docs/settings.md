@@ -41,7 +41,8 @@ your time zone. Put them into `flexd.yaml` or into the environment, which wins.
 | `extra_runtime_params` | - | Sent to EMHASS with every request, for values that never change | - |
 | `fixed_loads` | `0` | How many loads EMHASS plans without flexd; they keep the first numbers | `FLEXD_FIXED_LOADS` |
 | `solve_without_demands` | `false` | Plan also while nothing is needed, for fixed loads and a battery | `FLEXD_SOLVE_WITHOUT_DEMANDS` |
-| `evcc_optimizer.enabled` | `false` | Be the server in evcc's `OPTIMIZER_URI`. Try-out; read docs/roadmap/E2-evcc-optimizer-backend.md first | `FLEXD_EVCC_OPTIMIZER_ENABLED` |
+| `evcc_optimizer.enabled` | `false` | Plan evcc's cars: be the server in its `OPTIMIZER_URI`. Read docs/evcc.md first | `FLEXD_EVCC_OPTIMIZER_ENABLED` |
+| `evcc_optimizer.evcc_url` | - | Where evcc answers, to see which batteries it controls; when not given, port 7070 of the caller | `FLEXD_EVCC_OPTIMIZER_EVCC_URL` |
 | `devices` | - | Machines with a program | - |
 | `power_groups` | - | Loads that together stay below a power | - |
 | `standing_demands` | - | Needs that return daily | - |

@@ -132,7 +132,10 @@ class Registry:
 
     def _save(self) -> None:
         content = {
-            "demands": [d.model_dump(mode="json") for d in self._demands.values()],
+            "demands": [
+                d.model_dump(mode="json", exclude=d.unused)
+                for d in self._demands.values()
+            ],
             "program_needs": [
                 n.model_dump(mode="json") for n in self._programs.values()
             ],

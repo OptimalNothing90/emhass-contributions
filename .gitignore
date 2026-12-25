@@ -35,4 +35,4 @@ prototypes/flexd/.env
 .worktrees/
 
 # simulated evcc run output
-prototypes/flexd/tests/e2e/evcc/out/
+prototypes/flexd/tests/e2e/evcc/out*/

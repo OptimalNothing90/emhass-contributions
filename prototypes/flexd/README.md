@@ -23,6 +23,7 @@ of the quickstart.
 - [Machines with a program](docs/devices.md): dishwasher, washing machine and dryer in one registry,
   with a time to start each one, planned together, and the last moment to do it.
 - [Settings](docs/settings.md) and [forecasts from outside](docs/forecasts.md).
+- [evcc](docs/evcc.md): flexd plans the car, off by default.
 - [Who can reach what](docs/exposure.md): ports, token, broker users.
 - Client guides: [Loxone](docs/clients/loxone.md) · [Home Assistant](docs/clients/home-assistant.md) ·
   [Node-RED](docs/clients/node-red.md) · [ioBroker](docs/clients/iobroker.md) ·
@@ -193,6 +194,10 @@ Behaviour that changes for existing installations:
 - A start given as `HH:MM` that is the current minute means now. Before, it meant tomorrow.
 - flexd answers at `/mcp` for agents ([guide](docs/clients/agents.md)), behind the same token and host checks as
   the REST API.
+
+- A demand can carry `course_w`, the watts it draws whatever anybody plans, in equal parts from `window_start` to
+  `deadline`. `steady: true` is for a client that asks only every few minutes: a new plan does not change the step
+  that begins, unless there is no other way. flexd uses both for evcc.
 
 New, and nothing changes until you use it: `fixed_loads`, `solve_without_demands`, `evcc_optimizer`,
 `devices`, `power_groups`, `api_token`. Every setting that is a single value has an environment name now.

@@ -5,10 +5,12 @@ mutator (refresh/updated_at). validate_assignment is deliberately off — see
 the registry for the write discipline.
 """
 
-from datetime import UTC, datetime
-from typing import Literal
+import math
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Literal
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -50,6 +52,24 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def on_grid(
+    powers: list[float], entry: timedelta, step: timedelta, offset: timedelta
+) -> list[float]:
+    """Mean watts per grid step of a course with `entry` per value that begins `offset`
+    after the start of the first step. The energy stays the same; the outer steps may be
+    partly idle. A negative offset leaves out what lies before the first step."""
+    count = math.ceil((offset + entry * len(powers)) / step - 1e-9)
+    out = [0.0] * max(0, count)
+    for i, watts in enumerate(powers):
+        begin, end = offset + i * entry, offset + (i + 1) * entry
+        for k in range(max(0, int(begin / step)), len(out)):
+            overlap = min(end, (k + 1) * step) - max(begin, k * step)
+            if overlap <= timedelta(0):
+                break
+            out[k] += watts * (overlap / step)
+    return out
+
+
 class Demand(BaseModel):
     # a typo'd field (p_min_watt) must be a 422, not a silent no-op. Registry
     # files are dumped from this model, so a reload only ever sees known fields.
@@ -73,6 +93,16 @@ class Demand(BaseModel):
     # slot in EMHASS, remaining energy rounded UP to whole timesteps. True: the device
     # modulates -> continuous power, fractional hours are fine.
     modulating: bool = False
+    # what it draws whatever anybody plans, in equal parts from window_start to deadline:
+    # EMHASS plans the house around it
+    course_w: list[Annotated[float, Field(ge=0, le=MAX_POWER_W)]] | None = Field(
+        default=None, min_length=1, max_length=1440
+    )
+    # dated windows in which it must not draw power
+    quiet: list[tuple[AwareDatetime, AwareDatetime]] = []
+    # its controller learns of a new plan only minutes later: the step that begins stays as
+    # it was planned, else the device starts and stops at every new solution of equal cost
+    steady: bool = False
     current_power_w: float = Field(default=0, ge=0, le=MAX_POWER_W, allow_inf_nan=False)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
@@ -103,6 +133,10 @@ class Demand(BaseModel):
             raise ValueError("window_start must be before deadline")
         if self.p_min_w > self.nominal_power_w:
             raise ValueError("p_min_w must not exceed nominal_power_w")
+        if self.course_w is not None and (
+            self.window_start is None or max(self.course_w) > self.nominal_power_w
+        ):
+            raise ValueError("course_w needs window_start and at most nominal_power_w")
         persisted = bool(info.context and info.context.get("persisted"))
         if not persisted:
             # a stored field that changes nothing is a promise nobody keeps
@@ -139,9 +173,23 @@ class Demand(BaseModel):
         return self
 
     @property
+    def unused(self) -> set[str]:
+        """Fields a file need not name, so that a version before them can still read it."""
+        return {k for k in ("course_w", "quiet", "steady") if not getattr(self, k)}
+
+    @property
     def power(self) -> tuple:
         """What the device can draw; a plan made for another answer is no plan for it."""
-        return self.nominal_power_w, self.p_min_w, self.modulating, self.interruptible
+        limits = self.nominal_power_w, self.p_min_w, self.modulating
+        return *limits, self.interruptible, self.course_w
+
+    def course_from(self, origin: datetime, step: timedelta) -> list[float]:
+        """Mean watts of the fixed course per step from `origin` on; empty when it is over
+        or there is none."""
+        if self.course_w is None:
+            return []
+        entry = (self.deadline - self.window_start) / len(self.course_w)
+        return on_grid(self.course_w, entry, step, self.window_start - origin)
 
     def prolongs(self, other: "Demand | None") -> bool:
         """The same demand, at most with more time to live: nothing to plan anew."""

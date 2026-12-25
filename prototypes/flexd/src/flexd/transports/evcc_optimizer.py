@@ -1,48 +1,63 @@
-"""evcc optimizer backend (spike, off by default).
+"""flexd as evcc's optimizer (off by default; docs/evcc.md).
 
 evcc posts its charging problem to `$OPTIMIZER_URI/optimize/charge-schedule` every five
-minutes and, at `optimizerAutomatic: full`, executes the answer. This router answers
-from flexd's adopted EMHASS plan:
+minutes and, at `optimizerAutomatic: full`, executes the answer. This router answers from
+flexd's adopted EMHASS plan:
 
-- a car with a goal (`s_goal`) or a forced charge (`p_demand`) becomes the demand
-  `evcc-<index>`: a modulating load with evcc's minimum power, E1's choice for cars that
-  only charge;
+- what evcc charges anyway (`p_demand`: mode now, always charge) becomes the demand
+  `evcc-<index>-forced` with a fixed course: EMHASS plans around it;
+- a goal (`s_goal`) becomes the demand `evcc-<index>` for the energy that is still missing
+  then, a modulating load with evcc's minimum power;
 - a car without either gets "no charge". evcc then runs its own PV surplus loop, so the
   open surplus tier needs no EMHASS load;
 - a house battery is never planned from evcc's view. Its entry is filled from EMHASS's
-  battery columns, so evcc shows the plan that is really followed.
+  battery columns, so evcc shows the plan that is really followed. When evcc could command
+  one, there is no answer: a battery has one controller.
 
-A solve runs only when a car's task changed or the plan is not usable. Every other call
-is read from the adopted plan, which flexd renews on its own grid.
+A solve runs only when a car's task changed or the plan is not usable. Every other call is
+read from the adopted plan, which flexd renews on its own grid.
 
-Mapping table and what gets lost: docs/roadmap/E2-evcc-optimizer-backend.md.
+Mapping table and what gets lost: audits/2026-12-22-evcc-optimizer-backend.md.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from itertools import accumulate
+from itertools import accumulate, zip_longest
 
+import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from flexd.actions import FAILED, Actions
-from flexd.errors import Refused
+from flexd.config import without_secrets
+from flexd.errors import Refused, Unknown
 from flexd.models import Demand
 from flexd.plan_check import OFF_BELOW_W
 from flexd.plan_view import overlap_wh
+from flexd.scheduler import Outdated
 
 log = logging.getLogger(__name__)
 
 SOURCE = "evcc"
 EVCC_SLOT_S = 900
-# evcc calls every 5 minutes, but not at all once the last car is gone and it has no
-# house battery: the demand must age out by itself
-DEMAND_TTL = timedelta(minutes=15)
+EVCC_SLOT = timedelta(seconds=EVCC_SLOT_S)
+# evcc calls every 5 minutes, every 15 while it only watches (automatic control off), and
+# not at all once the last car is gone and it has no house battery: the demand must age
+# out by itself, but not between two calls
+DEMAND_TTL = timedelta(minutes=20)
+PRICE_SLACK = 0.02
+COMMANDED = (
+    "evcc can command the house battery {}; EMHASS is its only controller. Use a "
+    "battery meter without batterymode in evcc"
+)
 # a car whose missing energy moves by more than its charging explains has a new task
 ENERGY_SLACK_WH = 500.0
+# a course that differs by more than this in a slot is another one
+COURSE_SLACK_W = 500.0
 
 
 class Battery(BaseModel):
@@ -107,30 +122,69 @@ def slot_edges(dt: list[int], now: datetime) -> list[datetime]:
     return [start + timedelta(seconds=s) for s in accumulate(dt, initial=0)]
 
 
-def car_task(car: Battery, edges: list[datetime], eta_c: float) -> dict | None:
-    """The Demand fields a car asks for, None when it asks for nothing."""
-    if car.c_max <= 0:
+def forced_watts(car: Battery, edges: list[datetime]) -> list[float]:
+    """What the car charges per slot whatever anybody plans."""
+    given = car.p_demand or [0.0] * (len(edges) - 1)
+    return [
+        wh / ((b - a) / timedelta(hours=1)) for wh, a, b in zip(given, edges, edges[1:])
+    ]
+
+
+def forced_task(car: Battery, edges: list[datetime]) -> dict | None:
+    """The Demand fields of that."""
+    watts = forced_watts(car, edges)
+    while watts and watts[-1] < OFF_BELOW_W:
+        watts.pop()
+    if not watts:
         return None
+    return {
+        "course_w": watts,
+        "nominal_power_w": max(watts),
+        "energy_target_wh": sum(car.p_demand[: len(watts)]),
+        # evcc shortens its first slot to what is left of the quarter hour
+        "window_start": edges[1] - EVCC_SLOT,
+        "deadline": edges[len(watts)],
+    }
+
+
+def goal_task(car: Battery, edges: list[datetime], eta_c: float) -> dict | None:
+    """The Demand fields of a goal that needs more than what is forced."""
     goals = [i for i, wh in enumerate(car.s_goal or []) if wh > car.s_initial]
-    forced = [i for i, wh in enumerate(car.p_demand or []) if wh > 0]
-    if goals:
-        # the next open goal only; EMHASS gets the later ones once this one is reached
-        i = goals[0]
-        energy = (car.s_goal[i] - car.s_initial) / eta_c
-        task = {"nominal_power_w": car.c_max, "p_min_w": min(car.c_min, car.c_max)}
-        task |= {"deadline": edges[i + 1]}
-    elif forced:
-        # evcc charges anyway (mode now, always charge): the plan has to know about it
-        energy = sum(car.p_demand)
-        hours = [(b - a).total_seconds() / 3600 for a, b in zip(edges, edges[1:])]
-        power = min(car.c_max, max(car.p_demand[i] / hours[i] for i in forced))
-        task = {"nominal_power_w": power, "p_min_w": min(car.c_min, power)}
-        task |= {"deadline": edges[forced[-1] + 1]}
-        if forced[0] > 0:
-            task["window_start"] = edges[forced[0]]
-    else:
+    if not goals:
         return None
-    return {**task, "energy_target_wh": energy} if energy > 0 else None
+    # the next open goal only; EMHASS gets the later ones once this one is reached
+    end = goals[0] + 1
+    energy = (car.s_goal[end - 1] - car.s_initial) / eta_c
+    energy -= sum((car.p_demand or [])[:end])
+    forced = forced_watts(car, edges)[:end]
+    if min(forced) < OFF_BELOW_W:
+        # forced at times (a price limit): the goal gets the slots between them
+        room, least = car.c_max, min(car.c_min, car.c_max)
+        open_slots = [w < OFF_BELOW_W for w in forced]
+    else:
+        # always charge: any power on top will do, as much as every slot has left
+        left = [car.c_max - w for w in forced]
+        open_slots = [w >= OFF_BELOW_W for w in left]
+        room, least = min([w for w in left if w >= OFF_BELOW_W], default=0.0), 0.0
+    if energy <= 0 or room < OFF_BELOW_W:
+        return None
+    slots = zip(edges, edges[1:], open_slots)
+    return {
+        "nominal_power_w": room,
+        "p_min_w": least,
+        "deadline": edges[end],
+        "energy_target_wh": energy,
+        "quiet": [(a, b) for a, b, is_open in slots if not is_open],
+    }
+
+
+def same_course(before: list[float], after: list[float]) -> bool:
+    """evcc describes the same course with every call. Only where it ends moves a little
+    with the car's SoC."""
+    gaps = [abs(a - b) for a, b in zip_longest(before, after, fillvalue=0.0)]
+    end = gaps.pop() if len(gaps) > 1 else 0.0
+    slot_h = EVCC_SLOT / timedelta(hours=1)
+    return max(gaps, default=0.0) <= COURSE_SLACK_W and end * slot_h <= ENERGY_SLACK_WH
 
 
 class PlanSeries:
@@ -171,6 +225,63 @@ class PlanSeries:
         return self._starts[-1] + self._step
 
 
+class EvccState:
+    """Can evcc command a house battery? Its request does not say; its state does. It is
+    read for every request, because evcc can be set up anew at any time."""
+
+    def __init__(self, url: str | None):
+        self._url = url
+
+    async def _read(self, url: str) -> dict:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(f"{url}/api/state")
+            resp.raise_for_status()
+            body = resp.json()
+        return body.get("result", body)
+
+    async def refusal(self, caller: str, has_battery: bool) -> str | None:
+        """Why evcc gets no answer, None when all is well."""
+        host = f"[{caller}]" if ":" in caller else caller
+        url = (self._url or f"http://{host}:7070").rstrip("/")
+        try:
+            battery = (await self._read(url)).get("battery") or {}
+            devices = battery.get("devices") or []
+            controlled = [str(d.get("name")) for d in devices if d.get("controllable")]
+            why = None if devices else "it names none"
+        except (httpx.HTTPError, ValueError, AttributeError, TypeError) as exc:
+            controlled, why = [], type(exc).__name__
+        if controlled:
+            return COMMANDED.format(", ".join(controlled))
+        if why and has_battery:
+            return (
+                f"flexd cannot see at {without_secrets(url)}/api/state whether evcc "
+                f"controls the house battery ({why}); set evcc_optimizer.evcc_url"
+            )
+        return None
+
+
+def compare_tariffs(ts: TimeSeries, edges: list[datetime], prices) -> str:
+    """ "same", or what is wrong. evcc charges through a stop of one slot when its own price
+    is not higher there, so both have to know the same prices. `prices`: (start, end, per
+    kWh) of the plan."""
+    both = []
+    known = [(a, b, 1.0) for a, b, _ in prices]
+    for a, b, theirs in zip(edges, edges[1:], ts.p_N):
+        if hours := overlap_wh(known, a, b):
+            both.append((a, theirs * 1000, overlap_wh(prices, a, b) / hours))
+    if not both:
+        return "not compared: the plan names no prices"
+    off = [p for p in both if abs(p[1] - p[2]) > PRICE_SLACK * max(abs(p[2]), 0.01)]
+    if not off:
+        return "same"
+    at, theirs, ours = off[0]
+    return (
+        f"evcc and EMHASS reckon with different prices in {len(off)} of {len(both)} "
+        f"slots, first at {at.isoformat(timespec='minutes')}: {theirs:.3f} in evcc, "
+        f"{ours:.3f} in EMHASS. evcc then ignores short stops of the plan"
+    )
+
+
 def car_result(car: Battery, wh: list[float], eta_c: float) -> dict:
     soc = [min(car.s_initial + e * eta_c, car.s_max) for e in accumulate(wh)]
     return {
@@ -187,12 +298,11 @@ def house_results(
     number of batteries, else the total split by capacity. Idle without a plan."""
     slots = list(zip(edges, edges[1:]))
     capacity = [b.s_capacity or b.s_max for b in houses]
-    pairs = [
-        (f"P_batt_{k}", f"SOC_opt_{k}", 1.0)
-        for k in range(len(houses))
-        if series and series.has(f"SOC_opt_{k}")
-    ]
-    if len(pairs) != len(houses) or (series and series.has(f"SOC_opt_{len(houses)}")):
+    each = [(f"P_batt_{k}", f"SOC_opt_{k}", 1.0) for k in range(len(houses))]
+    same = series is not None and not series.has(f"SOC_opt_{len(houses)}")
+    if same and all(series.has(soc) for _, soc, _ in each):
+        pairs = each
+    else:
         pairs = [("P_batt", "SOC_opt", c / (sum(capacity) or 1)) for c in capacity]
     results = []
     for b, cap, (power, state, share) in zip(houses, capacity, pairs):
@@ -232,48 +342,64 @@ def grid_wh(
 
 
 class EvccOptimizer:
-    def __init__(self, actions: Actions, *, horizon: timedelta):
+    def __init__(self, actions: Actions, *, horizon: timedelta, evcc: EvccState):
         self._actions, self._clock = actions, actions.clock
         self._registry, self._view = actions.registry, actions.view
         self._scheduler = actions.scheduler
+        self._evcc = evcc
         self._horizon = horizon  # what EMHASS plans ahead
-        self._solved: dict[str, tuple] = {}  # demand id -> the task its slot answers
-        # demand id -> (time, missing Wh) of the last answered call
-        self._missing: dict[str, tuple[datetime, float]] = {}
+        # when the last answered call came, and the Wh each goal was missing then
+        self._last: tuple[datetime, dict[str, float]] = datetime.min, {}
         # register, solve and read belong together: a second request in between would
         # change the demand the first one waits for
         self._lock = asyncio.Lock()
+        self.status: dict = {"last_request": None}
 
-    async def answer(self, req: OptimizationInput) -> dict:
+    async def answer(self, req: OptimizationInput, caller: str) -> dict:
         async with self._lock:
-            return await self._answer(req)
+            now = self._clock()
+            tariff = self.status.get("tariff", "not compared yet")
+            self.status = {"last_request": now, "problem": None, "tariff": tariff}
+            try:
+                return await self._answer(req, caller, now)
+            except NoAnswer as exc:
+                self.status["problem"] = str(exc)
+                raise
 
-    async def _answer(self, req: OptimizationInput) -> dict:
+    async def _answer(self, req: OptimizationInput, caller: str, now: datetime) -> dict:
         houses = [b for b in req.batteries if b.is_house]
         if any(b.charge_from_grid or b.discharge_to_grid for b in houses):
+            raise NoAnswer(COMMANDED.format("in this request"))
+        if refusal := await self._evcc.refusal(caller, bool(houses)):
+            raise NoAnswer(refusal)
+        if self._view.timestep > EVCC_SLOT:
             raise NoAnswer(
-                "evcc can command this house battery; EMHASS is its only controller. "
-                "Use a battery meter without batterymode in evcc"
+                "evcc decides every 15 minutes; EMHASS's optimization_time_step must not "
+                "be longer"
             )
-        now = self._clock()
         edges = slot_edges(req.time_series.dt, now)
-        tasks = {
-            f"{SOURCE}-{i}": task
-            for i, b in enumerate(req.batteries)
-            if not b.is_house and (task := car_task(b, edges, b.eta_c or req.eta_c))
+        cars = {
+            f"{SOURCE}-{i}": b for i, b in enumerate(req.batteries) if not b.is_house
         }
-        missing = {k: t["energy_target_wh"] for k, t in tasks.items()}
-        self._leave_for_later(tasks, now)
+        goals, forced = {}, {}
+        for car, b in cars.items():
+            if task := goal_task(b, edges, b.eta_c or req.eta_c):
+                goals[car] = task
+            if task := forced_task(b, edges):
+                forced[f"{car}-forced"] = task
+        self.status["cars"] = [self._car_status(car, goals, forced) for car in cars]
+        missing = {k: t["energy_target_wh"] for k, t in goals.items()}
+        self._leave_for_later(goals, now)
+        tasks = goals | forced
         self._withdraw_except(set(tasks))
-        if self._changed(missing, tasks, now):
-            self._solved = {}
-        await self._plan(tasks, now)
-        self._missing = {k: (now, wh) for k, wh in missing.items()}
+        await self._plan(tasks, missing, now)
+        self._last = now, missing
 
         series = None
         if self._view.usable(now=self._clock()):
             series = PlanSeries(self._view.records(), self._view.timestep)
-        elif tasks:
+            self._compare_tariffs(req.time_series, edges)
+        elif goals or forced:
             raise NoAnswer("the last EMHASS plan is too old to be used")
         slots = list(zip(edges, edges[1:]))
         house = iter(house_results(houses, series, edges))
@@ -282,12 +408,15 @@ class EvccOptimizer:
             if b.is_house:
                 batteries.append(next(house))
                 continue
-            wh = [0.0] * len(slots)
-            if f"{SOURCE}-{i}" in tasks:
-                steps = [s[:3] for s in self._view.intervals(f"{SOURCE}-{i}")]
-                wh = [overlap_wh(steps, *s) for s in slots]
-                floor = [OFF_BELOW_W * dt / 3600 for dt in req.time_series.dt]
-                wh = [e if e > f else 0.0 for e, f in zip(wh, floor)]
+            car = f"{SOURCE}-{i}"
+            steps = [s[:3] for s in self._view.intervals(car)] if car in goals else []
+            wh = [
+                forced_wh + overlap_wh(steps, *slot)
+                for forced_wh, slot in zip(b.p_demand or [0.0] * len(slots), slots)
+            ]
+            hours = [dt / 3600 for dt in req.time_series.dt]
+            wh = [min(e, b.c_max * h) for e, h in zip(wh, hours)]
+            wh = [e if e > OFF_BELOW_W * h else 0.0 for e, h in zip(wh, hours)]
             batteries.append(car_result(b, wh, b.eta_c or req.eta_c))
         net = grid_wh(req, series, edges)
         imported, exported = [max(0.0, e) for e in net], [max(0.0, -e) for e in net]
@@ -310,6 +439,26 @@ class EvccOptimizer:
             "grid_export_overshoot": [0.0] * len(net),
         }
 
+    @staticmethod
+    def _car_status(car: str, goals: dict, forced: dict) -> dict:
+        goal, runs = goals.get(car), forced.get(f"{car}-forced")
+        return {
+            "id": car,
+            "goal": goal
+            and {
+                "energy_wh": round(goal["energy_target_wh"]),
+                "ready_by": goal["deadline"],
+            },
+            "forced_until": runs and runs["deadline"],
+        }
+
+    def _compare_tariffs(self, ts: TimeSeries, edges: list[datetime]) -> None:
+        prices = self._view.column("unit_load_cost", self._clock())
+        found = compare_tariffs(ts, edges, prices)
+        if found not in ("same", self.status["tariff"]):
+            log.warning("evcc optimizer: prices: %s", found)
+        self.status["tariff"] = found
+
     def _leave_for_later(self, tasks: dict[str, dict], now: datetime) -> None:
         """A goal after EMHASS's horizon: ask only for what the time after it cannot
         deliver. evcc does the same at the end of its own horizon (applyPlanGoal)."""
@@ -322,82 +471,111 @@ class EvccOptimizer:
             ):
                 del tasks[demand_id]
 
-    def _changed(self, missing: dict, tasks: dict, now: datetime) -> bool:
-        """The ids are positions: another car can move up to one, and a goal can change
-        while its time stays. Both show as energy that charging does not explain."""
-        for demand_id, task in tasks.items():
-            if demand_id not in self._missing:
-                continue
-            then, before = self._missing[demand_id]
-            charged = task["nominal_power_w"] * (now - then).total_seconds() / 3600
-            moved = before - missing[demand_id]
-            if not -ENERGY_SLACK_WH <= moved <= charged + ENERGY_SLACK_WH:
-                return True
-        return False
+    def _goes_on(self, known: Demand, new: Demand, missing: dict, now) -> bool:
+        """Is this the task it was at the last call, a little later?"""
+        if new.course_w:
+            origin = new.window_start
+            ahead = self._horizon // EVCC_SLOT
+            courses = (d.course_from(origin, EVCC_SLOT) for d in (known, new))
+            return same_course(*(c[:ahead] for c in courses))
+
+        def limits(d: Demand) -> tuple:
+            quiet = [end for _, end in d.quiet if end > now]
+            return d.deadline, round(d.nominal_power_w), round(d.p_min_w), quiet
+
+        # The ids are positions: another car can move up to one, and a goal can change
+        # while its time stays. Both show as energy that charging does not explain.
+        then, before = self._last
+        if limits(known) != limits(new) or new.id not in before:
+            return False
+        charged = new.nominal_power_w * (now - then).total_seconds() / 3600
+        moved = before[new.id] - missing[new.id]
+        return -ENERGY_SLACK_WH <= moved <= charged + ENERGY_SLACK_WH
 
     def _withdraw_except(self, keep: set[str]) -> None:
-        gone = [
-            d.id
-            for d in self._registry.list_active(now=self._clock())
-            if d.source == SOURCE and d.id not in keep
-        ]
-        for demand_id in gone:
-            self._solved.pop(demand_id, None)
-            self._actions.withdraw(demand_id, SOURCE)
+        for demand in self._registry.list_active(now=self._clock()):
+            if demand.source == SOURCE and demand.id not in keep:
+                self._withdraw(demand.id)
 
-    async def _plan(self, tasks: dict[str, dict], now: datetime) -> None:
+    def _withdraw(self, demand_id: str, **how) -> None:
+        with contextlib.suppress(Unknown):  # somebody else was faster
+            self._actions.withdraw(demand_id, SOURCE, **how)
+
+    def _register(self, tasks: dict[str, dict], missing: dict, now: datetime) -> None:
+        """A task that is not the one before is a new run: its revision tells the plans
+        for the two apart."""
+        for demand_id, task in tasks.items():
+            new = Demand(
+                id=demand_id,
+                source=SOURCE,
+                type="ev",
+                modulating=True,
+                steady=True,
+                expires_at=now + DEMAND_TTL,
+                **task,
+            )
+            known = self._registry.get(demand_id)
+            if known is not None and known.expires_at > now:
+                if not self._goes_on(known, new, missing, now):
+                    self._withdraw(demand_id, tell_mqtt=False)
+                elif new.course_w:
+                    new = known.model_copy(update={"expires_at": new.expires_at})
+            self._registry.upsert(new, now=now)
+
+    def _answered(self, ids, now: datetime) -> bool:
+        """Is the adopted plan made for these tasks, as the registry knows them now?"""
+        for demand_id in ids:
+            demand = self._registry.get(demand_id)
+            view = self._view.demand_view(demand_id, now)
+            if demand is None or view is None or view.revision != demand.revision:
+                return False
+        return self._view.usable(now)
+
+    async def _plan(self, tasks: dict[str, dict], missing: dict, now: datetime) -> None:
         """Register the tasks; return only when the adopted plan answers all of them."""
         if not tasks:
             return
-        wanted = {}
         try:
-            for demand_id, task in tasks.items():
-                demand = self._registry.upsert(
-                    Demand(
-                        id=demand_id,
-                        source=SOURCE,
-                        type="ev",
-                        modulating=True,
-                        expires_at=now + DEMAND_TTL,
-                        **task,
-                    ),
-                    now=now,
-                )
-                # the energy shrinks with every call while the car charges: no new task
-                wanted[demand_id] = (
-                    demand.revision,
-                    demand.deadline,
-                    demand.window_start,
-                    round(demand.nominal_power_w),
-                    round(demand.p_min_w),
-                )
+            self._register(tasks, missing, now)
         except Refused as exc:
+            self._withdraw_except(set())  # half a request is none
             raise NoAnswer(str(exc)) from exc
-        answered = (
-            wanted == self._solved
-            and self._view.usable(now)
-            and set(wanted) <= self._view.mapped_ids()
-        )
-        if answered and self._scheduler.last_result == "ok":
+        before = self._answered(tasks, now)
+        if before and self._scheduler.last_result == "ok":
             return
         result = await self._scheduler.run_once()
-        if result == "ok" and set(wanted) <= self._view.mapped_ids():
-            self._solved = wanted
+        if isinstance(self._scheduler.last_error, Outdated):
+            # a machine was announced meanwhile: that says nothing about the car
+            result = await self._scheduler.run_once()
+        if result == "ok" and self._answered(tasks, self._clock()):
             return
-        if answered and result in FAILED:
+        if before and result in FAILED:
             return  # the plan before solved exactly these tasks; same rule everywhere
-        self._solved = {}
-        if result == "rejected":
-            # one impossible car must not cost the rest of the house its plan
-            for demand_id in tasks:
-                self._actions.withdraw(demand_id, SOURCE)
         reason = self._scheduler.last_reason
+        if result == "ok":
+            result = "somebody withdrew the car while EMHASS was planning"
+        elif result == "rejected" and not isinstance(
+            self._scheduler.last_error, Outdated
+        ):
+            # One impossible car must not cost the rest of the house its plan. What is
+            # charged anyway stays in it for as long as it fits.
+            for demand_id in sorted(tasks, key=lambda i: "course_w" in tasks[i]):
+                self._withdraw(demand_id)
+                if await self._scheduler.run_once() != "rejected":
+                    break
         raise NoAnswer(f"no EMHASS plan: {result}" + (f" ({reason})" if reason else ""))
 
 
-def create_evcc_router(actions: Actions, *, horizon: timedelta) -> APIRouter:
+def create_evcc_router(
+    actions: Actions, *, horizon: timedelta, evcc: EvccState
+) -> APIRouter:
     router = APIRouter()
-    optimizer = EvccOptimizer(actions, horizon=horizon)
+    optimizer = EvccOptimizer(actions, horizon=horizon, evcc=evcc)
+
+    @router.get("/api/v1/evcc")
+    def status():
+        """What evcc asked for last, and what stands in the way."""
+        return optimizer.status
 
     @router.post("/optimize/charge-schedule")
     async def charge_schedule(request: Request):
@@ -414,7 +592,8 @@ def create_evcc_router(actions: Actions, *, horizon: timedelta) -> APIRouter:
         except ValueError:
             return JSONResponse({"message": "body is not valid JSON"}, 400)
         try:
-            return await optimizer.answer(req)
+            caller = request.client.host if request.client else "localhost"
+            return await optimizer.answer(req, caller)
         except NoAnswer as exc:
             log.warning("evcc optimizer: %s", exc)
             return JSONResponse({"message": str(exc)}, 500)

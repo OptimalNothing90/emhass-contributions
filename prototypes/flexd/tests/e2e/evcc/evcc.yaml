@@ -1,4 +1,5 @@
-# Simulated evcc for the optimizer-backend run. All devices are read from sim.py.
+# Simulated evcc for the optimizer-backend runs. All devices are read from sim.py;
+# run.py adds a second car or phase switching and takes the battery away.
 interval: 10s
 log: info
 levels:
@@ -27,22 +28,22 @@ meters:
     capacity: 10
   - name: wallbox-meter
     type: custom
-    power: {source: http, uri: "http://sim:9000/state", jq: .car_w}
+    power: {source: http, uri: "http://sim:9000/state", jq: ".cars[0].w"}
 
 chargers:
   - name: wallbox
     type: custom
-    status: {source: http, uri: "http://sim:9000/state", jq: .status}
-    enabled: {source: http, uri: "http://sim:9000/state", jq: .enabled}
-    enable: {source: http, uri: "http://sim:9000/set?enable=${enable}"}
-    maxcurrent: {source: http, uri: "http://sim:9000/set?current=${maxcurrent}"}
+    status: {source: http, uri: "http://sim:9000/state", jq: ".cars[0].status"}
+    enabled: {source: http, uri: "http://sim:9000/state", jq: ".cars[0].enabled"}
+    enable: {source: http, uri: "http://sim:9000/set?car=0&enable=${enable}"}
+    maxcurrent: {source: http, uri: "http://sim:9000/set?car=0&current=${maxcurrent}"}
 
 vehicles:
   - name: car
     title: Car
     type: custom
     capacity: 60
-    soc: {source: http, uri: "http://sim:9000/state", jq: .car_soc}
+    soc: {source: http, uri: "http://sim:9000/state", jq: ".cars[0].soc"}
   - name: nosoc
     title: Car without SoC
     type: template

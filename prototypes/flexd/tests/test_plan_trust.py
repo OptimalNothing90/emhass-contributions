@@ -450,6 +450,8 @@ def test_current_power_counts_inside_the_window_only():
         (100, 2000, 0),  # 350 Wh planned, the first step alone would take 1000
         (1100, 1500, 1500),  # 350 Wh left over, one step at minimum power
         (1050, 1500, 0),  # 300 Wh left over, less than such a step
+        (1099, 1500, 1498),  # only rounding is in the way
+        (1002, 2000, 2000),  # what is left is nothing
         (1000, 2000, 2000),
         (1700, 2000, 2000),
     ],

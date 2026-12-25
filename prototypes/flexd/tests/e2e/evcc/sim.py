@@ -1,10 +1,10 @@
-"""Simulated house, charger and car for the evcc optimizer-backend run. Stdlib only.
+"""Simulated house, chargers and cars for the evcc optimizer-backend runs. Stdlib only.
 
 One physical state that both sides read: evcc through its `custom` http devices, flexd
 through its runtime params provider. Everything is synthetic.
 
-GET  /state                       meters, charger and car, as evcc.yaml reads them
-GET  /set?enable=1&current=16     charger commands from evcc; also plug, soc_known, car_soc
+GET  /state                       meters, chargers and cars, as evcc.yaml reads them
+GET  /set?car=0&enable=1&current=16   charger commands from evcc; also phases, plug
 GET  /tariff                      grid prices, a list of {start, end, value}
 GET  /params                      flexd runtime params document for the current grid step
 POST /record/optimize/charge-schedule   stores the body under /out, answers 500
@@ -15,6 +15,7 @@ charge and stop slots without waiting for the night. --evcc-cheap names slots th
 evcc sees, at an even lower price: its own planner would charge there first, so a charger
 that starts in the --cheap slots follows EMHASS. The gaps must cost evcc more than the next
 charge slot, or it charges through a gap of one slot (optimizerPlanGap).
+Sun: --pv is what everybody forecasts, --pv-real what a slot brings instead.
 """
 
 import argparse
@@ -29,7 +30,8 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlparse
 
 SLOT = 900
-VOLT_3P = 690.0
+HORIZON = 48  # as in flexd.yaml
+VOLT = 230.0
 CAR_WH, CAR_ETA = 60_000.0, 0.9
 BATT_WH, BATT_ETA, BATT_W = 10_000.0, 0.95, 5_000.0
 LOAD_W = 400.0
@@ -43,11 +45,13 @@ ap.add_argument(
     "--cheap", default="2,3,6,7,20-40", help="cheap slots, offset from start"
 )
 ap.add_argument("--evcc-cheap", default="", help="slots only evcc sees as cheapest")
-ap.add_argument("--horizon", type=int, default=48)
-ap.add_argument("--out", default="/out")
+ap.add_argument("--pv", default="", help="watts per slot from the start of the run")
+ap.add_argument("--pv-real", default="", help="slot=watts where the forecast is wrong")
+ap.add_argument("--cars", type=int, default=1)
+ap.add_argument("--battery", type=int, default=1)
 args = ap.parse_args()
 
-OUT = Path(args.out)
+OUT = Path("/out")
 T0 = int(time.time()) // SLOT * SLOT
 
 
@@ -60,21 +64,26 @@ def slots(text: str) -> set[int]:
 
 
 cheap, evcc_cheap = slots(args.cheap), slots(args.evcc_cheap)
+pv = dict(enumerate(map(float, filter(None, args.pv.split(",")))))
+pv_real = pv | {
+    int(k): float(v)
+    for k, v in (p.split("=") for p in filter(None, args.pv_real.split(",")))
+}
 
 lock = threading.Lock()
-s = {
-    "plug": 0,
-    "enable": 0,
-    "current": 0.0,
-    "car_soc": 40.0,
-    "soc_known": 1,
-    "charged_wh": 0.0,
-    "batt_soc": 50.0,
-    "batt_w": 0.0,
-    "car_w": 0.0,
-    "scenario": "",
-}
-planned = {"batt_w": 0.0, "car_w": None, "state": "-"}
+cars = [
+    {
+        "plug": 0,
+        "enable": 0,
+        "current": 0.0,
+        "phases": 3,
+        "soc": 40.0,
+        "w": 0.0,
+    }
+    for _ in range(args.cars)
+]
+house = {"batt_soc": 50.0, "batt_w": 0.0, "scenario": ""}
+planned = {"batt_w": 0.0, "state": "-"}
 
 
 def iso(ts: float) -> str:
@@ -89,6 +98,15 @@ def evcc_price(ts: float) -> float:
     return EVCC_CHEAP if (int(ts) - T0) // SLOT in evcc_cheap else price(ts)
 
 
+def sun(ts: float, course: dict[int, float]) -> float:
+    return course.get((int(ts) - T0) // SLOT, 0.0)
+
+
+def grid_w() -> float:
+    used = LOAD_W + sum(c["w"] for c in cars)
+    return used - house["batt_w"] - sun(time.time(), pv_real)
+
+
 def physics() -> None:
     last = time.time()
     while True:
@@ -96,19 +114,21 @@ def physics() -> None:
         now = time.time()
         dt_h, last = (now - last) / 3600, now
         with lock:
-            charging = (
-                s["plug"] and s["enable"] and s["current"] >= 6 and s["car_soc"] < 100
-            )
-            s["car_w"] = min(s["current"], 16.0) * VOLT_3P if charging else 0.0
-            s["car_soc"] += s["car_w"] * dt_h * CAR_ETA / CAR_WH * 100
-            s["charged_wh"] += s["car_w"] * dt_h
+            for c in cars:
+                on = c["plug"] and c["enable"] and c["current"] >= 6 and c["soc"] < 100
+                c["w"] = min(c["current"], 16.0) * VOLT * c["phases"] if on else 0.0
+                c["soc"] += c["w"] * dt_h * CAR_ETA / CAR_WH * 100
+            if not args.battery:
+                continue
             # the battery has one controller: the EMHASS plan, never evcc
             w = max(-BATT_W, min(BATT_W, planned["batt_w"]))
-            if (w > 0 and s["batt_soc"] <= 10) or (w < 0 and s["batt_soc"] >= 100):
+            if (w > 0 and house["batt_soc"] <= 10) or (
+                w < 0 and house["batt_soc"] >= 100
+            ):
                 w = 0.0
-            s["batt_w"] = w
+            house["batt_w"] = w
             flow = w / BATT_ETA if w > 0 else w * BATT_ETA
-            s["batt_soc"] -= flow * dt_h / BATT_WH * 100
+            house["batt_soc"] -= flow * dt_h / BATT_WH * 100
 
 
 def fetch(path: str) -> dict:
@@ -119,14 +139,16 @@ def fetch(path: str) -> dict:
 def follow_plan() -> None:
     """Every 10 s: read flexd's plan, move the battery along, write one log line."""
     log = OUT / "sim-log.csv"
-    log.write_text(
-        "time,slot,price,plugged,enabled,current_a,car_w,car_soc,batt_w,batt_soc,"
-        "grid_w,plan_car_w,plan_batt_w,plan_state\n",
-        encoding="utf-8",
-    )
+    names = [
+        f"{n}{i}"
+        for i in range(args.cars)
+        for n in ("plug", "amps", "phases", "w", "soc", "plan_w")
+    ]
+    head = ["time", "slot", "price", "pv_w", "batt_w", "batt_soc", "grid_w", "state"]
+    log.write_text(",".join(head + names) + "\n", encoding="utf-8")
     while True:
         now = time.time()
-        car = None
+        setpoints: list[float | None] = [None] * args.cars
         try:
             plan = fetch("/api/v1/plan")
             recs = plan.get("plan") or []
@@ -135,60 +157,79 @@ def follow_plan() -> None:
                 for r in recs
                 if datetime.fromisoformat(r["timestamp"]).timestamp() <= now
             ]
-            rec = past[-1] if past else (recs[0] if recs else {})
-            planned.update(
-                batt_w=float(rec.get("P_batt", 0)), state=plan["flexd_meta"]["state"]
-            )
-            car = fetch("/api/v1/plan/demands/evcc-0")["setpoint_w"]
-        except urllib.error.HTTPError:
-            car = None  # no such demand
+            planned["state"] = plan["flexd_meta"]["state"]
+            if past:  # until a new plan begins, the battery goes on as before
+                planned["batt_w"] = float(past[-1].get("P_batt", 0))
+            for i in range(args.cars):
+                for demand in (f"evcc-{i}", f"evcc-{i}-forced"):
+                    try:
+                        found = fetch(f"/api/v1/plan/demands/{demand}")
+                    except urllib.error.HTTPError:
+                        continue  # no such demand
+                    setpoints[i] = (setpoints[i] or 0) + found["setpoint_w"]
         except Exception as exc:  # flexd down: the battery idles
             planned.update(batt_w=0.0, state=type(exc).__name__)
         with lock:
-            row = dict(s)
-        grid = LOAD_W + row["car_w"] - row["batt_w"]
+            row = [
+                f"{iso(now)[:19]}Z",
+                (int(now) - T0) // SLOT,
+                price(now),
+                round(sun(now, pv_real)),
+                round(house["batt_w"]),
+                round(house["batt_soc"], 1),
+                round(grid_w()),
+                planned["state"],
+            ]
+            for c, setpoint in zip(cars, setpoints):
+                row += [
+                    int(c["plug"]),
+                    c["current"] if c["enable"] else 0,
+                    int(c["phases"]),
+                    round(c["w"]),
+                    round(c["soc"], 2),
+                    "" if setpoint is None else round(setpoint),
+                ]
         with log.open("a", encoding="utf-8") as fh:
-            fh.write(
-                f"{iso(now)[:19]}Z,{(int(now) - T0) // SLOT},{price(now)},{row['plug']},"
-                f"{row['enable']},{row['current']:g},{row['car_w']:.0f},{row['car_soc']:.2f},"
-                f"{row['batt_w']:.0f},{row['batt_soc']:.1f},{grid:.0f},"
-                f"{'' if car is None else round(car)},{planned['batt_w']:.0f},{planned['state']}\n"
-            )
+            fh.write(",".join(map(str, row)) + "\n")
         time.sleep(10)
 
 
 def state() -> dict:
     with lock:
-        row = dict(s)
-    status = "A" if not row["plug"] else ("C" if row["car_w"] > 0 else "B")
-    return {
-        "t0": T0,
-        "status": status,
-        "enabled": bool(row["enable"]),
-        "car_w": row["car_w"],
-        "charged_kwh": row["charged_wh"] / 1000,
-        "car_soc": row["car_soc"] if row["soc_known"] else 0,
-        "batt_w": row["batt_w"],
-        "batt_soc": row["batt_soc"],
-        "grid_w": LOAD_W + row["car_w"] - row["batt_w"],
-        "pv_w": 0,
-    }
+        return {
+            "t0": T0,
+            "batt_w": house["batt_w"],
+            "batt_soc": house["batt_soc"],
+            "grid_w": grid_w(),
+            "pv_w": sun(time.time(), pv_real),
+            "cars": [
+                {
+                    "status": "A" if not c["plug"] else ("C" if c["w"] > 0 else "B"),
+                    "enabled": bool(c["enable"]),
+                    "phases": int(c["phases"]),
+                    "w": c["w"],
+                    "soc": c["soc"],
+                }
+                for c in cars
+            ],
+        }
 
 
 def params() -> dict:
     now = time.time()
     first = round(now / SLOT) * SLOT  # method_ts_round nearest
-    steps = [first + i * SLOT for i in range(args.horizon)]
-    return {
+    steps = [first + i * SLOT for i in range(HORIZON)]
+    doc = {
         "generated_at": iso(now),
         "first_step_start": iso(first),
-        "pv_power_forecast": [0.0] * len(steps),
+        "pv_power_forecast": [sun(t, pv) for t in steps],
         "load_power_forecast": [LOAD_W] * len(steps),
         "load_cost_forecast": [price(t) for t in steps],
         "prod_price_forecast": [EXPORT] * len(steps),
-        "soc_init": s["batt_soc"] / 100,
-        "soc_final": 0.5,
     }
+    if args.battery:
+        doc |= {"soc_init": house["batt_soc"] / 100, "soc_final": 0.5}
+    return doc
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -206,16 +247,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         if url.path == "/set":
+            query = dict(parse_qsl(url.query))
+            car = cars[int(query.pop("car", 0))]
             with lock:
-                for key, value in parse_qsl(url.query):
+                for key, value in query.items():
                     if key == "scenario":
-                        s[key] = value
+                        house[key] = value
                     elif key == "enable":
-                        s[key] = int(value in ("1", "true"))
-                    elif key in s:
-                        s[key] = float(value)
-                    if key == "plug":
-                        s["charged_wh"] = 0.0
+                        car[key] = int(value in ("1", "true"))
+                    elif key in car:
+                        car[key] = float(value)
             return self.reply(state())
         if url.path == "/tariff":
             start = int(time.time()) // SLOT * SLOT
@@ -240,8 +281,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"message": "not found"}, 404)
         received = datetime.now(timezone.utc)
         doc = {"received_at": received.isoformat(), "request": json.loads(body)}
-        with lock:  # one body per scenario: a later request may already show the next one
-            name, s["scenario"] = s["scenario"], ""
+        with (
+            lock
+        ):  # one body per scenario: a later request may already show the next one
+            name, house["scenario"] = house["scenario"], ""
         if name:
             (OUT / f"{name}.json").write_text(json.dumps(doc) + "\n", encoding="utf-8")
             print("recorded", name, len(body), "bytes", flush=True)

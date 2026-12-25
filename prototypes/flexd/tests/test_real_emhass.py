@@ -1,10 +1,13 @@
 """What EMHASS v0.21.0 itself makes of flexd's requests (see tests/real_emhass.py)."""
 
+from datetime import timedelta
+
 import pytest
 
 from flexd.aggregator import PowerGroup, Sequence
 
 real = pytest.importorskip("tests.real_emhass", exc_type=ImportError)
+from tests.conftest import make_demand  # noqa: E402
 from tests.house import ECO, House, Solver, device  # noqa: E402
 from tests.test_dry_run import build  # noqa: E402
 from tests.test_dry_run import pump as a_pump  # noqa: E402
@@ -145,3 +148,52 @@ def test_a_house_without_a_plan_blames_no_machine(tmp_path):
     house.announce("washer", ready_by="17:00")
     assert house.cycle() == "rejected"
     assert "even without the open machines" in house.view_of("washer")["reason"]
+
+
+def test_a_fixed_course_stays_where_it_is_and_the_rest_moves_around_it(tmp_path):
+    """A car that charges anyway, with a pause, already running for half a step. Beside it
+    a machine that shares its power limit and only fits after it."""
+    washer = device("washer", [2000] * 2)
+    group = {"id": "house", "max_power_w": 12000, "members": ["car", "washer"]}
+    house = House(tmp_path, [washer], solver=Real(), power_groups=[group])
+    start, quarter = local(8), timedelta(minutes=15)
+    house.at(8, 5)
+    car = make_demand(
+        id="car",
+        window_start=start,
+        deadline=start + 4 * quarter,
+        expires_at=start + timedelta(hours=2),
+        course_w=[11000, 11000, 0, 11000],
+        nominal_power_w=11000,
+        energy_target_wh=8250,
+        modulating=True,
+    )
+    house.registry.upsert(car, now=house.now)
+    house.announce("washer", ready_by="10:00")
+    assert house.cycle() == "ok"
+    watts = [w for *_, w, _ in house.view.intervals("car")]
+    assert watts[:5] == pytest.approx([11000, 11000, 0, 11000, 0])
+    assert house.start("washer") >= start + 4 * quarter
+
+
+def test_a_demand_stays_out_of_its_quiet_windows(tmp_path):
+    """A car whose goal gets the slots between those a price limit takes, at 6 A or more."""
+    house = House(tmp_path, [], solver=Real())
+    quarter = timedelta(minutes=15)
+    start = house.now
+    goal = make_demand(
+        id="car",
+        deadline=start + 5 * quarter,
+        expires_at=start + timedelta(hours=2),
+        quiet=[(start + k * quarter, start + (k + 1) * quarter) for k in (1, 3)],
+        nominal_power_w=11000,
+        p_min_w=4140,
+        energy_target_wh=6000,
+        modulating=True,
+    )
+    house.registry.upsert(goal, now=house.now)
+    assert house.cycle() == "ok"
+    watts = [w for *_, w, _ in house.view.intervals("car")]
+    assert sum(watts) / 4 == pytest.approx(6000, abs=2)
+    assert watts[1] == watts[3] == 0 and not any(watts[5:])
+    assert all(w == 0 or w > 4100 for w in watts)

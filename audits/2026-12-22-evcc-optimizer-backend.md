@@ -3,8 +3,8 @@
 **It works in simulation, and it is worth building.** evcc accepted flexd as its optimizer without a
 change on evcc's side. The simulated charger followed EMHASS's plan through five 15-minute slots, two
 charging and three stopped, within about 10 seconds of each slot change. When flexd was killed, evcc
-kept the last plan for 30 minutes, then finished with its own planner and reached the target. It is
-not ready for a real house: see [Conditions for real hardware](#conditions-for-real-hardware).
+kept the last plan for 30 minutes, then finished with its own planner and reached the target. What a real
+house needs on top came with package E4: see [After E4](#after-e4). Text and tables below describe the spike.
 
 Date: 2026-12-25 (started 2026-12-22). evcc `nightly.20261222-6565718` (0.322.0-dev, contains evcc-io/evcc#37274), EMHASS
 0.21.0, evcc-io/optimizer contract at `9f8c9d2`. Roadmap package E2. Everything ran in Docker with
@@ -14,7 +14,7 @@ not run.
 - Adapter: `prototypes/flexd/src/flexd/transports/evcc_optimizer.py`, off unless
   `evcc_optimizer.enabled` is set.
 - Recorded requests: `prototypes/flexd/tests/fixtures/evcc/`.
-- Simulation: `prototypes/flexd/tests/e2e/evcc/run.sh`. Log of the run:
+- Simulation: `prototypes/flexd/tests/e2e/evcc/run.py` (was `run.sh`). Log of the run:
   [`evcc-optimizer-backend/`](evcc-optimizer-backend/).
 
 ## What evcc sends
@@ -167,3 +167,52 @@ EMHASS plans for another load is ignored too when it is one slot long.
 - Cars are known by their place in the request. A swap is noticed by the missing energy, not by a name.
 - evcc-io/optimizer changed its contract while this ran (#373, efficiency per battery). The adapter reads
   it; the recorded requests are older. Expect more of this: the contract has no version number.
+
+## After E4
+
+2026-12-25, same versions of evcc, EMHASS and the contract. What the conditions above became:
+
+| Condition | Now |
+|---|---|
+| 1. read-only battery | flexd reads evcc's state with every request and refuses when a battery is controllable, or when it cannot see whether one is |
+| 2., 3., 4. | packages F4, F6 and F5. A token in `OPTIMIZER_URI` works (`http://evcc:<token>@<flexd>:8321`), tried in every run below |
+| 5. forced charging | its own demand with a fixed course, slot by slot. A goal gets what is left, in the slots that are left. If evcc knows the grid limit (load management), it caps forced charging itself. If two cars do go beyond it, flexd keeps what fits in the plan and tells evcc |
+| 6. same tariff | compared with every request: `tariff` in `GET /api/v1/evcc`, and once in the log |
+| 7. sun and phases | run, below |
+
+### Found by the runs
+
+**A new plan of equal cost moved the car at the start of a slot.** EMHASS solves again at each quarter hour and may pick
+another of several equal solutions. evcc acts on its last answer for up to five minutes more. In the first run with two
+cars, car 0 charged for 2 min 40 s in the slot that the plan had just given to car 1. Now the step that begins stays as
+it was announced, unless the house has no plan that way.
+
+### Runs
+
+Each in its own containers, `python tests/e2e/evcc/run.py surplus phases two leaves now`. "As planned" counts samples
+(one every 10 s) where charger and plan differ by less than one ampere on three phases. Per slot:
+[`evcc-optimizer-backend/`](evcc-optimizer-backend/).
+
+| Run | What happens | Result | As planned |
+|---|---|---|---|
+| `surplus` | 3 kW of sun left over, the charger needs 4.1 kW, one slot with less sun than forecast | EMHASS plans 4.1 kW with a little from the grid. evcc hands such a slot to its own surplus control, which started 1 min 20 s late and then held 6 A. The slot without sun was charged from the grid as planned. Goal of 45 % reached | 519 of 527 |
+| `phases` | the same sun, a charger with one or three phases, one cheap slot | one phase at 13 to 16 A in the sunny slots, three phases at 11 kW in the cheap one. The switch at the start took 1 min 30 s. 49 % reached | 509 of 526 |
+| `two` | two cars, 22 kW wanted, 12 kW from the grid | one car per cheap slot, never both. 44 % each | 848 of 872 |
+| `leaves` | the car is unplugged in the middle of a charging slot and comes back 27 minutes later | its demand is gone with evcc's next call, and planned anew with the first call after it is back | 521 of 527 |
+| `now` | the second car charges at once, load management in evcc set to the 12 kW EMHASS knows | see below. 44 % for the first car | 650 of 852 |
+
+In `now`, flexd hears of the second car with evcc's next call, up to five minutes later; until then the battery's plan does
+not know it either, and the grid gave up to 16.4 kW for some seconds, before evcc throttled the car. evcc announced
+11 kW for a car it held at 6 kW because of its own limit, so plan and charger differ there. The goal of the first car did
+not fit for five minutes: flexd said so, kept the second car in the plan, and evcc went on with its own planner until the
+next call. The same run without load management in evcc drew 17 kW for minutes.
+
+The spike's own run was repeated with the code after package Q1: 327 of 329 samples as planned while flexd was up, flexd
+stopped after an hour, last plan used for 30 minutes more, 56 % reached at 18:59 for a departure at 19:00.
+
+### Still open for a real house
+
+- No run with a real charger, car, inverter or tariff. EMHASS's and evcc's forecasts never disagreed here.
+- evcc's risk margin, late charging (`s_cap`), the value of energy left in the car (`p_a`) and sub-circuits are not passed on.
+- evcc bridges a stop of one slot when its price is not higher then. With a flat price that is always so.
+- One contract without a version number on both sides. The recorded requests are checked against it in every test run.

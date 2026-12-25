@@ -31,7 +31,7 @@ from flexd.scheduler import Scheduler
 from flexd.standing import StandingManager
 from flexd.storage import read_json, write_json
 from flexd.transports import mcp_server
-from flexd.transports.evcc_optimizer import create_evcc_router
+from flexd.transports.evcc_optimizer import EvccState, create_evcc_router
 from flexd.transports.mqtt_bridge import MqttLink
 from flexd.transports.page import add_page
 from flexd.transports.rest_api import create_app
@@ -176,7 +176,10 @@ class Flexd:
         if cfg.evcc_optimizer.enabled:
             log.info("evcc optimizer endpoint on: POST /optimize/charge-schedule")
             horizon = timedelta(minutes=cfg.timestep_min * cfg.horizon_steps)
-            app.include_router(create_evcc_router(self.actions, horizon=horizon))
+            evcc = EvccState(cfg.evcc_optimizer.evcc_url)
+            app.include_router(
+                create_evcc_router(self.actions, horizon=horizon, evcc=evcc)
+            )
         app.add_middleware(
             AccessGuard,
             token=secret(cfg.api_token),

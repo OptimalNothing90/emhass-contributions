@@ -724,3 +724,67 @@ def test_a_machine_no_limit_lets_run_is_not_saved(tmp_path):
         house.actions.save_device(
             "oven", {"programs": [{"profile_w": [3000], "step_min": 60}]}
         )
+
+
+# -- a demand whose controller learns of a plan minutes later ---------------------------------
+
+
+@pytest.fixture
+def slow(tmp_path):
+    """A house with a pump that runs from now on, planned at 07:00."""
+    house = House(tmp_path, [device("washer", [2000] * 4)])
+    pump(house, steady=True, modulating=True, energy_target_wh=3000)
+    assert house.cycle() == "ok"
+    house.at(7, 15)
+    return house
+
+
+def test_the_beginning_step_stays_as_planned(slow):
+    assert slow.cycle() == "ok"
+    (watts,) = slow.driver.live[-1]["def_current_power"]
+    assert watts == slow.driver.live[-1]["nominal_power_of_deferrable_loads"][0]
+
+
+def test_other_demands_are_planned_freely(tmp_path):
+    house = House(tmp_path, [])
+    pump(house, modulating=True, energy_target_wh=3000)
+    house.cycle()
+    house.at(7, 15)
+    house.cycle()
+    assert house.driver.live[-1]["def_current_power"] == [0]
+
+
+def test_a_pause_stays_a_pause_while_the_rest_still_fits(tmp_path):
+    house = House(tmp_path, [])
+    pump(house, steady=True, modulating=True, window_start=SEVEN + HOUR)
+    house.cycle()
+    house.at(7, 15)
+    pump(house, steady=True, modulating=True)
+    house.cycle()
+    assert house.driver.live[-1]["start_timesteps_of_each_deferrable_load"] == [1]
+    # behind schedule: it needs every step there is
+    all_of_it = 2000 * (SEVEN + 8 * HOUR - house.now) / HOUR
+    pump(house, steady=True, modulating=True, energy_target_wh=all_of_it)
+    house.cycle()
+    assert house.driver.live[-1]["start_timesteps_of_each_deferrable_load"] == [0]
+
+
+def test_a_plan_matters_more_than_calm(slow):
+    slow.driver.live_errors = [PlanRejected("Infeasible")]
+    assert slow.cycle() == "ok"
+    assert [p["def_current_power"] for p in slow.driver.live[-2:]] == [[2000], [0]]
+
+
+def test_a_machine_matters_more_than_calm(tmp_path):
+    """The washer has to start by 07:30. A pump that may not begin before that is in its
+    way; one that may begin at once is not."""
+    group = {"id": "cellar", "max_power_w": 3000, "members": ["washer", "pump"]}
+    washer = device("washer", [2000] * 4)
+    house = House(tmp_path, [washer], power_groups=[group])
+    pump(house, steady=True, window_start=SEVEN + HOUR, energy_target_wh=500)
+    house.cycle()
+    house.at(7, 15)
+    pump(house, steady=True, energy_target_wh=500)
+    house.announce("washer", ready_by="08:30")
+    assert house.cycle() == "ok"
+    assert house.start("washer") == local(7, 30)

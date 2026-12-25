@@ -59,7 +59,9 @@ They should find **one** set of actions to call.
   23 new tests in `tests/test_q1_review.py` failed before the fixes. The ones that would have hurt: a shortened
   `expires_at` reached MQTT consumers late, `/api/v1/settings` showed keys inside addresses, an MQTT delete left a
   retained value behind, some valid `flexd.yaml` files were refused.
-- **The simulated evcc run (`tests/e2e/evcc/run.sh run`, about 2.5 h) is still running at the merge.** Its result follows here.
+- The simulated evcc run (`tests/e2e/evcc/run.sh run`, 2.5 h), which ended after the merge: charger and plan agree in 327
+  of 329 samples while flexd was up. flexd stopped at 16:31 UTC: the next planned slot was charged at 16:45, evcc's
+  own planner took over at 17:00, and the car had its 56 % at 17:59, a minute before departure.
 
 What is where now:
 

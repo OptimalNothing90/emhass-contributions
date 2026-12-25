@@ -24,8 +24,21 @@ def create_app(**parts):
     return rest_api.create_app(actions(**parts))
 
 
-def create_evcc_router(*, horizon, **parts):
-    return evcc_optimizer.create_evcc_router(actions(**parts), horizon=horizon)
+class ReadableEvcc(evcc_optimizer.EvccState):
+    """An evcc with a battery it only reads."""
+
+    def __init__(self, *devices):
+        super().__init__(None)
+        self.devices = devices or ({"name": "battery", "controllable": False},)
+
+    async def _read(self, url):
+        return {"battery": {"devices": list(self.devices)}}
+
+
+def create_evcc_router(*, horizon, evcc=None, **parts):
+    return evcc_optimizer.create_evcc_router(
+        actions(**parts), horizon=horizon, evcc=evcc or ReadableEvcc()
+    )
 
 
 def MqttBridge(*, client, base_topic, message_expiry=False, **parts):  # noqa: N802

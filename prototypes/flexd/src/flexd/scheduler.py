@@ -18,7 +18,7 @@ from flexd.aggregator import build_runtimeparams, grid_anchor
 from flexd.emhass_driver import PlanRejected
 from flexd.fixed_loads import check_complete
 from flexd.joint import JointPlanner, Proposal, Schedule
-from flexd.models import utcnow
+from flexd.models import Demand, utcnow
 from flexd.needs import ProgramNeed
 from flexd.plan_check import PlanStartMoved, check_solution, verify_plan_structure
 from flexd.runtime_params import MAX_ERROR_BODY_CHARS, StaleInputs
@@ -158,13 +158,13 @@ class Scheduler:
         if not demands and not house and not self._solve_without_demands:
             return "skipped"
         try:
-            solved = await self._solve(demands, house, now, until)
+            solved = await self._solve_calmly(demands, house, now, until)
         except PlanStartMoved as exc:
             # the request crossed a step: windows and forecasts are off by one. Once more
             log.info("%s; solving again", exc)
             self._solved_at = now = later()
             demands, house = self._demands_at(now), self._machines_at(now)
-            solved = await self._solve(demands, house, now, until)
+            solved = await self._solve_calmly(demands, house, now, until)
         plan, mapping, schedule = solved
         # the plan before was served until this moment, and is credited until then
         switch_at = later()
@@ -210,6 +210,46 @@ class Scheduler:
                 "something was announced, set or reported while EMHASS was planning; "
                 "planning again"
             )
+
+    async def _solve_calmly(
+        self, demands: list[Demand], house: list, now: datetime, until: float
+    ) -> tuple[dict | None, dict, Schedule]:
+        """_solve() with the beginning step of steady demands as announced, unless that
+        costs the house its plan or a machine its place."""
+        held = [self._as_announced(d, now) for d in demands]
+        if held != demands:
+            ahead = self._anchor(now) + self._horizon * self._step
+            try:
+                solved = await self._solve(held, house, now, until)
+                starts = solved[2].starts
+                if all(
+                    n.id in starts or n.is_fixed or n.latest_start >= ahead
+                    for n in house
+                ):
+                    return solved
+            except PlanStartMoved:
+                raise
+            except PlanRejected as exc:
+                log.info("solving without what was announced: %s", exc)
+        return await self._solve(demands, house, now, until)
+
+    def _as_announced(self, d: Demand, now: datetime) -> Demand:
+        steady = d.steady and d.course_w is None
+        view = self._view.demand_view(d.id, now) if steady else None
+        if view is None or view.revision != d.revision or not self._view.usable(now):
+            return d
+        begins = self._anchor(now)
+        after = begins + self._step
+        for start, end, watts, _ in self._view.intervals(d.id):
+            if not start <= begins < end:
+                continue
+            if watts:
+                return d.model_copy(update={"current_power_w": watts})
+            left = (d.deadline - after) / timedelta(hours=1) * d.nominal_power_w
+            if d.energy_target_wh <= left:
+                opens = max(after, d.window_start or after)
+                return d.model_copy(update={"window_start": opens})
+        return d
 
     async def _solve(
         self, demands: list, house: list, now: datetime, until: float

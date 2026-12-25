@@ -252,8 +252,13 @@ class RuntimeParamsProviderConfig(BaseModel):
 class EvccOptimizerConfig(BaseModel):
     enabled: bool = setting(
         False,
-        "Be the server in evcc's `OPTIMIZER_URI`. Try-out; read "
-        "docs/roadmap/E2-evcc-optimizer-backend.md first",
+        "Plan evcc's cars: be the server in its `OPTIMIZER_URI`. Read "
+        "docs/evcc.md first",
+    )
+    evcc_url: str | None = setting(
+        None,
+        "Where evcc answers, to see which batteries it controls; when not given, "
+        "port 7070 of the caller",
     )
 
 
