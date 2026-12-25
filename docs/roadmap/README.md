@@ -41,9 +41,9 @@ person), `parked`, `done`.
 | [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | ready |
 | [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | ready |
 | [R1](R1-release-check.md) | flexd 0.2.0, checked as a whole | this | A5, A2, A3, F3, E4, M2 | none | done (2026-12-25, `52803c3`) |
-| [M3](M3-whole-house-view.md) | The whole house on one page, cars first | this | M2, E4 | none | active (2026-12-25, `feat/whole-house-view`) |
+| [M3](M3-whole-house-view.md) | The whole house on one page, cars first | this | M2, E4 | none | done (2026-12-25, `10e128f`) |
 | [A6](A6-choose-program.md) | flexd suggests the program as well as the time | this | R1 | none | active (2026-12-25, `feat/choose-program`) |
-| [A7](A7-watch-only.md) | A machine nobody can control is recognised, with the time it still runs | this | A3, M3 | none | blocked |
+| [A7](A7-watch-only.md) | A machine nobody can control is recognised, with the time it still runs | this | A3, M3 | none | ready |
 | [B1](B1-family-defects.md) | What a family week broke (into 0.3.0) | this | A6, M3, A7 | none | blocked |
 | [W1](W1-washing-gets-done.md) | The washing gets done, then flexd saves | this | B1 | none | blocked |
 | [W2](W2-fewer-presses.md) | flexd asks for less and says only what matters | this | W1 | none | blocked |

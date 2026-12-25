@@ -60,6 +60,12 @@ NOTES = {
         "and whether everything works, with what to do if not. No setup, nothing loaded "
         "from other servers, and only the public API behind it."
     ),
+    "M3": (
+        "The whole house on flexd's page: every car with its charge, goal, planned times, "
+        "cost and whether the goal is reached, sun, battery and grid now and over the "
+        "next 24 hours, heating under a name. Cars without evcc can be entered by hand or "
+        "by an agent. A house with machines only looks as before."
+    ),
     "A2": (
         "From a suggested time to a running machine: blueprints for Home Assistant, flows "
         "for Node-RED, addresses for Loxone. A message with the delay to set, or a Home "
