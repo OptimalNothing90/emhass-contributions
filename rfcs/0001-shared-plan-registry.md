@@ -13,7 +13,8 @@
 - **2026-12-25.** Brought up to EMHASS `v0.21.0`. The dry run (0.18.7, as a URL of its own) and
   the federated backend with its participant API (0.19.0) have shipped, so the what-if question
   is unblocked. "One caller per EMHASS instance" is now a rule with its own section, including
-  the built-in scheduler upstream plans in #1493. The EV mapping follows the measured choice of
+  the built-in scheduler upstream plans in #1493. New section on household appliances: the
+  sidecar advises, the household starts the machine. The EV mapping follows the measured choice of
   model. New: evcc's optimizer interface as a possible source of EV demands, and the limitations
   that work on the prototype showed.
 - **2026-11-04.** New section "Executor concerns moved from ev-requirements.md": phase
@@ -21,7 +22,8 @@
   and reason vocabulary left `docs/ev-requirements.md`, which is now the modelling contract
   (emhass-contributions#1). Bullets only, carried over, with two corrections (3.9 kW phase-gap
   example, the evcc wake-up timer).
-- **2026-10-17.** flexd is positioned as the demand-lifecycle layer in front of a stateless
+- **2026-10-17.** (The dry run is described here as a runtime flag, as it was proposed then. It
+  shipped as `POST /api/v1/dry-run/<action>`.) flexd is positioned as the demand-lifecycle layer in front of a stateless
   core, with explicit acceptance criteria (new section "What the sidecar is accountable for").
   The relation to the federated backend RFC (#1157) and to the `dry_run` runtime flag from
   draft PR #1158 is stated: `dry_run` is the core primitive the sidecar needs for context and
@@ -71,7 +73,7 @@ neither is the solve itself:
 2. **No machine-readable plan output.** `/action/*` returned a plain-text acknowledgement; the
    schedule was published to Home Assistant or written to `opt_res_latest.csv` (synthesis
    F11). Nothing handed a caller the structured plan back. This gap closed with
-   `GET /api/v1/plan` (upstream #995, in the v0.18 line).
+   `GET /api/v1/plan` (upstream #995, since 0.17.9).
 
 There are two ways to add the shared state. The original version of this RFC put it inside
 EMHASS. The problem, raised by LesIT1 in #931 and consistent with #789, is that an in-core
@@ -239,7 +241,8 @@ that cite them still resolve. evcc facts were checked on master at `daacfa7` unl
     requested hours).
   - Proposed for the EV type: `soc_stale` (over the per-source maximum age of R6),
     `soc_unknown`, `exceeds_usable_capacity`, `phase_gap`, `shortfall_wh`, `overridden`.
-  - Refresh fields: `delivered_wh` (proposed), `current_power_w` (exists).
+  - Demand fields for feedback: `delivered_wh` (proposed), `current_power_w` (exists, set by
+    registering or PUT; a refresh only extends the expiry).
   - Whether these align with the machine-readable reasons the core adopts under #1185 is the
     open question "Reason vocabulary" below.
   - Executor feedback transport: LesIT1 reads evcc's REST `/api/state` directly (one
@@ -280,9 +283,11 @@ different problem: one optimizer, many **consumers** that come and go. The two d
 - The sidecar sits in front of whichever solving path the core offers. If a user turns on the
   coordinated backend, the sidecar's payload is still ordinary runtime parameters and its
   read-back is still `GET /api/v1/plan`. Nothing in this RFC assumes the default MILP.
-- An EV rarely reaches the coordinated backend today: it falls back to the default solver with
-  more than one battery, `battery_availability`, `def_availability`, `soc_target`, `soc_floor`
-  or a per-step grid limit (`docs/coordinated_backend.md`, "What falls back").
+- An EV planned as a second battery does not reach the coordinated backend: it falls back to the
+  default solver with more than one battery, and also with `battery_availability`,
+  `def_availability`, `soc_target`, `soc_floor` or a per-step grid limit
+  (`docs/coordinated_backend.md`, "What falls back"). An EV planned as a load with a start and an
+  end step, as the sidecar sends it, is not affected by these rules.
 - The sidecar never takes part in price iteration. Its demands are inputs to the solve, not a
   participant with a private cost.
 - The participant API has no demand lifecycle: participants are fixed entries in `site`, a
@@ -323,13 +328,40 @@ Both safety properties that MMicieli and LesIT1 asked for in #1157 hold. An EMHA
 a sidecar must use the URL, never the parameter. One dry run runs at a time; another gets a 429
 with `Retry-After`.
 
+## Household appliances: advice, not control (2026-12-25)
+
+A dishwasher, a washing machine or a dryer runs a program. It needs one start time, not a setpoint
+per step, and it is started by a person or by its own timer. For these machines the sidecar gives
+advice and controls nothing. The full contract is roadmap package
+[A1](../docs/roadmap/A1-start-suggestions.md); it is designed, not built.
+
+- **Ask.** The household names the program and `ready_by`, the time at which the machine must be
+  *finished*. That time is hard. Optional: not before a time, and quiet hours. A request without a
+  known duration is refused. Nothing is stored and no plan changes; the answer comes from a dry run.
+- **Answer.** The best start, a few alternatives with their extra cost, and `latest_start`, which
+  the sidecar computes itself so that it is there when EMHASS is down. No answer names a start after
+  `latest_start`. If the machine cannot be ready in time any more, the answer says so. All times are
+  instants with an offset.
+- **Confirm** (optional). Only a start that the household reports enters the plan, at a fixed place,
+  and battery, car and heat pump are planned around it. The sidecar never moves a confirmed run. An
+  answer reserves nothing: if the start no longer fits when it is confirmed, the reply is a conflict
+  with new suggestions. A machine that is already running is always accepted.
+- **No mains switching.** Nobody cuts the power of such a machine, neither to delay nor to stop it.
+
+In EMHASS a program is a sequence load, a list of powers as its nominal power. One constant block of
+average power gave a wrong start, and a window one step too short made the plan for the whole house
+infeasible, so a program that does not fit must not be sent
+(`audits/2026-12-25-appliance-model.md`).
+
 ## evcc as a source of EV demands (2026-12-25)
 
-evcc describes each connected car to its optimizer: energy now, upper limit, goal with its time,
+evcc describes each connected car whose capacity it knows to its optimizer: energy now, upper limit, goal with its time,
 minimum and maximum power. Since 0.318.0 it can also carry out the answer. The server behind
 `OPTIMIZER_URI` can be self-hosted. If the sidecar answers those calls from the EMHASS plan, the
-car arrives as a complete demand and no glue has to rebuild the vehicle side. What the request
-covers is listed in `docs/ev-requirements.md`, "What evcc's optimizer request already carries".
+car arrives with most of the vehicle side filled in, which glue has to rebuild today. What the
+request covers and what it leaves out is listed in `docs/ev-requirements.md`, "What evcc's
+optimizer request already carries". evcc 0.321.1 needs a sponsor token for this, also with a
+self-hosted server; evcc master does not any more.
 It would be one more transport of the sidecar; EMHASS core stays untouched (#789).
 
 **No verdict yet.** Roadmap package [E2](../docs/roadmap/E2-evcc-optimizer-backend.md) tests this
@@ -404,6 +436,10 @@ the surface:
   sidecar's own data directory, ids never used to build filesystem paths, single-writer atomic
   write, non-finite and out-of-range numbers rejected before persistence. A bad demand
   persists only until its `expires_at`. None of this touches EMHASS.
+- **Network boundary.** The prototype's API has no authentication, on REST, on the plain-value
+  routes and on MQTT with the bundled broker. Anyone who can reach it can register and withdraw
+  demands. The compose file binds to the local machine by default; opening it to the home network is
+  safe only after roadmap package [F5](../docs/roadmap/F5-flexd-exposure.md).
 
 The pivot's headline security effect: the new EMHASS attack surface drops from "stateful
 persistence with a widened blast radius" to one read-only GET.
@@ -434,7 +470,7 @@ This RFC delivered **N1**. The rest is sequenced, not bundled:
 - **Core primitives this RFC consumes:** the dry run (shipped, 0.18.7), and a run id or
   request-bound plan for live solves (open, see "Binding a result").
 - **Sidecar features** (not EMHASS RFCs): context entries as a second registration type,
-  start-time suggestions and what-if queries over the dry run, template store, MQTT intake,
+  start-time suggestions and what-if queries over the dry run, template store,
   recurrence/seasonal enablement, per-source identity, persistence. The shadow run against
   LesIT1's setup gates the move from demands to context.
 
@@ -453,7 +489,7 @@ This RFC delivered **N1**. The rest is sequenced, not bundled:
   controlled by the sidecar; the plan for them is a suggested start time (roadmap A1).
 - **Some fields are stored and not honoured.** The prototype keeps `p_min_w` but does not pass it as
   `minimum_power_of_deferrable_loads`, so a `modulating` car can still get steps below 6 A.
-  `interruptible` and `priority` have no effect either (roadmap F6, F2, A1).
+  `interruptible` has no effect either (roadmap F6), nor has `priority` (no package yet).
 - **The state after a rejected cycle is too friendly.** `/simple/status` keeps answering `ok` while
   the old plan is young, and MQTT repeats the old setpoints. This and the loose binding between
   request and plan have to be fixed before the sidecar drives real hardware (roadmap F6).
@@ -485,7 +521,7 @@ This RFC delivered **N1**. The rest is sequenced, not bundled:
   namespace should back it on an unauthenticated LAN is open. Sidecar concern.
 - **Outcome richness.** How far beyond the reduction reasons the per-demand result should go
   (deferred, reduced, rejected). Sidecar concern.
-- **MQTT intake.** Whether demands are also submittable over MQTT. A sidecar transport
+- **MQTT intake. Closed.** The prototype takes demands over MQTT as well. A sidecar transport
   feature, not an EMHASS change.
 
 ---

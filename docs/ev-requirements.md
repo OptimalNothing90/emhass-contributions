@@ -16,7 +16,7 @@ to RFC 0001, see the changelog and the stubs R11 to R13. Not a design for the co
 `core/loadpoint_api.go`, `core/loadpoint_effective.go`, `core/loadpoint_optimizer.go`,
 `core/site.go`, `core/site_optimizer_request.go`, `core/timer.go`, `util/grid/grid.go`. The
 evcc statements were read, not run. EMHASS statements marked "measured" were run on 0.21.0 with
-synthetic data. Statements from one installation (LesIT1, evcc `0.315.2`) are marked as such.
+synthetic data; the scripts are in `audits/ev-model/`. Statements from one installation (LesIT1, evcc `0.315.2`) are marked as such.
 Anything not verified is listed under "Open questions" at the end rather than stated as fact.
 **Evidence:** `audits/2026-12-22-ev-gap-v0210.md` (EMHASS side),
 `audits/2026-12-22-ev-model-choice.md` (both EV models measured),
@@ -155,7 +155,8 @@ a planner that answers evcc's optimizer calls itself, see the next section.
 ### What evcc's optimizer request already carries
 
 At level `full`, evcc describes every connected car with a known capacity to its optimizer and
-carries out the answer. The server is named in `OPTIMIZER_URI` and can be self-hosted. A planner
+carries out the answer. The server is named in `OPTIMIZER_URI` and can be self-hosted; 0.321.1
+still needs a sponsor token for it. A planner
 behind that address gets a large part of this document already normalised. Read in 0.321.1
 (`loadpointRequest` and `applyPlanGoal` in `core/site_optimizer_request.go`,
 `core/loadpoint_optimizer.go`); whether EMHASS can serve it is roadmap package
@@ -456,7 +457,7 @@ shorter than the energy needs.
   (lifecycle layer) and the result says the request was truncated.
 - Planner, battery route: the availability mask moves. With `soc_final` as the target the run
   stays feasible and the car gets what fits.
-- Lifecycle layer: `window_start` updated by refresh.
+- Lifecycle layer: `window_start` updated by registering the demand again (PUT).
 
 Acceptance: a demand for 22 kWh with a 07:00 departure, registered at 20:00 but connected at
 03:00, is planned for the four remaining hours (44 kWh capacity at 11 kW is enough) and the
@@ -519,8 +520,8 @@ Rules that follow:
   see the mode table) are off for a loadpoint the planner drives, or the plan and the
   executor fight. The cookbook documents the `pv`/`minpv` variant as a deliberate trade-off
   that forfeits the deadline guarantee. From evcc 0.318 the optimizer's automatic mode
-  acts on the home battery at level `battery` and on `pv`/`minpv` loadpoints too at
-  level `full`; it must be `off` while the planner drives the home battery or a loadpoint
+  acts on the home battery at level `battery` and also on loadpoints in `smart` (`pv` and
+  `minpv` included) at level `full`; it must be `off` while the planner drives the home battery or a loadpoint
   through commands of its own.
 - The executor must not control the home battery when the planner does (cookbook
   prerequisite): the battery is excluded from the executor's meters, or its meter there has no
@@ -528,9 +529,10 @@ Rules that follow:
 - **The planner may empty the house battery into the car.** Nothing in EMHASS forbids it. In the
   measured evening scenario 6.2 kWh went from the house battery to the car, in both routes. What
   works today is one runtime key: `battery_discharge_availability` for the house battery, set per
-  step to the share that covers the forecast house load. It kept the flow at 0 kWh; the formula
-  and its price are in the [audit](../audits/2026-12-22-ev-model-choice.md#workarounds). It cuts
-  off other planned loads as well. A rule for exactly this case is roadmap package U5.
+  step to the share that covers the forecast house load. By construction that leaves nothing for
+  the car in the plan, and in the measured runs the battery still supplied the house. The formula
+  and its price are in the [audit](../audits/2026-12-22-ev-model-choice.md#workarounds). It rests
+  on the load forecast and cuts off other planned loads as well. A rule for exactly this case is roadmap package U5.
 - Detecting that the person overrode a planned slot is an executor and lifecycle concern, in
   RFC 0001.
 
@@ -559,8 +561,8 @@ limit can trim the EV's current below the plan without anyone deciding to.
   the consumer has to register the demand again (PUT) with the remaining energy, or the full
   amount is asked for again (RFC 0001, known limitations). A plain refresh only extends the
   expiry. Requirement: a measured value takes precedence when present, and
-  refresh accepts a measured delivered energy and `current_power_w` (exists) from the executor
-  (field names in RFC 0001).
+  the demand accepts a measured delivered energy (proposed). `current_power_w` exists and is set
+  by registering or PUT.
 
 Acceptance: a plan expecting 5.5 kWh in a slot during which the executor delivered 4.8 kWh
 (a circuit trimmed the current, or the car tapered) leaves 0.7 kWh more remaining at the next
@@ -717,8 +719,9 @@ R3, R9 (now R21) and R11 to R13 (now RFC 0001) are left out where they add nothi
 
 In the examples the lists of the load route hold the car only, and the lists of the battery route
 hold the house battery first and the car second. Masks are shortened. "Run" says whether the
-payload was solved on 0.21.0: *yes* means in [`audits/ev-model/run.py`](../audits/ev-model/run.py)
-or in a separate run for this revision.
+payload was solved on 0.21.0 and the plan checked, in
+[`audits/ev-model/run.py`](../audits/ev-model/run.py) or
+[`audits/ev-model/claims.py`](../audits/ev-model/claims.py).
 
 | Requirement | Load route | Battery route | Run | Open in EMHASS |
 |---|---|---|---|---|
@@ -729,8 +732,8 @@ or in a separate run for this revision.
 | R5 energy while away | none | none, the SOC is frozen | no | trip energy or SOC on return |
 | R6 current SOC | none, the caller converts it to energy | `soc_init: [0.5, 0.4]` | yes | not a core matter: age and source |
 | R7 usable capacity | none, the caller cuts the energy | `battery_nominal_energy_capacity: [10000, 60000]`, `battery_maximum_state_of_charge: [1.0, 0.8]` | yes | |
-| R8 losses | none, the caller divides by the efficiency; `overhead_power_of_deferrable_loads` for a constant loss (not run) | `battery_charge_efficiency: [0.95, 0.9]` | yes | proportional loss of a load |
-| R9 target per departure | one load per departure | one target step per battery and run | no | several targets per battery |
+| R8 losses | none, the caller divides by the efficiency; `overhead_power_of_deferrable_loads: [200]` for a constant loss | `battery_charge_efficiency: [0.95, 0.9]` | yes | proportional loss of a load |
+| R9 target per departure | one load per departure | one target step per battery and run | load route | several targets per battery |
 | R10 off or at least p_min | `nominal_power_of_deferrable_loads: [11040]`, `minimum_power_of_deferrable_loads: [4140]`, `treat_deferrable_load_as_semi_cont: [false]` | `battery_charge_power_max: [5000, 11040]`, maximum only | yes | **minimum charge power of a battery**; the 1p/3p gap |
 | R14 no SOC | an assumed energy, as in R3 | not usable without a SOC | no | |
 | R15 late arrival | window as in R2, and the caller cuts the hours to it | mask as in R2, `soc_final` stays feasible | yes | shortfall in the result |
@@ -739,7 +742,7 @@ or in a separate run for this revision.
 | R18 feedback | `def_current_power: [W]`, 0 or at least the minimum power | measured `soc_init` | yes | pin to the live power of a battery |
 | R19, R20 time and units | slot indices, W, hours | slot indices, W, Wh, fraction | yes | |
 | R21 surplus without a deadline | none | `soc_final` at the current SOC, `battery_soc_final_reward_factor: 0.6` (all batteries) | yes | **grid rule per tier or battery**: `set_nocharge_from_grid` is one switch |
-| R22 shared import cap | `maximum_power_from_grid: 17000`, or a list per step (not run); `deferrable_load_groups: [{"names": ["deferrable0"], "max_power": 11000}]` for a circuit | the same grid limit; a group needs a deferrable load as a member | yes | per-phase limits |
+| R22 shared import cap | `maximum_power_from_grid: 17000`, or a list per step; `deferrable_load_groups: [{"names": ["deferrable0"], "max_power": 11000}]` for a circuit | the same grid limit; a group needs a deferrable load as a member | yes | per-phase limits |
 
 ### What evcc and the lifecycle layer do
 
