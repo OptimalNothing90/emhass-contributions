@@ -141,6 +141,32 @@ def test_other_per_load_lists_get_a_neutral_entry_per_demand():
     assert payload["heater_start_temperatures"] == [21.5]
 
 
+def test_lists_nobody_gives_are_sent_as_defaults():
+    """EMHASS's saved lists are numbered for its own loads and must not reach a demand."""
+    given = {k: v for k, v in TWO.items() if k != "def_load_config"}
+    payload, _ = build([demand()], given, fixed_loads=2)
+    assert payload["def_load_config"] == [{}, {}, {}]
+    assert payload["set_deferrable_load_single_constant"] == [False] * 3
+    assert payload["def_minimum_on_time"] == [0] * 3
+    lengths = {len(v) for v in payload.values() if isinstance(v, list)}
+    assert lengths == {3}
+
+
+def test_a_topology_saved_in_emhass_is_switched_off():
+    assert build([demand()], TWO, fixed_loads=2)[0]["heat_topology"] == {}
+    assert "heat_topology" not in build([demand()], {})[0]
+
+
+def test_load_groups_may_name_fixed_loads_only():
+    group = {"names": ["deferrable0", "deferrable1", "battery0"], "max_power": 4000}
+    extra = {**TWO, "deferrable_load_groups": [group]}
+    payload, _ = build([demand()], extra, fixed_loads=2)
+    assert payload["deferrable_load_groups"] == [group]
+    group["names"].append("deferrable2")
+    with pytest.raises(ValueError, match="deferrable2 is not a fixed load"):
+        build([demand()], extra, fixed_loads=2)
+
+
 def test_minimum_power_of_fixed_loads():
     with pytest.raises(ValueError, match="minimum_power_of_deferrable_loads"):
         build([demand()], ONE, fixed_loads=1, map_min_power=True)
@@ -169,6 +195,8 @@ def test_no_demand_leaves_the_fixed_loads_alone():
         ({"nominal_power_of_deferrable_loads": [1, 2, 3]}, "has 3 entries"),
         ({"set_deferrable_startup_penalty": 0.5}, "must be a list"),
         ({"heater_desired_temperatures": [[20] * 48]}, "has 1 entries"),
+        ({"custom_deferrable_forecast_id": []}, "has 0 entries"),
+        ({"heat_topology": {"sources": []}}, "heat_topology"),
         ({"def_total_hours": [0, 3]}, "operating_hours_of_each_deferrable_load"),
         (
             {"operating_timesteps_of_each_deferrable_load": [0, 6]},
@@ -265,6 +293,14 @@ def test_plan_is_checked_and_read_at_the_demands_slot(tmp_path):
     assert view.demand_view("dishwasher", now=NOW + step).setpoint_w == 2000
 
 
+def test_plan_start_is_checked_without_demands():
+    step = timedelta(minutes=30)
+    plan = plan_doc(["P_deferrable0"])
+    verify_plan_structure(plan, {}, step, anchor=NOW)
+    with pytest.raises(PlanStructureError, match="anchored at"):
+        verify_plan_structure(plan, {}, step, anchor=NOW + 3 * step)
+
+
 # -- zero demands --------------------------------------------------------------------
 
 
@@ -340,3 +376,10 @@ def test_config_checks_the_static_lists_at_boot(tmp_path):
 def test_config_leaves_missing_lists_to_the_document(tmp_path):
     text = FIXED_YAML + "runtime_params_provider:\n  path: doc.json\n"
     assert load_config(write_config(tmp_path, text)).fixed_loads == 1
+
+
+def test_config_refuses_values_json_cannot_carry(tmp_path):
+    """An unquoted date would otherwise crash every cycle instead of the start."""
+    text = "extra_runtime_params:\n  some_day: 2026-12-25\n"
+    with pytest.raises(ValueError, match="cannot be sent as JSON"):
+        load_config(write_config(tmp_path, text))

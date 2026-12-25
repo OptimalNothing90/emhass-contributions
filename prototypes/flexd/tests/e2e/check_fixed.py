@@ -14,6 +14,9 @@ STEP_H = 0.5
 def main(url: str, phase: str) -> int:
     with urllib.request.urlopen(f"{url}/api/v1/plan", timeout=10) as resp:
         records = json.load(resp)["plan"]
+    if not records:
+        print(f"FAIL ({phase}) the plan has no records")
+        return 1
     loads = sorted(k for k in records[0] if k.startswith("P_deferrable"))
     kwh = {k: sum(r[k] for r in records) * STEP_H / 1000 for k in loads}
     expected = {
@@ -33,7 +36,13 @@ def main(url: str, phase: str) -> int:
         on = [r["P_deferrable1"] for r in records if r["P_deferrable1"] > 0]
         checks.append(("the demand gets 2 x 2000 W", on == [2000, 2000], f"{on}"))
     if phase == "battery":
-        checks.append(("battery planned", "P_batt" in records[0], ""))
+        checks.append(
+            (
+                "battery planned",
+                all(isinstance(r.get("P_batt"), (int, float)) for r in records),
+                "",
+            )
+        )
     for name, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL'} ({phase}) {name} {detail}")
     return 0 if all(ok for _, ok, _ in checks) else 1

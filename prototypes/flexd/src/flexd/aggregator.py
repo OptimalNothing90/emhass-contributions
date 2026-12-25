@@ -33,7 +33,7 @@ from flexd.fixed_loads import (
     APPENDED,
     CHECKED_ONLY,
     PER_LOAD_KEYS,
-    check_complete,
+    fixed_lists,
 )
 from flexd.models import Demand
 
@@ -127,8 +127,7 @@ def build_runtimeparams(
     payload: dict = {}
     fixed: dict = {}
     if fixed_loads:
-        check_complete(extra, fixed_loads, min_power=map_min_power)
-        fixed = {k: v for k, v in extra.items() if k in PER_LOAD_KEYS}
+        fixed = fixed_lists(extra, fixed_loads, min_power=map_min_power)
         extra = {k: v for k, v in extra.items() if k not in PER_LOAD_KEYS}
     for key, value in extra.items():
         if key in FLEXD_CANONICAL_KEYS:
@@ -246,7 +245,8 @@ def build_runtimeparams(
     if map_min_power:
         payload["minimum_power_of_deferrable_loads"] = min_power
     if fixed_loads:
-        fixed.setdefault("def_current_power", [0] * fixed_loads)
+        # a topology saved in EMHASS would replace all loads or add its own behind them
+        payload["heat_topology"] = {}
         for key, value in fixed.items():
             if key in CHECKED_ONLY:
                 payload[key] = value

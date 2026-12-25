@@ -47,8 +47,11 @@ extra_runtime_params:          # EMHASS's own names, one entry per fixed load
 
 - The five lists above are required, because flexd sends them for its own demands and EMHASS then
   no longer reads its saved values. With `evcc_optimizer` on, `minimum_power_of_deferrable_loads`
-  is required too. Any other per-load list you leave out keeps its value from the EMHASS
-  configuration.
+  is required too.
+- Copy every other per-load setting that differs from EMHASS's default as well, such as
+  `def_minimum_on_time` or `def_load_config`. While `fixed_loads` is set, flexd describes all loads in
+  each request, and EMHASS's saved per-load lists no longer count. flexd logs at start which lists it
+  fills with defaults.
 - Values that change (temperatures, windows, remaining hours) go into the document of
   `runtime_params_provider`, under the same names. It wins over `extra_runtime_params`.
 - A list with another length than `fixed_loads` stops flexd at start, or, when it comes from the
@@ -57,8 +60,11 @@ extra_runtime_params:          # EMHASS's own names, one entry per fixed load
 - Fixed loads keep their numbers (`sensor.p_deferrable0` stays the heat pump). flexd's demands
   follow behind and move when one comes or goes, so read them from flexd, not from EMHASS's
   sensors. flexd never publishes a setpoint for a fixed load.
-- A `heat_topology` in EMHASS needs `extend_deferrable_loads: true`. Without it EMHASS replaces all
-  loads, flexd's demands included.
+- `deferrable_load_groups` may name fixed loads and batteries only, because the numbers of flexd's
+  demands move.
+- A `heat_topology` is not supported: EMHASS adds or replaces loads itself in that mode, flexd's
+  demands included. flexd refuses one in its own inputs and switches a saved one off in its
+  requests. Describe those loads with `def_load_config` instead.
 
 **One caller per EMHASS instance.** EMHASS keeps one latest plan. If an automation of yours also
 calls `naive-mpc-optim`, each caller overwrites the plan of the other, and flexd may adopt a plan

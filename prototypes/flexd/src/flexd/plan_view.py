@@ -50,7 +50,12 @@ def _records_step(records: list[dict], default: timedelta) -> timedelta:
     return default  # single-record plans: trust the configured grid, not a 30-min guess
 
 
-def verify_plan_structure(plan: dict, mapping: dict, timestep: timedelta) -> None:
+def verify_plan_structure(
+    plan: dict,
+    mapping: dict,
+    timestep: timedelta,
+    anchor: datetime | None = None,
+) -> None:
     """Fail loud before adoption instead of reading 0 on schema drift or rescaling
     every window on a flexd-vs-EMHASS timestep mismatch (#1 Medium 9).
 
@@ -62,7 +67,8 @@ def verify_plan_structure(plan: dict, mapping: dict, timestep: timedelta) -> Non
     - consecutive timestamps are exactly one configured timestep apart;
     - every demand's slot has a finite numeric P_deferrable{slot} in every record
       (slots of fixed loads are EMHASS's business and are not read);
-    - record 0 sits on the mapping's anchor, one step either way allowed (the
+    - record 0 sits on `anchor` (step 0 of the payload; the mapping's when not given,
+      which has none without demands), one step either way allowed (the
       rounding-boundary limit documented in aggregator.grid_anchor).
     """
     records = plan.get("plan")
@@ -102,8 +108,9 @@ def verify_plan_structure(plan: dict, mapping: dict, timestep: timedelta) -> Non
                     f"plan record {i} {key} is {value!r}, not a finite number"
                 )
     anchors = {e.get("anchor") for e in mapping.values()} - {None}
-    if anchors:
+    if anchor is None and anchors:
         anchor = _parse(anchors.pop())
+    if anchor is not None:
         first = _parse(records[0]["timestamp"])
         if abs(first - anchor) > timestep:
             raise PlanStructureError(

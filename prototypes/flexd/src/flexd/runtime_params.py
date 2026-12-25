@@ -27,7 +27,7 @@ import httpx
 
 from flexd.aggregator import FLEXD_CANONICAL_KEYS, FLEXD_LEGACY_ALIASES
 from flexd.config import RuntimeParamsProviderConfig
-from flexd.fixed_loads import PER_LOAD_KEYS, check_lists
+from flexd.fixed_loads import GROUPS, PER_LOAD_KEYS, check_lists
 from flexd.models import parse_generated_at
 
 # bounds the whole fetch, not httpx's per-read timeout: a trickling server must
@@ -155,7 +155,7 @@ class RuntimeParamsProvider:
             except ValueError as exc:
                 raise StaleInputs(f"{self.source}: {exc}") from exc
         for key, value in doc.items():
-            if self._fixed_loads and key in PER_LOAD_KEYS:
+            if self._fixed_loads and (key in PER_LOAD_KEYS or key == GROUPS):
                 continue
             if not isinstance(value, list) or key in _FLEXD_OWNED_KEYS:
                 continue

@@ -126,7 +126,10 @@ class Scheduler:
                     # structural match against what was submitted, before anything is
                     # credited or adopted (raises PlanRejected)
                     verify_plan_structure(
-                        plan, mapping, timedelta(minutes=self._timestep_min)
+                        plan,
+                        mapping,
+                        timedelta(minutes=self._timestep_min),
+                        anchor=grid_anchor(now, self._timestep_min, self._ts_round),
                     )
                     # The old plan was served until this instant; credit it up to here,
                     # then make the new plan effective from here (Codex review finding 4).

@@ -138,11 +138,24 @@ solve_and_check() {
   }
   python tests/e2e/check_fixed.py "$FLEXD" "$1"
 }
+mqtt_read() { # payloads of one topic
+  "${COMPOSE[@]}" exec -T mosquitto sh -c "mosquitto_sub -t '$1' -W 2 || true" 2>/dev/null
+}
 withdraw() { curl -fsS -X DELETE "$FLEXD/api/v1/demands/$1?source=e2e"; }
 
 withdraw e2e-heatpump
 shared_phase flexd.fixed.yaml thermal+demand
 # setpoint topics exist for the demand only, never for the heater's slot
+for i in $(seq 1 10); do # the cycle may have run before flexd reached the broker
+  mqtt_setpoint="$(mqtt_read 'flexd/plan/demands/e2e-dishwasher/setpoint')"
+  [ -n "$mqtt_setpoint" ] && break
+  solve_and_check thermal+demand
+done
+rest_setpoint="$(curl -fsS "$FLEXD"/simple/demands/e2e-dishwasher/setpoint)"
+[ "$mqtt_setpoint" = "$rest_setpoint" ] || {
+  echo "FAIL: MQTT publishes $mqtt_setpoint W for the demand, REST says $rest_setpoint W" >&2
+  exit 1
+}
 topics="$("${COMPOSE[@]}" exec -T mosquitto \
   sh -c 'mosquitto_sub -t "flexd/plan/demands/#" -W 3 -F "%t=%p" || true' | sort)"
 echo "published: $(echo $topics)"

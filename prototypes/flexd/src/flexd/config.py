@@ -1,5 +1,6 @@
 """flexd.yaml loading with FLEXD_* env overrides. Fail loud at boot, never at runtime."""
 
+import json
 import logging
 import os
 import re
@@ -10,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
-from flexd.fixed_loads import check_complete, check_lists
+from flexd.fixed_loads import check_complete, check_lists, log_defaults
 from flexd.models import ID_PATTERN
 
 log = logging.getLogger(__name__)
@@ -292,6 +293,10 @@ def load_config(path: Path | str) -> FlexdConfig:
     if provider is not None and provider.path is not None:
         # a relative document path means "under data_dir", not the process cwd
         provider.path = cfg.data_dir / provider.path
+    try:
+        json.dumps(cfg.extra_runtime_params, allow_nan=False)
+    except (TypeError, ValueError) as exc:  # YAML reads 2026-12-25 as a date
+        raise ValueError(f"extra_runtime_params cannot be sent as JSON: {exc}") from exc
     if cfg.fixed_loads:
         if provider is None:
             check_complete(
@@ -301,6 +306,7 @@ def load_config(path: Path | str) -> FlexdConfig:
             )
         else:  # the document may bring what is missing here; checked per solve
             check_lists(cfg.extra_runtime_params, cfg.fixed_loads)
+        log_defaults(cfg.extra_runtime_params, cfg.fixed_loads)
     seen_ids: set[str] = set()
     for sd in cfg.standing_demands:
         if sd.id in seen_ids:
