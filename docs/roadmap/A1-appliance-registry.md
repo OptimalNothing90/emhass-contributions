@@ -1,117 +1,93 @@
-# A1: a registry for any number of appliances, with a good start time for each
+# A1: one registry for every need in the house
 
-Branch `feat/appliance-registry` in this repo. Needs F4 and F6. Card FLEXD-1. Size L.
+Branch `feat/appliance-registry` in this repo. Needs F4 and F6. Card FLEXD-1. Size M.
+A4 plans what this package stores; A5 adds chains and exclusive groups.
 
 ## Why
 
-A home has several machines that can wait: dishwasher, washing machine, dryer, and more over time. Each
-has a hard end: the dishes must be ready to unload at breakfast. Owner's decisions of 2026-12-25:
+A home has several machines that can wait: dishwasher, washing machine, dryer, and more over time. Each has
+a hard end: the dishes must be ready to unload at breakfast. Owner's decisions of 2026-12-25:
 
 - flexd is the **registry**. Any number of machines announce what they need and by when.
 - All open needs are planned **together**, with the car, the heat pump and the battery.
 - Each machine gets **good times back**. The household starts it. flexd controls nothing here.
 
-Today flexd offers a running on/off setpoint per step. For a program that is wrong in kind, and in a
-rolling simulation it gave a 1.4 kWh job 11.0 kWh.
+Today flexd knows a demand (energy, power, deadline) and templates that create one. It has no notion of a
+device, of a program, or of a run that somebody has taken in hand.
 
 ## The model
 
-**Device.** Kept in the registry, any number (`max_demands` still applies to open needs).
+One registry, two kinds of need. No second registry for appliances.
+
+| Object | Holds |
+|---|---|
+| **Device** | identity, programs, `ready_by` rules by time of day, quiet windows. Any number |
+| **Need** | one run: its own id, device, source, window, state, revision, and one requirement |
+| Energy requirement | remaining energy, minimum and maximum power, modulating or not: car, pool pump. Today's demand |
+| Program requirement | duration, power profile with its step length: dishwasher, washer, dryer |
+| **Standing rule** | creates an ordinary need every day, as `standing.py` already does |
+
+- **Announce.** Loading a machine creates a need: device, program (or its default), `ready_by` (hard, or from
+  the device's rule), optional `not_before`. One button press is enough. A device has at most one program need
+  that has not ended; pressing again changes nothing.
+- The need keeps a copy of the program as it was when announced.
+- `max_demands` limits active needs, not devices.
+
+**Program data.** Duration is required, because without it no latest start exists. For programs that vary,
+it is an upper bound, and its origin is stored (written by hand, learned). With energy and duration but no
+profile, the answer carries `estimate: true`, and a power limit counts as kept only when a peak is given.
+
+**State.**
+
+| State | Meaning |
+|---|---|
+| `open` | waits for a choice; the suggested time may still move |
+| `set` | the household has taken a time, e.g. as the machine's own delay. Reserved |
+| `running` | an actual start was reported |
+| `done`, `cancelled`, `missed` | ended |
+
+Time alone proves nothing. A `set` need whose start has passed without a report stays reserved for its
+duration and carries `execution_unknown`. A later report wins, also over `missed`: a machine that is running
+is always accepted. The chosen and the actual start are stored separately.
+
+## Answer for each need
 
 | Field | Meaning |
 |---|---|
-| `id`, `name` | |
-| `programs` | per program a power profile, or energy and duration. One is the default |
-| `ready_by` rules | by time of day: loaded in the evening, ready 06:30; loaded in the morning, ready 15:00 |
-| `quiet` | windows in which it must not run, e.g. the dryer at night |
-| `group` | optional shared limit: washer and dryer on one circuit, or "one at a time" |
+| `start_at`, `ready_at` | the suggestion, from A4. Never in the past, never beyond `ready_by` |
+| `latest_start` | from duration, `ready_by`, quiet windows and `not_before`. flexd computes it itself, so it is there when EMHASS is down. An **upper bound, not a reservation**: two machines can have the same one |
+| `state`, `reason`, `execution_unknown`, `estimate` | |
 
-A device can be defined in `flexd.yaml` or through the API. Today's `templates` become devices.
-
-**Need.** One run of one device, created when somebody loads the machine: device, program, `ready_by`
-(hard), optional `not_before`, optional `after` (the dryer follows the washer). One button press is
-enough, because the device knows its defaults. A device has at most one open need; pressing again changes
-nothing.
-
-**Life of a need.**
-
-| State | Meaning | In the plan |
-|---|---|---|
-| `open` | waits for its start; the suggested time may still move | one block between now and `ready_by` |
-| `set` | the household has taken a time, e.g. as the machine's own delay | fixed at that time |
-| `running` | reported, or the time of a `set` need has come | what is left, from now |
-| `done`, `cancelled` | | no |
-| `missed` | nobody started it by `latest_start` | no; the household is told what "now" would mean |
-
-**Answer, for every open need, after each planning cycle.**
-
-| Field | Meaning |
-|---|---|
-| `start_at`, `ready_at` | the suggested time |
-| `latest_start` | `ready_by` minus duration, earlier if a quiet window or `after` forces it. flexd computes it itself, so it is there when EMHASS is down |
-| `state`, `reason` | why there is no `start_at`, or that it cannot be ready in time |
-| `estimate` | true when no power profile is known |
-
-Times are dated instants with their offset. No answer names a start after `latest_start`.
-
-## Rules
-
-1. **Together.** One solve holds all open needs. Two machines never get the same cheap hour when the limits
-   do not allow both.
-2. **One bad need never costs the others their plan.** EMHASS answers "infeasible" for the whole house when
-   one block does not fit. flexd checks each need, each group and each `after` chain before the solve. If
-   the solve still fails, it leaves out the need with the least room, reports it, and solves again.
-3. **Calm times.** People read the time and make plans. Keep a suggestion unless the new one saves more than
-   a threshold (setting) or the old one is no longer possible.
-4. **Reality wins.** A machine that is already running is always accepted. The chosen and the actual start
-   are stored separately; a late start moves the end, and the answer says that `ready_by` is missed.
-5. **A new need is answered soon.** Registering one triggers a solve. Until it is done the answer carries
-   `latest_start` and `reason: planning`.
-6. **Needs survive** a restart of flexd.
+When no valid time is known, there is no `start_at`, and `reason` says why. flexd never shortens a program and
+never moves a deadline. Being ready in fact is up to the household; flexd can only say when to start.
 
 ## Start here
 
-- `audits/2026-12-25-appliance-model.md`: which EMHASS model fits, what a running program needs, and the
-  measured solve times with up to 15 machines.
-- `prototypes/flexd/src/flexd/`: `registry.py` (persistence, revisions, ownership), `templates.py`
-  (finish rules by time of day), `models.py`, `aggregator.py`, `scheduler.py` (`notify_change`),
-  `transports/`.
-- Upstream: `docs/passing_data.md` for sequence loads (a list as nominal power) and
-  `deferrable_load_groups`.
+- `audits/2026-12-25-appliance-model.md`.
+- `prototypes/flexd/src/flexd/`: `registry.py` (persistence, ownership, revision), `models.py`, `templates.py`,
+  `standing.py`, `config.py`, `transports/`.
 
 ## Steps
 
-1. Devices and needs as their own types in the registry, next to today's demands. Pool pumps, cars and
-   standing demands keep working as they do.
-2. Clock times become instants once, when the need is created. On the spring change a time that does not
-   exist is refused with a reason; in autumn the next future occurrence counts. `_next_occurrence` in
-   `templates.py` gets both wrong today. A `not_before` after `ready_by` is an error.
-3. Payload: every open need is a sequence between now and `ready_by`; quiet windows cut its window, and
-   phases with zero watts count as running. `set`: a window of exactly its length. `running`: only the
-   remainder by time overlap, starting at step 0. Everything else is not in the payload; zero hours does not
-   switch a sequence off. A program longer than the horizon is refused, because EMHASS cuts it off silently.
-4. `after`: plan the first machine, then give the second one the window behind it. Say in the outcome how
-   far this is from planning both freely.
-5. Solve time: a limit per cycle (setting, default 45 s as in EMHASS). When it is reached and EMHASS returns
-   a plan, use it; when it does not, keep the last suggestions as long as they are still possible.
-6. Calls on REST, simple API and MQTT: define a device, announce a need, set a time, running, done, cancel,
-   list all needs with their times. Plain-text answers for Loxone, one value per URL.
-7. Rewrite the dishwasher examples in `docs/clients/` and drop the warnings that point to this package. The
-   guide says which kind of device uses a setpoint and which uses times.
+1. Device and need in the registry, with today's demand, template and standing APIs kept as adapters on top.
+2. A planning generation, separate from `revision`: every change that affects feasibility raises it.
+   `revision` stays the same when a live demand is declared again, so it cannot serve for this.
+3. Clock rules become dated UTC instants once, with the configured time zone. On the spring change a time
+   that does not exist is refused; in autumn the next future occurrence counts (`_next_occurrence` gets both
+   wrong today). Quiet windows span midnight. Durations are counted in UTC. A `not_before` that leaves no room
+   is an error.
+4. `latest_start`, `missed` and `execution_unknown` are evaluated by flexd's own clock, between planning
+   cycles and right after a restart. They do not wait for EMHASS.
+5. Calls on REST and the simple API: devices, announce, `set`, `running` (with time), `done`, `cancel`, list
+   all needs. Devices come from `flexd.yaml`; creating them through the API can wait.
 
 ## Done when
 
 - `python -m pytest -q` passes in `prototypes/flexd`, with tests for:
-  - eight devices with open needs at once: every need has a time, each block is whole and in time, and the
-    limits hold; one device is then `set`, one `running`, one `cancelled`, and the rest is planned again;
-  - one need that cannot fit beside seven that can: seven times and one reason;
-  - washer and dryer in one group, and the dryer `after` the washer;
-  - loaded at 21:00 for 06:30, over midnight, and on both clock-change days;
-  - EMHASS down from announcement to `latest_start`; a restart in every state;
-  - each run is delivered exactly once over a day of re-solves;
-  - a noisy forecast does not move a suggestion back and forth;
-  - a start 20 minutes late on a 30 minute grid.
-- For the audit's example with a single machine, `start_at` is the start that trying every start finds.
-- The compose smoke test takes three devices through a day against EMHASS `v0.21.0`; two get times, one
-  is refused with a reason.
-- Demands that do not use this send the same payload as before (test).
+  - eight devices from YAML with needs in all states at once, before and after a restart;
+  - `latest_start` with a 4 h program for 06:30 in Berlin: 01:30 on 2027-03-28, 02:30 summer time on
+    2026-10-25; a 2 h program does not cross the change and proves nothing;
+  - loaded at 21:00 for 06:30; a quiet window over midnight; no room between `not_before` and `ready_by`;
+  - a latest start that passes between two cycles, and while flexd is down;
+  - button pressed twice; a second need while the first is open; a start reported after `missed`;
+  - today's clients: the existing API tests pass unchanged.

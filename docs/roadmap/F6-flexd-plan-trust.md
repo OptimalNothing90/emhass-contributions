@@ -41,7 +41,9 @@ four ways around it, confirmed in the source:
 5. Refuse at registration, or honour, every field of a demand: `p_min_w` through
    `minimum_power_of_deferrable_loads`; `current_power_w` only inside the window; `interruptible` with F2
    and A1. No field may be stored and ignored.
-6. Provider documents: check lists per load or battery against their count and the inner series against the
+6. The shared dry-run call: same token, same checks, `optim_status` read from the records, one 429 retried
+   after `Retry-After`. A4 and F3 use it.
+7. Provider documents: check lists per load or battery against their count and the inner series against the
    horizon. Require the first step for series that are positional.
 
 ## Done when

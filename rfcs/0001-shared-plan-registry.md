@@ -319,8 +319,7 @@ EMHASS has them since 0.18.7: `POST /api/v1/dry-run/<action>` takes the body of
    `soc_target_timestep` (hard, infeasible when out of reach).
 3. **Queries and what-if** (possible now, not built in flexd): the sidecar sends the live payload
    plus the hypothetical change to the dry-run URL and returns the plan to the asker. "What if
-   the car had to be at 80 % by 17:00" and "when should the dishwasher start to be ready at
-   06:30" are this kind of request. Roadmap packages A1 (start times) and F3 (what-if).
+   the car had to be at 80 % by 17:00" is this kind of request. Roadmap package F3 (what-if).
 
 Both safety properties that MMicieli and LesIT1 asked for in #1157 hold. An EMHASS older than
 0.18.7 answers 404 at the URL instead of running live, so no version check is needed. And
@@ -331,21 +330,18 @@ with `Retry-After`.
 ## Household appliances: advice, not control (2026-12-25)
 
 A dishwasher, a washing machine or a dryer runs a program. It needs one start time, not a setpoint
-per step, and it is started by a person or by its own timer. For these machines the sidecar gives
-advice and controls nothing. The full contract is roadmap package
-[A1](../docs/roadmap/A1-start-suggestions.md); it is designed, not built.
+per step, and it is started by a person or by its own timer. For these machines the sidecar is a
+registry that gives times and controls nothing. The full contract is roadmap package
+[A1](../docs/roadmap/A1-appliance-registry.md); it is designed, not built.
 
-- **Ask.** The household names the program and `ready_by`, the time at which the machine must be
-  *finished*. That time is hard. Optional: not before a time, and quiet hours. A request without a
-  known duration is refused. Nothing is stored and no plan changes; the answer comes from a dry run.
-- **Answer.** The best start, a few alternatives with their extra cost, and `latest_start`, which
-  the sidecar computes itself so that it is there when EMHASS is down. No answer names a start after
-  `latest_start`. If the machine cannot be ready in time any more, the answer says so. All times are
-  instants with an offset.
-- **Confirm** (optional). Only a start that the household reports enters the plan, at a fixed place,
-  and battery, car and heat pump are planned around it. The sidecar never moves a confirmed run. An
-  answer reserves nothing: if the start no longer fits when it is confirmed, the reply is a conflict
-  with new suggestions. A machine that is already running is always accepted.
+- **Announce.** The household announces a need with a hard finish time. The sidecar stores it at once and
+  plans all active needs together with the rest of the house. Any number of machines can have one.
+- **Answer.** Each open need gets a suggested start and a latest start, which the sidecar computes itself so
+  that it is there when EMHASS is down. The latest start is an upper bound, not a reservation. When no valid
+  time is known, there is none in the answer, and a reason is given.
+- **Act.** The household takes a time (`set`) or reports that the machine is running. A machine that is
+  running is always accepted.
+- Questions without a registration belong to roadmap package F3.
 - **No mains switching.** Nobody cuts the power of such a machine, neither to delay nor to stop it.
 
 In EMHASS a program is a sequence load, a list of powers as its nominal power. One constant block of

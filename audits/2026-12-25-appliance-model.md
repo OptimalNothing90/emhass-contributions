@@ -22,7 +22,8 @@ at once costs 0.443 EUR.
 
 - Both keep the program in one piece and solve in about 0.1 s.
 - A window one step too short makes the plan for **the whole house** infeasible, in both models. A sequence
-  longer than the whole horizon is cut off instead (read in `optimization.py`, not run).
+  longer than the whole horizon is cut off instead (read in `optimization.py`, not run). The window limits
+  power, so a first or last phase with zero watts may lie outside it.
 - A sequence ignores `operating_hours`. Zero hours does not switch it off; it has to leave the payload.
 
 ## A program that is already running
@@ -60,6 +61,19 @@ With 15 % PV noise the planned start moved 12.8 times in 15 solves. Keeping the 
 one saves more than 0.02 EUR moved it 0 times and cost nothing. No EMHASS parameter does this. flexd has to
 keep a suggestion unless a new one is clearly better. A startup penalty on a sequence load raises a `TypeError` in 0.21.0
 (davidusb-geek/emhass#1507, fix in #1508).
+
+## Not everything fits
+
+Checked with solves on 2026-12-25, after a review:
+
+- `deferrable_load_groups` with `max_power` works with sequences: two dishwashers under 2500 W were
+  staggered, 2200 W at most.
+- `mutual_exclusion` looks at power. A program `[2000, 0, 0, 0, 2000]` let a second machine run in its
+  middle. Windows work the same way.
+- Three needs in an exclusive group, A only at step 0, B and C both needing two of the steps 1 to 3:
+  infeasible. Without A still infeasible, without C solved. Dropping the tightest need is the wrong rule.
+- The same case with `deferrable_load_max_cost` of 100 each solves at once and returns A and B. That is a
+  usable diagnosis. It does not promise the largest possible set.
 
 ## A machine nobody has loaded yet
 

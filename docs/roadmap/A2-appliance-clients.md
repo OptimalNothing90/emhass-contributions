@@ -1,10 +1,10 @@
 # A2: from a suggested time to a running machine
 
-Branch `feat/appliance-clients` in this repo. Needs A1. Gate `owner` for the hardware test. Size M.
+Branch `feat/appliance-clients` in this repo. Needs A4. Gate `owner` for the hardware test. Size M.
 
 ## Why
 
-A1 gives every registered machine a time. The household does the rest, and this package shows how with as few steps as
+A4 gives every registered machine a time. The household does the rest, and this package shows how with as few steps as
 possible: load the machine, press one button, done. All of it lives in the user's automation; flexd does
 not talk to any machine.
 
@@ -18,7 +18,8 @@ not talk to any machine.
 ## Steps
 
 1. Notification, for any machine: "Best start 01:15. Set the delay to 3 h. Latest start 03:40", with the
-   answers "I set it", "start now" and "not today". The first two report the need as `set`.
+   answers "I set it", "start now" and "not today". "I set it" reports `set` with
+   its time; "start now" asks to start and reports `running` only when the person confirms it.
 2. Home Connect through Home Assistant: remote start becomes active, announce the need, send the
    suggested start as the machine's own delay, report it as `set`. The machine keeps the timer, so nothing depends on flexd afterwards.
    Door opened or arming lapsed: cancel and tell the user.

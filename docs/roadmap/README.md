@@ -21,11 +21,14 @@ person), `parked`, `done`.
 | [D1](D1-ev-requirements-refresh.md) | EV requirements and RFC 0001 say what is true today | this | E1 | none | done (2026-12-25, `96117ec`) |
 | [F4](F4-flexd-static-loads.md) | flexd shares EMHASS with loads it does not manage | this | E2 | none | done (2026-12-25, `f8ef240`) |
 | [F6](F6-flexd-plan-trust.md) | flexd uses only the plan it asked for | this | F4 | none | active (2026-12-25, `fix/flexd-plan-trust`) |
-| [A1](A1-appliance-registry.md) | A registry for any number of appliances, with a good start time for each | this | F4, F6 | none | blocked |
-| [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
+| [A1](A1-appliance-registry.md) | One registry for every need in the house | this | F4, F6 | none | blocked |
+| [A4](A4-joint-start-times.md) | All needs planned together, a time for each | this | A1 | none | blocked |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | ready |
-| [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A1 | owner | blocked |
+| [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | ready |
+| [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A4 | owner | blocked |
+| [A5](A5-chains-and-exclusive.md) | Washer before dryer, and one at a time | this | A4 | none | blocked |
 | [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | blocked |
+| [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | A4 | none | blocked |
 | [E2](E2-evcc-optimizer-backend.md) | flexd answers evcc's optimizer calls (spike) | this | F1, E1 | owner | done (2026-12-25, verdict: build it, [audit](../../audits/2026-12-22-evcc-optimizer-backend.md)) |
 | [U1](U1-publish-routing-schema.md) | Publish routing keys in `runtime_params.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1510) |
 | [U2](U2-openapi-action-bodies.md) | `/action/*` bodies in `openapi.json` | fork | none | post | parked (superseded by davidusb-geek/emhass#1511) |
@@ -33,7 +36,6 @@ person), `parked`, `done`.
 | [U4](U4-cookbook-ev-models.md) | evcc cookbook shows the v0.21 EV options | fork | E1 | post | ready |
 | [U5](U5-house-battery-not-into-ev.md) | House battery does not feed the car | fork | E1 | post | ready |
 | [U6](U6-battery-minimum-charge-power.md) | Minimum charge power for a battery | fork | E1 | post | ready |
-| [F3](F3-flexd-dry-run.md) | flexd answers what-if questions through dry-run | this | A1 | none | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 F4, F6 and F5 are conditions for E2 on real hardware. Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can

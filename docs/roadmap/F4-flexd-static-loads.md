@@ -1,6 +1,7 @@
 # F4: flexd shares EMHASS with loads it does not manage
 
-Branch `fix/flexd-static-loads` in this repo. Needs E2 merged (same files). Card FLEXD-1. Size M.
+Branch `fix/flexd-static-loads` in this repo. E2's spike changes the same files; whoever merges
+later rebases. Card FLEXD-1. Size M.
 
 ## Why
 
@@ -30,8 +31,10 @@ pump, hot water and battery) does not hold.
    setpoints for the fixed slots.
 3. Send every per-load list at full length (fixed plus flexible), with explicit defaults, and
    `def_load_config` with an empty object for each load that is not thermal: EMHASS takes the number of loads
-   from the length of `def_load_config`, so a shorter list drops the appended demands again. Fail loudly when
-   a list has another length. Include load groups and `def_availability`.
+   from the length of `def_load_config`, so a shorter list drops the appended demands again. Never add
+   `operating_timesteps_of_each_deferrable_load`: its mere presence zeroes the hours of every load.
+   Fail loudly when a list has another length, and before the request when the final number of loads exceeds
+   what EMHASS takes (100 loads, 100,000 load and battery steps). Include load groups and `def_availability`.
    Refuse `heat_topology` for now: EMHASS appends or replaces loads itself in that mode.
 4. `verify_plan_structure` checks slots 0 to N-1. Check the slots that flexd's demands really have, and the
    plan's start also when there are no demands.
@@ -46,6 +49,7 @@ pump, hot water and battery) does not hold.
 - `python -m pytest -q` passes in `prototypes/flexd`, with tests for: slot numbering with two fixed
   loads and two demands; list length mismatch; zero demands with and without the setting; unchanged
   payload when nothing is configured.
+- A test runs EMHASS's own `treat_runtimeparams` on the payload and checks the lists it hands to the solver.
 - The compose smoke test has a phase with one thermal load in `def_load_config` and one demand. Both
   get a plan, and flexd publishes only the demand.
 

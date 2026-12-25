@@ -1,6 +1,6 @@
 # F3: flexd answers what-if questions through dry-run
 
-Branch `feat/flexd-what-if` in this repo. Needs A1 and F6. Card FLEXD-1. Size M.
+Branch `feat/flexd-what-if` in this repo. Needs A4. Card FLEXD-1. Size M.
 
 ## Why
 
@@ -18,8 +18,7 @@ listed this as blocked; it is unblocked.
 
 ## Steps
 
-1. Driver method for the dry run. It checks `status == "ok"` and `schema_version`, and hands the
-   records to the existing structure check.
+1. Use F6's dry-run call.
 2. Route `POST /api/v1/what-if`: the same demand body as registration, solved together with the
    active demands. The answer names the slots for the new demand and every other demand whose slots
    moved. EMHASS allows one dry run at a time, so questions queue. Registry, ledger and adopted plan stay untouched.
