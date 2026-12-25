@@ -44,7 +44,7 @@ person), `parked`, `done`.
 | [M3](M3-whole-house-view.md) | The whole house on one page, cars first | this | M2, E4 | none | done (2026-12-25, `10e128f`) |
 | [A6](A6-choose-program.md) | flexd suggests the program as well as the time | this | R1 | none | done (2026-12-25, `a0db622`) |
 | [A7](A7-watch-only.md) | A machine nobody can control is recognised, with the time it still runs | this | A3, M3 | none | active (2026-12-25, `feat/recognise-runs`) |
-| [B1](B1-family-defects.md) | What a family week broke (into 0.3.0) | this | A6, M3, A7 | none | blocked |
+| [B1](B1-family-defects.md) | What a family week broke (into 0.3.0) | this | A6, M3, A7 | none | active (2026-12-26, `fix/family-defects`: 2 to 5, 7 to 10 and the states of 1; the rest comes with the page) |
 | [W1](W1-washing-gets-done.md) | The washing gets done, then flexd saves | this | B1 | none | blocked |
 | [W2](W2-fewer-presses.md) | flexd asks for less and says only what matters | this | W1 | none | blocked |
 | [W3](W3-family-view.md) | A page for everybody in the house (0.4.0) | this | W2 | none | blocked |
