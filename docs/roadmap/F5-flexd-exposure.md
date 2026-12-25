@@ -20,13 +20,16 @@ network may be able to send.
 
 ## Steps
 
-1. One bind variable per service. `FLEXD_BIND_ADDR` opens flexd only.
-2. Broker: password file from `.env` values, no anonymous access. Keep a documented way to use the
-   user's own broker.
+1. EMHASS and the broker publish no port by default; each gets its own variable. `FLEXD_BIND_ADDR` opens
+   flexd only.
+2. Broker: password file from `.env` values, no anonymous access, and an access list: only flexd
+   may write plan topics, clients only write demands. A client that treats a setpoint as a switch command makes
+   the broker the real boundary. Keep a documented way to use the user's own broker.
 3. Optional API token for flexd, off by default like EMHASS before 0.18.10, checked on every route
-   that changes state. Decide and document how a client that can only call a plain URL (Loxone)
+   that changes state, and by a second setting on reads too (the plan shows when a house is empty). Decide and document how a client that can only call a plain URL (Loxone)
    passes it.
-4. Reject state-changing requests that carry an `Origin` header which is not flexd's own.
+4. Reject state-changing requests that carry an `Origin` header which is not flexd's own, and unknown `Host`
+   names. State that the token crosses the network in clear text and how to put TLS in front.
 5. `FLEXD_EMHASS_URL` is fixed in the compose file although the quickstart says it can be set from the
    environment. Make the documented way work, including a start without the bundled EMHASS.
 6. Update the guides. State plainly what is open in each setup.

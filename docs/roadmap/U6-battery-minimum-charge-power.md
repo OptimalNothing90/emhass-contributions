@@ -28,6 +28,8 @@ Deferrable loads have this since `minimum_power_of_deferrable_loads`; batteries 
 
 ## Done when
 
+- The solve time claim names solver, input data, machine and number of repetitions.
+
 - The issue text is in `.tmp/U6-post.md` and has been shown to the owner.
 - After approval: scenarios a to c of E1 contain no charging step between 0 and the minimum, results
   without the key are identical to `upstream/master`, the solve time of the default configuration

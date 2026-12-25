@@ -22,7 +22,7 @@ listed this as blocked; it is unblocked.
    demand, such as a car.
 2. Route `POST /api/v1/what-if`: the same demand body as registration, solved together with the
    active demands. The answer names the slots for the new demand and every other demand whose slots
-   moved. Registry, ledger and adopted plan stay untouched.
+   moved. EMHASS allows one dry run at a time, so A1's questions and these share one queue. Registry, ledger and adopted plan stay untouched.
 3. A 429 from EMHASS (another run in progress) is retried once after `Retry-After`, for live cycles
    too. Today a live cycle reports it as rejected.
 4. Provider documents: exempt per-load and per-battery list keys (`def_availability`,

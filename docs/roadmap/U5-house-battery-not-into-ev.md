@@ -30,6 +30,9 @@ the battery off during charging is too blunt: it should keep supplying the rest 
 
 ## Done when
 
+- The rule is shown as a power balance per step with PV, another large load and two batteries. The measure
+  must not be zero by definition of the limit itself.
+
 - The comment is in `.tmp/U5-post.md` and has been shown to the owner.
 - After approval: scenario f from E1 gives 0 Wh from the house battery into the car while the house
   load is still served, results without the key are identical to `upstream/master`, and the full

@@ -28,10 +28,16 @@ pump, hot water and battery) does not hold.
    including `def_load_config`. They come from `flexd.yaml` or, per solve, from the provider document
    (temperatures and windows change). flexd appends its demands behind them. flexd never publishes
    setpoints for the fixed slots.
-3. Fail loudly when a per-load list has another length than the number of fixed loads.
-4. Add a setting that solves with zero demands when fixed loads or a battery exist. Default: today's
+3. Send every per-load list at full length (fixed plus flexible), with explicit defaults, and
+   `def_load_config` with an empty object for each load that is not thermal: EMHASS takes the number of loads
+   from the length of `def_load_config`, so a shorter list drops the appended demands again. Fail loudly when
+   a list has another length. Include load groups and `def_availability`.
+   Refuse `heat_topology` for now: EMHASS appends or replaces loads itself in that mode.
+4. `verify_plan_structure` checks slots 0 to N-1. Check the slots that flexd's demands really have, and the
+   plan's start also when there are no demands.
+5. Add a setting that solves with zero demands when fixed loads or a battery exist. Default: today's
    behaviour.
-5. Describe in the README which case a user is in: flexd owns the instance, or shares it. Name the
+6. Describe in the README which case a user is in: flexd owns the instance, or shares it. Name the
    rule "one caller per EMHASS instance", and that EMHASS's own scheduler (upstream issue 1493), once
    it exists, would be a second caller.
 

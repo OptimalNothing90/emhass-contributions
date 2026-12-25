@@ -24,7 +24,8 @@ the wrong place. A metering socket that stays on, or a meter in the circuit, see
 
 ## Done when
 
-- Tests with recorded or synthetic curves of three programs per machine: start and end within one minute,
+- Tests with recorded or synthetic curves of three programs per machine: start and end within one minute
+  at a reading every 10 s, and a stated tolerance for slower meters and for a gap of 5 minutes,
   energy within 5 %, a quiet phase of 10 minutes does not split a run, two similar programs stay apart or
   are reported as one.
 - A restart keeps the learned profiles.

@@ -67,7 +67,7 @@ house battery follows its planned setpoint.
 | No house battery discharge in the car's steps | Not reliable. In f1 and f3 the car moves to other steps and still takes 6.2 and 3.4 kWh. It holds only when the car is pinned to the steps of the first plan, which costs 0.92 EUR in f1 |
 | House battery discharge capped at the house load, all steps | **Works in one solve and for both models.** 0 kWh into the car in f1, f2 and f3, and the battery still delivers its 8.6 kWh to the house |
 | Group budget with the house battery as member | No effect on the flow into the car. Only weights from -1 to 0 are allowed for discharge, so discharge can loosen a budget and never tighten it |
-| `battery_soc_final_reward_factor` 0.6, `soc_final` = current SOC (battery model) | Gives the open surplus tier: 13.5 kWh from PV. All 10 steps are below 6 A. The factor applies to every battery |
+| `battery_soc_final_reward_factor` 0.6, `soc_final` = current SOC (battery model) | Gives the open surplus tier in this scenario: 13.5 kWh from PV. It is not a rule "PV only": with a high last price, charging from a cheap grid pays too. All 10 steps are below 6 A. The factor applies to every battery |
 
 The cap is one runtime key. `load` and `pv` are the forecasts sent in the same payload:
 

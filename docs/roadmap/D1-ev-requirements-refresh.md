@@ -27,6 +27,9 @@ dry-run and the federated backend as open pull requests.
 
 ## Done when
 
+- The matrix says per requirement what EMHASS can do, what flexd implements and what evcc executes. A found
+  key name alone does not count; the payload it needs is named.
+
 - `grep -n "0\.18\.6" docs/ev-requirements.md rfcs/0001-shared-plan-registry.md` lists only
   statements about history.
 - Each line of the section 6 tables is either changed or has a reason in the commit message.

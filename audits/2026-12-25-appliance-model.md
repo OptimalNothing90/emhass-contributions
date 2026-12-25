@@ -21,7 +21,8 @@ at once costs 0.443 EUR.
 | One constant block, peak power | 11:45, 0.105 EUR | 11:00, 0.105 EUR | plans 4.2 kWh instead of 1.31 |
 
 - Both keep the program in one piece and solve in about 0.1 s.
-- A window one step too short makes the plan for **the whole house** infeasible, in both models.
+- A window one step too short makes the plan for **the whole house** infeasible, in both models. A sequence
+  longer than the whole horizon is cut off instead (read in `optimization.py`, not run).
 - A sequence ignores `operating_hours`. Zero hours does not switch it off; it has to leave the payload.
 
 ## A program that is already running
@@ -56,7 +57,8 @@ must be taken out of that forecast, or it counts twice (`sensor_power_load_no_va
    demands accrue).
 2. `interruptible: false` is stored and ignored (`aggregator.py`).
 3. A job that no longer fits is shortened to the window and later set to zero hours while the state stays
-   `ok`. The machine then never runs, and nobody is told.
+   `ok`. The machine then never runs. Only the REST view shows it (`truncated`, `unschedulable`); the simple
+   API and MQTT do not.
 4. One power and one energy per demand, no profile.
 5. No states for a run (armed, committed, running, finished), no real start time.
 6. Every new plan replaces the old start.

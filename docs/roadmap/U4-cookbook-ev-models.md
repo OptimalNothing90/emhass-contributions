@@ -23,6 +23,9 @@ state of charge. Nobody finds that by reading the parameter list.
 
 ## Done when
 
+- For each payload shown: energy, window and minimum power of the returned plan were checked, not only
+  `status: ok`.
+
 - Each payload in the text was sent to a v0.21.0 dry-run and returned `status: ok`; the PR says so.
 - The docs build adds no warnings.
 - The PR text is in `.tmp/U4-post.md` and has been shown to the owner.
