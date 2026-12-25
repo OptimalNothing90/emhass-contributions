@@ -159,8 +159,9 @@ carries out the answer. The server is named in `OPTIMIZER_URI` and can be self-h
 still needs a sponsor token for it. A planner
 behind that address gets a large part of this document already normalised. Read in 0.321.1
 (`loadpointRequest` and `applyPlanGoal` in `core/site_optimizer_request.go`,
-`core/loadpoint_optimizer.go`); whether EMHASS can serve it is roadmap package
-[E2](roadmap/E2-evcc-optimizer-backend.md).
+`core/loadpoint_optimizer.go`). flexd has answered these calls from an EMHASS plan in a simulated
+run; the verdict is to build it, with conditions before real hardware (roadmap package
+[E2](roadmap/E2-evcc-optimizer-backend.md)).
 
 | Requirement | In the request or the execution | Limits |
 |---|---|---|
@@ -400,7 +401,8 @@ derived from its current bounds, the active phase count and the site voltage.
   model requirement, not an executor detail. Roadmap package U6.
 - Neither route knows the gap between the one-phase maximum and the three-phase minimum.
 - Lifecycle layer: `nominal_power_w` and `p_min_w`; `modulating: true` for a charger that
-  may run anywhere between the two. The prototype does not send `p_min_w` to EMHASS yet.
+  may run anywhere between the two. The prototype sends `p_min_w` to EMHASS only
+  when its evcc optimizer endpoint is on.
 
 Acceptance: with `effectiveMinCurrent` 5 A, `effectiveMaxCurrent` 16 A and `phasesActive` 3
 at 230 V (`Voltage` in `util/grid/grid.go`, which also applies a factor of √3 instead of 3 for a
@@ -760,7 +762,7 @@ requirement asks for. The last column is what is missing there.
 | R6 SOC with age and source | `vehicleSoc` (0 after a disconnect), no timestamp (Q1) | polls the vehicle by its own rules | none, no SOC field | `soc_percent`, observation time, source, age limit per source (proposed) |
 | R7 usable capacity | `vehicles.<name>.capacity`, `limitSoc`, `vehicleLimitSoc`, `effectiveLimitSoc`, `limitEnergy` (0.315) | stops at `effectiveLimitSoc` | none, takes the energy as given | cut to the usable capacity, with a reason |
 | R8 losses | `chargedEnergy` (Wh, at the meter) | | the energy is AC by definition | `charge_efficiency` (proposed) |
-| R10 power limits | `effectiveMinCurrent`, `effectiveMaxCurrent`, `phasesActive` | sets current and phases inside its limits | `nominal_power_w`, `modulating` | `p_min_w` is stored and not sent to EMHASS |
+| R10 power limits | `effectiveMinCurrent`, `effectiveMaxCurrent`, `phasesActive` | sets current and phases inside its limits | `nominal_power_w`, `modulating` | `p_min_w` reaches EMHASS only with the evcc optimizer endpoint on |
 | R14 no SOC | `vehicleSoc` 0, `limitEnergy`, `planEnergy` | | works, energy only | flag for the unknown SOC |
 | R15 late arrival | `connected`, `planOverrun` | | cuts the energy to the window, flag `truncated` | shortfall in Wh |
 | R16 never infeasible | `planOverrun` | | same cut; `unschedulable` for a closed window | grid limits are not considered |

@@ -15,7 +15,7 @@
   is unblocked. "One caller per EMHASS instance" is now a rule with its own section, including
   the built-in scheduler upstream plans in #1493. New section on household appliances: the
   sidecar advises, the household starts the machine. The EV mapping follows the measured choice of
-  model. New: evcc's optimizer interface as a possible source of EV demands, and the limitations
+  model. New: evcc's optimizer interface as a source of EV demands, with the verdict of the spike, and the limitations
   that work on the prototype showed.
 - **2026-11-04.** New section "Executor concerns moved from ev-requirements.md": phase
   switching, current steps, interruptibility and wakes, override detection, and the transport
@@ -364,9 +364,26 @@ optimizer request already carries". evcc 0.321.1 needs a sponsor token for this,
 self-hosted server; evcc master does not any more.
 It would be one more transport of the sidecar; EMHASS core stays untouched (#789).
 
-**No verdict yet.** Roadmap package [E2](../docs/roadmap/E2-evcc-optimizer-backend.md) tests this
-with a simulated evcc. Until it is decided, the working path is that EMHASS plans and glue
-translates the plan into evcc commands (`docs/cookbook/ev_evcc_nodered_mqtt.md` upstream).
+**Verdict of the spike (roadmap package [E2](../docs/roadmap/E2-evcc-optimizer-backend.md),
+2026-12-25): build it.** evcc accepted the sidecar as its optimizer without a change. In a run with
+simulated devices the charger followed EMHASS's plan through five 15-minute slots, two charging and
+three stopped, within about 10 seconds of each switch. When the sidecar was killed, evcc kept the
+last plan for 30 minutes, then finished with its own planner and reached the target. The adapter is
+in the prototype and off by default (`evcc_optimizer.enabled`).
+
+It is not ready for a real house. The audit lists the
+[conditions](../audits/2026-12-22-evcc-optimizer-backend.md#conditions-for-real-hardware):
+
+- evcc's house battery is read-only (`controllable: false`), so that only one side controls it;
+- roadmap packages F4 (share EMHASS with other loads), F5 (authentication) and F6 (only the plan that
+  was asked for);
+- forced charging enters EMHASS as a fixed load and not as a demand;
+- evcc and EMHASS use the same tariff, because evcc otherwise charges through a planned stop of one
+  slot;
+- a simulated run with PV surplus and one with phase switching. Neither has been run.
+
+Until then the documented path stays: EMHASS plans, and glue translates the plan into evcc commands
+(`docs/cookbook/ev_evcc_nodered_mqtt.md` upstream).
 
 ## EMHASS-core change: N1, structured plan output (shipped)
 
@@ -487,8 +504,9 @@ This RFC delivered **N1**. The rest is sequenced, not bundled:
   registers it again with the remaining energy (a refresh only extends the expiry): a 1.4 kWh dishwasher job was given 11.0 kWh in a rolling
   simulation (`audits/2026-12-25-appliance-model.md`). Machines with a program are not to be
   controlled by the sidecar; the plan for them is a suggested start time (roadmap A1).
-- **Some fields are stored and not honoured.** The prototype keeps `p_min_w` but does not pass it as
-  `minimum_power_of_deferrable_loads`, so a `modulating` car can still get steps below 6 A.
+- **Some fields are stored and not honoured.** The prototype passes `p_min_w` as
+  `minimum_power_of_deferrable_loads` only when the evcc optimizer endpoint is on. Without it a
+  `modulating` car can still get steps below 6 A.
   `interruptible` has no effect either (roadmap F6), nor has `priority` (no package yet).
 - **The state after a rejected cycle is too friendly.** `/simple/status` keeps answering `ok` while
   the old plan is young, and MQTT repeats the old setpoints. This and the loose binding between

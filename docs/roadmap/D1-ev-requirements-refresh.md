@@ -61,5 +61,7 @@ Found on the way:
   window. Both matter for U4.
 - A repeated plan goal per weekday is in evcc's request already (`applyPlanGoal`), so R9 is covered there.
 
-Not done: **E2 has no verdict yet**, RFC 0001 says so under "evcc as a source of EV demands". evcc
-statements were read in the source, not run.
+E2's verdict (build it, with conditions) was added to RFC 0001 on the same day, under "evcc as a source
+of EV demands".
+
+Not run: the evcc statements of the requirements document were read in the source.
