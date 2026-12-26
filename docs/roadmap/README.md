@@ -50,7 +50,8 @@ person), `parked`, `done`.
 | [W3](W3-family-view.md) | A page for everybody in the house (0.4.0) | this | W2 | none | done (2026-12-26, `c1e599b`) |
 | [W4](W4-german-messages.md) | Messages in the household's language (0.4.1) | this | W3 | none | done (2026-12-26, `270431e`) |
 | [C1](C1-home-assistant-by-itself.md) | A machine created in flexd is there in Home Assistant (0.5.0) | this | W4 | none | active (2026-12-26, `feat/ha-discovery`) |
-| [C2](C2-loxone-files.md) | A machine created in flexd is quick to have in Loxone (0.5.0) | this | C1 | owner | blocked |
+| [C4](C4-two-calls-for-anything.md) | Two calls for any automation: ask, report a start (0.5.0) | this | C1 | none | blocked |
+| [C2](C2-loxone-files.md) | A machine created in flexd is quick to have in Loxone (0.5.0) | this | C4 | owner | blocked |
 | [C3](C3-one-plan-one-address.md) | One plan for the whole house, by changing one address (0.6.0) | this | C1 | owner | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 

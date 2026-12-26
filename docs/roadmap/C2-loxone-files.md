@@ -1,6 +1,6 @@
 # C2: a machine created in flexd is quick to have in Loxone
 
-Branch `feat/loxone-files` in this repo. Needs C1. Card FLEXD-1. Size S. flexd 0.5.0.
+Branch `feat/loxone-files` in this repo. Needs C1 and C4. Card FLEXD-1. Size S. flexd 0.5.0.
 
 ## Why
 
