@@ -42,7 +42,7 @@ p { margin: .3rem 0; }
 .row + .cards, form + .cards { margin-top: 1rem; }
 .cards { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr)); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; }
-.head { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem; }
 .tag { border: 1px solid var(--quiet-ink); border-radius: 1rem; padding: 0 .6rem; font-size: .85rem; white-space: nowrap; }
 .big { font-size: 1.6rem; font-weight: 600; }
 .quiet { color: var(--quiet-ink); }
