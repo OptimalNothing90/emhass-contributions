@@ -457,8 +457,9 @@ async def _run_with_plan(registry, plan, demands=1):
         pytest.param(_non_object_record(), 1, id="record that is no object"),
     ],
 )
+@pytest.mark.parametrize("is_first", [True, False])
 async def test_invalid_plan_is_rejected_and_the_one_before_stays(
-    registry, bad, demands
+    registry, bad, demands, is_first
 ):
     good = _two_columns()
     driver = FakeDriver(result=good)
@@ -466,11 +467,12 @@ async def test_invalid_plan_is_rejected_and_the_one_before_stays(
         _seed(registry, id=f"load-{n}")
     view = FakeView()
     s = make_scheduler(registry, driver, view)
-    assert await s.run_once(now=NOW) == "ok"
+    if not is_first:
+        assert await s.run_once(now=NOW) == "ok"
     driver.result = bad
     # the same instant: a later one would reject every plan for its anchor alone
     assert await s.run_once(now=NOW) == "rejected"
-    assert len(view.adopted) == 1 and view.adopted[0][0] is good
+    assert [plan for plan, *_ in view.adopted] == ([] if is_first else [good])
 
 
 async def test_boundary_crossed_during_the_request_is_solved_again(registry):

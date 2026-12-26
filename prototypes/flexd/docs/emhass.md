@@ -80,4 +80,4 @@ For every client that switches something by a demand's values:
 - The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document was unusable), `stale` (no
   plan young enough), `no-run` (none yet).
 - Everybody who reaches flexd's port can use it unless you set `FLEXD_API_TOKEN`; `source` is a name and no proof. Never open flexd, EMHASS or the broker to the internet. [Who can reach what](exposure.md) has the settings.
-- In the simple API the values one polls (`setpoint`, `on`, `status`) never answer with an HTTP error, only with a value. What changes something (`register`, `done`, `refresh`) fails loudly, with a status that is not 2xx.
+- In the simple API the values one polls (`setpoint`, `on`, `status`) answer an unknown or expired demand with a value (`0`), never with an HTTP error; only a missing token is one. What changes something (`register`, `done`, `refresh`) fails loudly, with a status that is not 2xx.

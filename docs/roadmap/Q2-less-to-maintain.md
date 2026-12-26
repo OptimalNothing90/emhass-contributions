@@ -30,3 +30,26 @@ The words of the page went into a package of their own, [B2](B2-page-says-what-i
 
 - Lines before and after, for source, page, tests and guides. The source is clearly smaller; when it is not, the reason stands here.
 - Coverage of the source is not lower than before, and the addresses, topics and files of 0.6.0 work unchanged, except for the two features above.
+
+## Outcome (2026-12-26)
+
+| Lines | 0.6.0 | 0.7.0 | |
+|---|---:|---:|---:|
+@TABLE@
+
+- **The two features are gone**: `templates` and trying out other plans, with their addresses, topics, tools and texts. A file that still has `templates` gets one sentence at the start that says what to use, and flexd starts.
+- **Shorter with the same behaviour**: one field list for announcing over REST, MQTT and the plain addresses; one house per question instead of a list; wrappers with one caller; one contract for whoever switches something, where
+  five guides had their own copy; one set-up for the tests of the doors, one table for refused plans and one for refused demands.
+- **Why not more.** `vulture` finds nothing unused. A second reading of the whole source by Astra found six places with 46 lines; four were taken, two would only have made the code denser. What is left does different things that
+  look alike.
+@CHECKED@
+
+### What costs more than it gives: for the owner to decide
+
+Nothing of this is removed. Lines are estimates of the review of 0.4.1.
+
+| | Source / tests | Recommendation |
+|---|---:|---|
+| MCP over stdio beside HTTP | 55 / 20 | Remove when every agent in use speaks HTTP. It only passes messages on |
+| A car entered by hand, with a reserve | 170 to 250 / 300 to 500 | Keep while a car without evcc is possible. With evcc for every car: remove |
+| `priority` and `flexibility` at a demand | 10 / 15 | They do nothing and are there for old clients. Remove with the next change that breaks clients anyway |

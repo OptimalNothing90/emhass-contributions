@@ -694,7 +694,7 @@ function why(device, need) {
   const ask = async () => {
     asked[key] = null;
     try {
-      const answer = await api("GET", `devices/${need.id}/explain`);
+      const answer = await api("GET", `devices/${need.id}/explain`, undefined, { patience: PLANNING });
       if (answer.program !== need.program || (need.phase !== "now" && answer.start_at !== need.start_at)) {
         delete asked[key]; // flexd has planned again; the card is older than the answer
         return load({ redraw: true });

@@ -427,6 +427,7 @@ class Scheduler:
                         build=self._builder(demands, now, inputs),
                         steps=inputs.steps,
                         until=until,
+                        solve_anyway=True,
                     )
                     if planner.unanswered is not None:
                         raise planner.unanswered

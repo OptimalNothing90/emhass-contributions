@@ -339,6 +339,7 @@ def test_a_correction_reaches_the_plan(tmp_path):
     web = TestClient(house.flexd.web_app(), base_url="http://localhost")
     left = make_demand(id="boiler", source="config", energy_target_wh=3000)
     body = left.model_dump(mode="json", exclude_none=True) | {"nominal_power_w": 2000}
-    assert web.put("/api/v1/demands/boiler", json=body).status_code == 200
+    answer = web.put("/api/v1/demands/boiler", json=body)
+    assert answer.status_code == 200 and answer.json()["remaining_hours"] == 1.0
     house.cycle()
     assert house.registry.get("boiler").energy_target_wh == 3000

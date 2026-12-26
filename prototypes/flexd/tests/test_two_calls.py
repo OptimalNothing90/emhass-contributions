@@ -8,7 +8,9 @@ from datetime import datetime, timedelta
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.errors import Invalid, NoAnswer, Unknown
 from tests.house import HORIZON, SEVEN, House, device, served
 from tests.test_joint import local, pump
@@ -224,8 +226,74 @@ def test_too_many_questions(tmp_path):
     assert len(refused) == 10 and len(answers) == 20
 
 
-def test_a_question_and_a_cycle_take_turns(tmp_path):
+def test_a_question_leaves_no_trace(tmp_path):
+    house = house_at(tmp_path, DISHWASHER, device("washer", [2000] * 4))
+    house.announce("washer")
+    house.cycle()
+
+    def all_there_is():
+        return (
+            {p.name: p.read_bytes() for p in house.path.rglob("*") if p.is_file()},
+            house.view.raw_plan,
+            house.scheduler.planner.schedule,
+            house.registry.snapshot(house.now).generation,
+            len(house.driver.live),
+            house.scheduler.last_result,
+        )
+
+    before = all_there_is()
+    assert ask(house)["start_at"] and all_there_is() == before
+
+
+@pytest.mark.parametrize(
+    "error, said",
+    [
+        (PlanRejected("busy"), "busy"),
+        (httpx.ConnectError("gone"), "ConnectError"),
+        (TimeoutError(), "ask again"),
+        (NoSolution("Infeasible"), None),  # that is an answer
+    ],
+)
+@pytest.mark.parametrize(
+    "wish",
+    ["", "not_before=2026-07-07T22:00%2B02:00&ready_by=2026-07-08T09:00%2B02:00"],
+)  # the second is later than the plan goes, and has no start to try
+def test_emhass_gives_no_answer(tmp_path, error, said, wish):
     house = house_at(tmp_path)
+    house.solver.errors = [error] * 9
+    url = f"/api/v1/devices/dishwasher/recommendation?{wish}"
+    answer = TestClient(house.flexd.web_app(), base_url="http://localhost").get(url)
+    if said is None:
+        assert "Infeasible" in answer.json()["reason"]
+    else:
+        assert answer.status_code == 503 and said in answer.json()["detail"]
+    assert house.scheduler.last_result != "rejected"
+
+
+def test_an_answer_that_is_too_short_is_none(tmp_path):
+    house = house_at(tmp_path)
+    house.solver.spoil = lambda records: records[:8]
+    with pytest.raises(NoAnswer, match="8 of 96 steps"):
+        ask(house)
+
+
+def test_the_house_is_read_when_it_is_the_questions_turn(tmp_path):
+    house = house_at(tmp_path)
+
+    async def later():
+        async with house.scheduler._cycle_lock:
+            question = asyncio.create_task(house.actions.recommend("dishwasher"))
+            await asyncio.sleep(0.02)
+            house.now = SEVEN + timedelta(hours=18)
+        return await question
+
+    assert asyncio.run(later())["start_at"] >= house.now.isoformat()
+
+
+def test_a_question_and_a_cycle_take_turns(tmp_path):
+    house = house_at(tmp_path, DISHWASHER, device("washer", [2000] * 4))
+    house.announce("washer")
+    house.cycle()
     solve, running = house.solver.dry_run, []
 
     async def one_at_a_time(payload, *, timeout_s):
@@ -236,14 +304,13 @@ def test_a_question_and_a_cycle_take_turns(tmp_path):
         return await solve(payload, timeout_s=timeout_s)
 
     house.solver.dry_run = one_at_a_time
-    before = house.view.raw_plan
 
     async def both():
-        question = house.actions.recommend("dishwasher")
-        return await asyncio.gather(question, house.scheduler.run_once())
+        questions = (house.actions.recommend(d) for d in ("dishwasher", "washer"))
+        return await asyncio.gather(*questions, house.scheduler.run_once())
 
-    said, _ = asyncio.run(both())
-    assert said["start_at"] and house.view.raw_plan == before
+    first, second, cycle = asyncio.run(both())
+    assert first["start_at"] and second["start_at"] and cycle == "ok"
 
 
 def test_a_steady_pump_is_as_calm_as_in_the_live_plan(tmp_path):

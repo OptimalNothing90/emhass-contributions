@@ -15,10 +15,10 @@ Less to maintain, before anybody else begins with it. Addresses, topics and file
 
 ### Removed
 
-- **`templates`** in `flexd.yaml`, and `templates/<id>/start` over REST, the simple API and MQTT. Make a [device](docs/devices.md) of each, or register a demand with its deadline. A file that still has them gets a message at the
+- **`templates`** in `flexd.yaml`, its `templates/<id>/start` over REST and the simple API and `templates/<source>/<id>/start` over MQTT. Make a [device](docs/devices.md) of each, or register a demand with its deadline. A file that still has them gets a message at the
   start, and flexd starts.
-- **Trying out other plans**: "Other times" on the page, `GET /api/v1/devices/<id>/choices`, `POST /api/v1/what-if` and the tools `choices` and `what_if` for agents. *Why then?* and `explain` compare what a run costs now, at the last
-  moment and at every full hour; another time goes into the field on the card, and `recommendation` answers for other wishes.
+- **Trying out other plans**: "Other times" on the page, `GET /api/v1/devices/<id>/choices`, `POST /api/v1/what-if` and the tools `choices` and `what_if` for agents. *Why then?* compares what a run costs then, now and at the
+  last moment, `explain` also at the full hours the plan covers. Another time goes into the field on the card. For other wishes ask `/api/v1/devices/<id>/recommendation`, or the tool `recommend`.
 
 ## 0.6.0 (2026-12-26)
 

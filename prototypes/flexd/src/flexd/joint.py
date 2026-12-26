@@ -420,12 +420,14 @@ class JointPlanner:
         build: Callable[[list[Sequence], list[PowerGroup]], tuple[dict, dict]],
         until: float,
         steps: int | None = None,
+        solve_anyway: bool = False,
     ) -> list[Proposal]:
         """What to solve for the live needs in `house`, best first. A second proposal
         stands behind starts that were kept without a dry run to confirm them. `build`
         makes the payload with this round's demands and forecasts. `until` is the
         time.monotonic() at which the dry runs have to be over. `steps`: how far
-        this plan goes.
+        this plan goes. `solve_anyway`: ask EMHASS also when no start can be found, so that
+        whoever asks hears that it is away or has no plan.
 
         Raises NoSolution when the house has no plan whatever the open needs do,
         PlanStartMoved, and the httpx errors of an EMHASS that is not there."""
@@ -467,6 +469,8 @@ class JointPlanner:
         )
         self.unanswered = None
         choice = await self._choose(round_, todo, house)
+        if solve_anyway and not todo:
+            await round_.solve([])
         why, chosen = choice.reasons, choice.starts
         places = {p.need.id: p for p in choice.places}
         around = {n.id: n.start for n in fixed}
