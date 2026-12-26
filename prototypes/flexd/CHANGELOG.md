@@ -7,7 +7,7 @@ the page or by an agent; enter them again. The same goes for machines that wait
 or run; announce them again. Remove `any_programs` from saved devices first: 0.2.0 skips such a device, and forgets it as soon as it saves
 another one.
 
-## 0.3.0
+## 0.3.0 (2026-12-26)
 
 - **The whole house on the page**: every car with its charge, goal, planned times, cost and whether the goal is reached;
   sun, battery and grid at this moment and over the next 24 hours; heating and other fixed loads under names of yours
