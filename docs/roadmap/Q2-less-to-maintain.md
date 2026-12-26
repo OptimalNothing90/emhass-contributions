@@ -18,10 +18,15 @@ The words of the page went into a package of their own, [B2](B2-page-says-what-i
 ## The behaviour
 
 1. **Smaller, and the same.** Rules that exist twice, code for cases that cannot happen, tests that say the same thing again. In small commits, each with the lines it saves.
-2. **Features that cost more than they give** go into a list with a recommendation for the owner. None is removed without a yes.
+2. **Two features go.** The owner's decision of 2026-12-26:
+   - **The old templates**: `templates` in `flexd.yaml`, their addresses over REST, simple API and MQTT. A file that still has them gets a message at start that says what to use instead, and flexd starts.
+   - **What-if planning**: "Other times" on the page, `/choices`, `/what-if` and the tool for agents, with the extra solves behind them. Best and latest start, the choice of a program with
+     `any`, `explain` with its simple comparison of costs, and asking without announcing (C4) stay as they are.
+   The changelog names both under "Removed", with what to use instead. evcc, recognising programs from a meter and undo stay. Any other feature that costs more than it gives goes into a
+   list with a recommendation; it is not removed without a yes.
 3. Nothing new. No setting, no address, no state.
 
 ## Done when
 
 - Lines before and after, for source, page, tests and guides. The source is clearly smaller; when it is not, the reason stands here.
-- Coverage of the source is not lower than before, and the addresses, topics and files of 0.6.0 work unchanged.
+- Coverage of the source is not lower than before, and the addresses, topics and files of 0.6.0 work unchanged, except for the two features above.
