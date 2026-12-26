@@ -16,6 +16,14 @@ blueprint:
       description: The action of a phone with the companion app
       default: notify.mobile_app_phone
       selector: {text: {}}
+    language:
+      name: Language of the messages
+      default: en
+      selector:
+        select:
+          options:
+            - {label: English, value: en}
+            - {label: Deutsch, value: de}
 
 # one that waits for the end of a run does not begin again
 mode: single
@@ -28,6 +36,20 @@ triggers:
 variables:
   machine: !input machine
   notify_action: !input notify_action
+  language: !input language
+  # flexd's own texts, written here by tests/client_words.py
+  words:
+    {
+      "en": {
+        "at": "{0}",
+        "phone_finished": "Finished at {0}."
+      },
+      "de": {
+        "at": "{0} Uhr",
+        "phone_finished": "Fertig um {0}."
+      }
+    }
+  t: "{{ words[language] }}"
 
 actions:
   - action: rest_command.flexd_get
@@ -55,5 +77,5 @@ actions:
       - action: "{{ notify_action }}"
         data:
           title: "{{ answer.content.name }}"
-          message: "Finished at {{ as_timestamp(answer.content.ended_at) | timestamp_custom('%H:%M') }}."
+          message: "{{ t.phone_finished.format(t.at.format(as_timestamp(answer.content.ended_at) | timestamp_custom('%H:%M'))) }}"
           data: {tag: "flexd-{{ machine }}-done"}

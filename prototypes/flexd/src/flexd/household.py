@@ -14,6 +14,7 @@ from flexd.errors import Invalid
 from flexd.models import parse_generated_at
 from flexd.needs import ProgramNeed
 from flexd.storage import read_json, write_json
+from flexd.words import Words
 
 NOBODY_CAME = timedelta(minutes=45)  # after a program has ended
 ONCE_MORE = timedelta(hours=1)  # and this long after the first message
@@ -68,12 +69,12 @@ class Exceptions:
         return [span for kind, span in self.at(now).items() if kind != "holidays"]
 
 
-ANSWERS = {
-    "taken-out": "Taken out",
-    "moved-over": "Moved over",
-    "remind": f"In {REMIND_MIN} min",
-    "running": "It runs",
-    "cancel": "Not today",
+ANSWERS = {  # what one does -> its words
+    "taken-out": ("taken_out",),
+    "moved-over": ("moved",),
+    "remind": ("remind_in", REMIND_MIN),
+    "running": ("it_runs",),
+    "cancel": ("not_today",),
 }
 
 
@@ -95,6 +96,7 @@ def for_the_household(
     there: Callable[[datetime], datetime],
     now: datetime,
     clock: Callable[[datetime], str],
+    words: Words,
 ) -> list[dict]:
     """`full`: machines whose load is still in the drum, each with the need that takes it
     over. `to_start`: those without a timer. `without_time`: somebody does what flexd says,
@@ -124,7 +126,7 @@ def for_the_household(
                 "device": need.device,
                 "title": names.get(need.device, need.device),
                 "text": text,
-                "answers": [{"do": do, "label": ANSWERS[do]} for do in answers],
+                "answers": [{"do": do, "label": words(*ANSWERS[do])} for do in answers],
             }
         )
 
@@ -133,33 +135,35 @@ def for_the_household(
         times = [first, there(first + ONCE_MORE)]
         if need.remind_at:
             times = [there(need.remind_at)]
-        what = need.load or "Washing"
-        done = "is done" if need.reported_done else "should be done"
-        text = f"{what} {done} since {clock(need.ended_at)}. "
+        done = "done_since" if need.reported_done else "should_be_done_since"
+        text = words(done, need.load or words("washing"), clock(need.ended_at)) + " "
         if follower is None:
-            text += "Please take it out."
+            text += words("take_out")
             add(need, "empty", need.remind_at, times, text, "taken-out", "remind")
             continue
-        text += f"Next: {names.get(follower.device, follower.device)}."
+        text += words("goes_into", names.get(follower.device, follower.device))
         answers = "moved-over", "taken-out", "remind"
         add(need, "empty", need.remind_at, times, text, *answers, then=follower)
     for need in to_start:
         times = [need.chosen_start, need.chosen_start + LATE_START]
         if need.take:  # else somebody has chosen this time, also at night
             times = [there(at) for at in times]
-        what = f"{need.load}, " if need.load else ""
-        text = f"Please start it now ({what}{need.program.id})."
+        what = [need.load, words.program(need.program.id)]
+        text = words("start_yourself", ", ".join(filter(None, what)))
         add(need, "start", need.chosen_start, times, text, "running", "cancel")
     for need in without_time:
         latest = need.latest_start
-        text = "flexd found no time while you were there. Please start it yourself"
-        text += f", at the latest at {clock(latest)}." if latest else "."
+        text = words("no_time_while_there")
+        if latest:
+            text = words("no_time_while_there_latest", clock(latest))
         times = [there(no_time_since(need))]
         add(need, "no-time", need.followed_at, times, text, "running", "cancel")
     return out
 
 
-def for_the_keeper(problem: dict | None, since: datetime, now: datetime) -> list:
+def for_the_keeper(
+    problem: dict | None, since: datetime, now: datetime, words: Words
+) -> list:
     """One message for a fault that has lasted. `since`: when it was seen first."""
     if problem is None or now < since + MAY_COME_BACK:
         return []
@@ -174,7 +178,7 @@ def for_the_keeper(problem: dict | None, since: datetime, now: datetime) -> list
             "need": None,
             "device": None,
             "title": "flexd",
-            "text": f"{problem['text']} {problem['fix']}",
+            "text": words.problem(problem),
             "answers": [],
         }
     ]

@@ -60,6 +60,7 @@ from flexd.needs import (
 )
 from flexd.registry import KEEP_ENDED
 from flexd.storage import read_json, write_json
+from flexd.words import Language, Words
 
 log = logging.getLogger(__name__)
 
@@ -219,7 +220,9 @@ class DeviceManager:
         on_change=None,
         learned: Learned | None = None,
         exceptions: Exceptions | None = None,
+        language: Language = "en",
     ):
+        self.words = Words(language)
         self._exceptions = exceptions or Exceptions(None)
         # what the demands in the plan draw, for the power limits; flexd.actions knows it
         self.loads: Callable[[datetime], list[tuple]] = lambda now: []
@@ -386,7 +389,7 @@ class DeviceManager:
         programs = self._programs(d, groups)
         return {
             "id": d.id,
-            "name": d.name or d.id,
+            "name": self._name(d),
             "programs": list(programs),
             "default_program": d.default_program,
             "any_programs": [p.id for p in self._any_programs(d, groups)],
@@ -1667,11 +1670,9 @@ class DeviceManager:
             return next((b for a, b in away if a <= at < b), at)
 
         def clock(at: datetime) -> str:
-            there_and_then = at.astimezone(self._tz)
-            today = there_and_then.date() == now.astimezone(self._tz).date()
-            return f"{there_and_then:{'%H:%M' if today else '%a %H:%M'}}"
+            return self.words.at(at.astimezone(self._tz), now.astimezone(self._tz))
 
-        told = self.names(), there, now, clock
+        told = self.names(), there, now, clock, self.words
         return for_the_household(full, started, without, *told)
 
     def _is_away(self, now: datetime) -> bool:
@@ -1711,7 +1712,7 @@ class DeviceManager:
             defn = self._defs.get(need.device)
             named = {"name": defn and defn.name, "type": defn and defn.type}
             # another one of the kind has no name either
-            named["twin"] = len([d for d in self._defs.values() if not d.name and d.type == named["type"]]) > 1  # fmt: skip
+            named["twin"] = defn is not None and self._has_twin(defn)
             return {"id": need.device, **named, "load": need.load}
 
         full, to_start, without = self._to_do(now, house)
@@ -1802,7 +1803,17 @@ class DeviceManager:
         return self._tz.key
 
     def names(self) -> dict[str, str]:
-        return {d.id: d.name or d.id for d in self._defs.values()}
+        return {d.id: self._name(d) for d in self._defs.values()}
+
+    def _name(self, defn: DeviceDefinition) -> str:
+        return defn.name or self.words.machine(
+            defn.type, defn.id, not self._has_twin(defn)
+        )
+
+    def _has_twin(self, defn: DeviceDefinition) -> bool:
+        """Another one of the kind has no name either."""
+        others = (d for d in self._defs.values() if d.id != defn.id)
+        return any(d.type == defn.type and not d.name for d in others)
 
     def newest(self, device_id: str, now: datetime) -> dict | None:
         self._device(device_id)

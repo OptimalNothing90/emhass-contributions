@@ -1,7 +1,7 @@
 """The flows of docs/clients/home-assistant.md in a real Home Assistant, against two
 Home Connect machines and a phone that are stand-ins. About six minutes.
 
-    python tests/e2e/clients/run_home_assistant.py
+    python tests/e2e/clients/run_home_assistant.py [de]
 """
 
 import shutil
@@ -12,7 +12,7 @@ import httpx
 import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
-from stand import DRYER, ROOT, Client, block, run, wait_for
+from stand import DRYER, LANGUAGE, ROOT, Client, block, run, wait_for
 
 PORT = 18123
 URL = f"http://127.0.0.1:{PORT}"
@@ -20,6 +20,7 @@ HERE = Path(__file__).parent / "home-assistant"
 
 
 class HomeAssistant(Client):
+    silent = "phone_no_answer"
     name, port, inside, volume = "flexd-stand-ha", PORT, 8123, "/config"
     image = "ghcr.io/home-assistant/home-assistant:stable"
 
@@ -79,6 +80,7 @@ class HomeAssistant(Client):
                 "operation_state": f"sensor.{machine}_operation_state",
                 "door": f"sensor.{machine}_door",
                 "delay_by": f"b_s_h_common_option_{delay_by}_in_relative",
+                "language": LANGUAGE,
                 **more,
             }
             path = "flexd/flexd_home_connect.yaml"
@@ -89,6 +91,7 @@ class HomeAssistant(Client):
             "machine": DRYER,
             "loaded": "input_button.dryer_loaded",
             "delay_step": 1,
+            "language": LANGUAGE,
         }
         path = "flexd/flexd_tell_me.yaml"
         return [
@@ -99,7 +102,7 @@ class HomeAssistant(Client):
                 "id": "dryer_done",
                 "use_blueprint": {
                     "path": "flexd/flexd_is_done.yaml",
-                    "input": {"machine": DRYER},
+                    "input": {"machine": DRYER, "language": LANGUAGE},
                 },
             },
             {

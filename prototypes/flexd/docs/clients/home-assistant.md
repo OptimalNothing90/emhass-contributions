@@ -27,6 +27,9 @@ rest_command:
 Then import the blueprint that fits (Settings, Automations & scenes, Blueprints, Import blueprint; paste the address of
 the file on GitHub) and make one automation of it per machine.
 
+**In German:** the first, third and fourth blueprint ask for the language of their messages. What the second one passes on comes from flexd, with
+[`language: de`](../settings.md) there. Imported before 0.4.1? Import the blueprint again (its menu, *Re-import*); your automations stay, in English until you choose.
+
 ### Any machine: a message with three answers
 
 [`flexd_tell_me.yaml`](home-assistant/flexd_tell_me.yaml). You need the companion app and something that says

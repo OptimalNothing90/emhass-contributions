@@ -9,6 +9,13 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.4.1
+
+- **Messages in German**: `language: de` (`FLEXD_LANGUAGE`) for the household and whoever looks after flexd, texts and answer buttons, over REST and MQTT
+  ([guide](docs/devices.md#messages)). The files for Home Assistant and Node-RED ask for the language of what they say themselves; import them again. Without the
+  setting every message is as before.
+- The wall says "Next: Dryer" and "Please start it now (eco)", in the words of the messages.
+
 ## 0.4.0 (2026-12-26)
 
 First the washing gets done, then flexd saves. In a simulated week with 55 loads, following flexd 0.2.0 left 13 to 17 of them unwashed; now

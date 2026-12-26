@@ -135,6 +135,11 @@ NOTES = {
         "settings. Each view is a link that can be taken back, and flexd itself keeps "
         "the rights. Every press can be undone for a minute. For flexd 0.4.0."
     ),
+    "W4": (
+        "Messages in the household's language: `language: de` for texts and buttons over "
+        "REST and MQTT, a choice of language in the files for Home Assistant and Node-RED, "
+        "all from the texts of the page. English is unchanged. For flexd 0.4.1."
+    ),
 }
 
 

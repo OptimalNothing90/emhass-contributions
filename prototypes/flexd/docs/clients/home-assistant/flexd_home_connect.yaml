@@ -55,6 +55,14 @@ blueprint:
       description: HH:MM; leave it empty for the machine's usual times
       default: ""
       selector: {text: {}}
+    language:
+      name: Language of the messages
+      default: en
+      selector:
+        select:
+          options:
+            - {label: English, value: en}
+            - {label: Deutsch, value: de}
 
 # a door that opens while flexd is planning ends the attempt
 mode: restart
@@ -80,6 +88,46 @@ variables:
   program: !input program
   program_keys: !input program_keys
   ready_by: !input ready_by
+  language: !input language
+  # flexd's own texts, written here by tests/client_words.py
+  words:
+    {
+      "en": {
+        "at": "{0}",
+        "program_eco": "eco",
+        "program_auto": "auto",
+        "program_quick": "quick",
+        "program_cotton": "cotton",
+        "program_cupboard": "cupboard",
+        "phone_no_time": "flexd has no time for it: {0}.",
+        "phone_nothing_starts": "Nothing starts by itself.",
+        "phone_start_by": "Start it yourself by {0}.",
+        "phone_disarmed": "It will not start by itself any more: the door was opened or remote start has ended. Close the door and press remote start on the machine again.",
+        "phone_choose_there": "Choose the program {0} at the machine and start it, best at {1}. flexd cannot choose it there itself.",
+        "phone_not_taken": "The machine did not take the start time.",
+        "phone_yourself": "Start it yourself, best at {0}, at the latest at {1}.",
+        "phone_no_answer": "flexd has no time for it: it does not answer.",
+        "phone_declined": "flexd has no time for it: {0}."
+      },
+      "de": {
+        "at": "{0} Uhr",
+        "program_eco": "eco",
+        "program_auto": "Automatik",
+        "program_quick": "Kurz",
+        "program_cotton": "Baumwolle",
+        "program_cupboard": "Schranktrocken",
+        "phone_no_time": "flexd findet dafür keine Zeit.",
+        "phone_nothing_starts": "Von selbst startet nichts.",
+        "phone_start_by": "Starte selbst, spätestens {0}.",
+        "phone_disarmed": "Startet nicht mehr von selbst: Die Tür wurde geöffnet, oder der Fernstart ist abgelaufen. Schließe die Tür und drücke am Gerät noch einmal Fernstart.",
+        "phone_choose_there": "Wähle am Gerät das Programm {0} und starte es, am besten um {1}. flexd kann es dort nicht selbst wählen.",
+        "phone_not_taken": "Das Gerät hat die Startzeit nicht angenommen.",
+        "phone_yourself": "Starte selbst, am besten um {0}, spätestens um {1}.",
+        "phone_no_answer": "flexd antwortet nicht.",
+        "phone_declined": "flexd hat das abgelehnt. Bitte sieh auf der Seite von flexd nach."
+      }
+    }
+  t: "{{ words[language] }}"
 
 actions:
   - choose:
@@ -111,9 +159,7 @@ actions:
               - action: "{{ notify_action }}"
                 data:
                   title: "{{ found.content.name if found is defined else machine }}"
-                  message: >-
-                    It will not start by itself any more: the door was opened or remote start has ended.
-                    Close the door and press remote start on the machine again.
+                  message: "{{ t.phone_disarmed }}"
                   data: {tag: "flexd-{{ machine }}"}
               - action: rest_command.flexd_post
                 data: {path: "needs/{{ found.content.id if found is defined else machine }}/cancel", body: "{{ dict() }}"}
@@ -134,7 +180,7 @@ actions:
     response_variable: answer
     continue_on_error: true
   - variables:
-      need: "{{ answer.content if answer is defined else dict(detail='it does not answer') }}"
+      need: "{{ answer.content if answer is defined else {} }}"
       name: "{{ need.name or machine }}"
   - if: "{{ not need.start_at }}"
     then:
@@ -142,8 +188,8 @@ actions:
         data:
           title: "{{ name }}"
           message: >-
-            flexd has no time for it: {{ need.detail or need.reason }}. Nothing starts by itself.
-            {% if need.latest_start %}Start it yourself by {{ as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M') }}.{% endif %}
+            {{ t.phone_no_answer if not need else t.phone_declined.format(need.detail) if need.detail else t.phone_no_time.format(need.reason) }} {{ t.phone_nothing_starts }}
+            {% if need.latest_start %}{{ t.phone_start_by.format(t.at.format(as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M'))) }}{% endif %}
       - stop: no time
   - condition: "{{ need.state != 'running' }}"
   - variables:
@@ -162,8 +208,8 @@ actions:
         data:
           title: "{{ name }}"
           message: >-
-            Choose the program {{ need.program }} at the machine and start it, best at
-            {{ as_timestamp(need.start_at) | timestamp_custom('%H:%M') }}. flexd cannot choose it there itself.
+            {{ t.phone_choose_there.format(t.get('program_' ~ need.program, need.program),
+               t.at.format(as_timestamp(need.start_at) | timestamp_custom('%H:%M'))) }}
       - stop: no key for this program
   # planning took a while; the trigger above tells the person
   - condition: "{{ is_state(remote_start, 'on') and not is_state(door, 'open') }}"
@@ -188,6 +234,6 @@ actions:
         data:
           title: "{{ name }}"
           message: >-
-            The machine did not take the start time. Start it yourself, best at
-            {{ as_timestamp(need.start_at) | timestamp_custom('%H:%M') }}, at the latest at
-            {{ as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M') }}.
+            {{ t.phone_not_taken }} {{ t.phone_yourself.format(
+               t.at.format(as_timestamp(need.start_at) | timestamp_custom('%H:%M')),
+               t.at.format(as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M'))) }}

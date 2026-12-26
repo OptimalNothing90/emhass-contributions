@@ -12,8 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flexd.device_types import SMALL_LOADS
-from flexd.overview import PROBLEMS
 from flexd.transports.page import FILES
+from flexd.words import TEXT
 from tests.house import (
     ECO,
     SEVEN,
@@ -72,14 +72,7 @@ def test_the_token_guards_the_house_and_not_the_page(tmp_path):
 
 
 def test_every_word_exists_in_both_languages():
-    text = (FILES / "text.js").read_text("utf-8")
-    english, german = text.split("\n  de: {")
-    # a key stands at the start of a line or behind a comma
-    key = re.compile(r'(?:^\s*|", )"?([\w-]+)"?: "', re.M)
-    known, translated = set(key.findall(english)), set(key.findall(german))
-    from_api = {f"{part}_{code}" for part in ("text", "fix") for code in PROBLEMS}
-    assert len(known) > 100
-    assert translated == known | from_api
+    assert len(TEXT["en"]) > 100 and TEXT["en"].keys() == TEXT["de"].keys()
 
 
 # -- in a browser --------------------------------------------------------------------------

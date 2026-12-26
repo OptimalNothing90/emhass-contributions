@@ -6,36 +6,13 @@ from datetime import datetime, timedelta
 from flexd.emhass_driver import TokenProblem
 from flexd.plan_check import OFF_BELOW_W
 from flexd.scheduler import Outdated
+from flexd.words import TEXT
 
 AHEAD = timedelta(hours=24)
 
 # code: what is wrong, what to do about it
-PROBLEMS = {
-    "down": (
-        "EMHASS cannot be reached, so there are no new plans.",
-        "Check that EMHASS is running and that emhass_url is its address.",
-    ),
-    "token": (
-        "EMHASS does not accept flexd's token.",
-        "Set the value of EMHASS_API_TOKEN as FLEXD_EMHASS_TOKEN and restart flexd.",
-    ),
-    "rejected": (
-        "EMHASS found no plan that flexd can use.",
-        "The details name the reason. flexd tries again at the next step.",
-    ),
-    "stale_inputs": (
-        "The forecasts for the plan are missing or out of date.",
-        "Look at whatever writes the forecast document (runtime_params_provider).",
-    ),
-    "stale": (
-        "The last plan is too old to be used.",
-        "Plan now. If it stays like this, look at flexd's log.",
-    ),
-    "car": (
-        "evcc gets no plan for its cars, and charges them as it does without flexd.",
-        "The details name the reason, and docs/evcc.md says what to do about it.",
-    ),
-}
+CODES = "down", "token", "rejected", "stale_inputs", "stale", "car"
+PROBLEMS = {c: (TEXT["en"][f"text_{c}"], TEXT["en"][f"fix_{c}"]) for c in CODES}
 
 
 def problem(state: str, scheduler, evcc: dict | None = None) -> dict | None:

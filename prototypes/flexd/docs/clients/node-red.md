@@ -15,6 +15,7 @@ Import the file that fits (menu, Import, select a file), double-click the new ta
 | `NTFY`, `TOPIC` | your [ntfy](https://docs.ntfy.sh/) server and topic, for messages with buttons on the phone |
 | `NODE_RED` | the address at which your phone reaches Node-RED, for the buttons |
 | `TIMEZONE` | for the times in messages |
+| `LANGUAGE` | `en` or `de`, for the messages of this tab. *What the household has to do* passes on what flexd says: set [`language`](../settings.md) there |
 | `PROGRAM` | empty for the usual one, or `any`: flexd picks it ([which ones](../devices.md#any-program)) |
 
 Use a [server of your own](https://docs.ntfy.sh/install/) for ntfy: on the public one everybody who knows or guesses

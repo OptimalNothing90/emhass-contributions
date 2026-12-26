@@ -30,6 +30,7 @@ from flexd.metering import BIN, BIN_H, STANDBY_W, Run, apart_wh, may_be_apart_wh
 from flexd.models import ID_PATTERN
 from flexd.needs import MAX_DURATION_MIN, Program
 from flexd.storage import read_json, write_json
+from flexd.words import MADE_UP
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,6 @@ SAID = (0.8, 1.35), (0.5, 2.0)
 WHOLE = (0.9, 1.2), (0.6, 1.7)
 NOISE_WH = 10.0  # less does not tell two programs apart
 NEARLY_MIN = 10.0
-MADE_UP = r"\d+min-\d+wh(--\d+)?"  # a name that flexd gave, see Learned._new_id
 GROUPS = 20  # per device; the one not seen for longest makes room
 
 

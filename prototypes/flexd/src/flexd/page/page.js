@@ -1,11 +1,24 @@
 // The page of flexd. It only calls the public API, so whatever it shows or does, every
 // other client can do too. Text reaches the document as text nodes, never as HTML.
-import { TEXT } from "./text.js";
 import { carsView } from "./cars.js";
 import { byHour, fixedLoads, flowTable, flowTracks, isMore, loadName, moment } from "./house.js";
 import { forgetLink, links } from "./links.js";
 import { isEditing, machines } from "./machines.js";
 import { wall } from "./wall.js";
+
+// Every word of the page, in both languages. flexd reads the same file for its messages.
+const TEXT = await texts();
+async function texts() {
+  for (;;) {
+    try {
+      const answer = await fetch(new URL("text.json", import.meta.url));
+      if (answer.ok) return await answer.json();
+    } catch { /* the same as a bad answer */ }
+    document.getElementById("message").textContent = "flexd does not answer. / flexd antwortet nicht.";
+    await new Promise((again) => setTimeout(again, 5000));
+  }
+}
+document.getElementById("message").textContent = "";
 
 // -- words and times ---------------------------------------------------------------------
 const stored = (key) => localStorage.getItem(key) ?? sessionStorage.getItem(key);
@@ -436,6 +449,9 @@ function differentToday() {
 // what somebody says about a need
 const post = (id, what, body = {}) => () => press("POST", `needs/${id}/${what}`, body);
 
+// a machine whose load is still in it
+export const isDone = ({ is_known, load, since }) => t(is_known ? "done_since" : "should_be_done_since", load ?? t("washing"), when(since));
+
 // what the meter saw, and the one program that it can have been
 function question({ id, asks }) {
   if (!asks) return null;
@@ -494,7 +510,7 @@ function card(device) {
   if (full) {
     // the next one is in the machine, and this one goes on
     const next = [need, ...device.queue].find((n) => ["open", "queued"].includes(n?.state));
-    lines.push(h("p", {}, h("strong", {}, t(full.is_known ? "is_full" : "should_be_full", full.load ?? t("washing"), when(full.since)))),
+    lines.push(h("p", {}, h("strong", {}, isDone(full), " ", t("take_out"))),
       h("div.row", {},
         full.then && next && button("moved_and_next", ".main", post(next.id, "loaded", { source: "page", moved_over: true })),
         full.then && button("moved_over", next ? "" : ".main", post(full.then, "running", { source: "page" })),
@@ -780,7 +796,7 @@ function prices(price, place) {
 function problem() {
   const found = state.status.problem;
   if (!found) return null;
-  const word = (part) => (language === "de" ? TEXT.de[`${part}_${found.code}`] : null) ?? found[part];
+  const word = (part) => TEXT[language][`${part}_${found.code}`] ?? found[part];
   return h("section.card", { role: "alert" },
     h("h2.bad", {}, `⚠ ${t("problem")}`), h("p", {}, word("text")),
     h("p", {}, h("strong", {}, `${t("what_to_do")}: `), word("fix")),

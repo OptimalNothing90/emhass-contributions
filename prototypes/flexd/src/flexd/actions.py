@@ -799,7 +799,7 @@ class Actions:
         no longer true."""
         now = self.clock()
         fault = self._fault(now)
-        told = for_the_keeper(fault, self._fault_since or now, now)
+        told = for_the_keeper(fault, self._fault_since or now, now, self.devices.words)
         return self.devices.messages(now) + told
 
     def _fault(self, now: datetime) -> dict | None:

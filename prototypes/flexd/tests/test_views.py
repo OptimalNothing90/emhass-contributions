@@ -621,7 +621,7 @@ def test_the_wall_view(browser, tmp_path):  # noqa: F811
         calls = []
         page.on("request", lambda r: calls.append((r.method, r.url)))
         page.get_by_role("heading", name="Waschmaschine").wait_for()
-        page.get_by_text("sports kit ist fertig seit 10:00 Uhr").wait_for()
+        page.get_by_text("sports kit: fertig seit 10:00 Uhr").wait_for()
         page.get_by_text(re.compile("Geschirrspüler: Fertig etwa")).wait_for()
         assert page.locator("nav a").count() == 0
         controls = page.locator("button, a, input, select, summary")

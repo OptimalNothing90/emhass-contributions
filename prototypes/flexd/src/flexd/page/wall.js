@@ -1,6 +1,6 @@
 // The view for a display that everybody can see and touch: what somebody has to do now. It
 // has nothing to press that changes anything, and its link could not change anything either.
-import { called, h, isAway, state, t, title, when } from "./page.js";
+import { called, h, isAway, isDone, state, t, title, when } from "./page.js";
 
 export function wall() {
   const { tasks, running } = state.wall;
@@ -15,9 +15,8 @@ export function wall() {
   ];
 }
 
-function toDo({ kind, load, since, is_known, then, program }) {
-  if (kind === "empty") return [
-    h("p", {}, t(is_known ? "is_full" : "should_be_full", load ?? t("washing"), when(since))),
-    then && h("p", {}, t("goes_into", title(then)))];
+function toDo(task) {
+  const { kind, load, then, program } = task;
+  if (kind === "empty") return [h("p", {}, isDone(task), " ", t("take_out"), then && ` ${t("goes_into", title(then))}`)];
   return [h("p", {}, t("start_yourself", [load, called(program)].filter(Boolean).join(", ")))];
 }

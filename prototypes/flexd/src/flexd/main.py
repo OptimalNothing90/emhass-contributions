@@ -178,6 +178,7 @@ class Flexd:
                 on_change=self.scheduler.notify_change,
                 learned=Learned(cfg.data_dir / "learned.json"),
                 exceptions=Exceptions(cfg.data_dir / "exceptions.json"),
+                language=cfg.language,
             ),
             settings=settings(cfg),
             meters_path=cfg.data_dir / "meters.json",

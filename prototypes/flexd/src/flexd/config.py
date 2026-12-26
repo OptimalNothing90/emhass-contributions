@@ -41,6 +41,7 @@ from flexd.fixed_loads import check_complete, check_lists, log_defaults
 from flexd.localtime import minute_of_day, parse_presence, parse_window
 from flexd.models import ID_PATTERN, MAX_POWER_W
 from flexd.needs import Program
+from flexd.words import Language
 
 log = logging.getLogger(__name__)
 
@@ -330,6 +331,10 @@ class FlexdConfig(BaseModel):
     )
     timezone: str = setting(
         "UTC", "The house's clock, an IANA name such as `Europe/Berlin`"
+    )
+    language: Language = setting(
+        "en",
+        "Of the messages for the household and for whoever looks after flexd: `en` or `de`",
     )
     # None: what EMHASS says, see agree_with_emhass
     timestep_min: int | None = setting(

@@ -39,6 +39,14 @@ blueprint:
       description: HH:MM; leave it empty for the machine's usual times
       default: ""
       selector: {text: {}}
+    language:
+      name: Language of the messages
+      default: en
+      selector:
+        select:
+          options:
+            - {label: English, value: en}
+            - {label: Deutsch, value: de}
 
 # pressing again starts over, with the time that is best by then
 mode: restart
@@ -56,6 +64,66 @@ variables:
   program: !input program
   ready_by: !input ready_by
   tag: "flexd-{{ machine }}"
+  language: !input language
+  # flexd's own texts, written here by tests/client_words.py
+  words:
+    {
+      "en": {
+        "at": "{0}",
+        "minutes": "{0} min",
+        "hours": "{0} h {1} min",
+        "full_hours": "{0} h",
+        "program_eco": "eco",
+        "program_auto": "auto",
+        "program_quick": "quick",
+        "program_cotton": "cotton",
+        "program_cupboard": "cupboard",
+        "best_start": "Best start",
+        "best_now": "Best start: now",
+        "latest_start": "Latest start {0}",
+        "it_runs": "It runs",
+        "not_today": "Not today",
+        "phone_unheard": "flexd does not answer and does not know that.",
+        "phone_refused": "flexd says no: {0}",
+        "phone_no_time": "flexd has no time for it: {0}.",
+        "phone_choose": "Choose the program {0}.",
+        "phone_set_delay": "Set the delay to {0}.",
+        "phone_set": "I set it",
+        "phone_start_now": "Start now",
+        "phone_start_and_tell": "Start it now, then tell me.",
+        "phone_late": "It will be ready at {0}, later than wanted.",
+        "phone_no_answer": "flexd has no time for it: it does not answer.",
+        "phone_declined": "flexd has no time for it: {0}."
+      },
+      "de": {
+        "at": "{0} Uhr",
+        "minutes": "{0} min",
+        "hours": "{0} h {1} min",
+        "full_hours": "{0} h",
+        "program_eco": "eco",
+        "program_auto": "Automatik",
+        "program_quick": "Kurz",
+        "program_cotton": "Baumwolle",
+        "program_cupboard": "Schranktrocken",
+        "best_start": "Bester Start",
+        "best_now": "Bester Start: jetzt",
+        "latest_start": "Spätester Start {0}",
+        "it_runs": "Läuft jetzt",
+        "not_today": "Heute nicht",
+        "phone_unheard": "flexd antwortet nicht. Bitte sieh später nach, ob es angekommen ist.",
+        "phone_refused": "flexd hat das abgelehnt. Bitte sieh auf der Seite von flexd nach.",
+        "phone_no_time": "flexd findet dafür keine Zeit.",
+        "phone_choose": "Wähle das Programm {0}.",
+        "phone_set_delay": "Stelle {0} Verzögerung ein.",
+        "phone_set": "Eingestellt",
+        "phone_start_now": "Jetzt starten",
+        "phone_start_and_tell": "Starte jetzt und sag dann Bescheid.",
+        "phone_late": "Fertig um {0}, später als gewünscht.",
+        "phone_no_answer": "flexd antwortet nicht.",
+        "phone_declined": "flexd hat das abgelehnt. Bitte sieh auf der Seite von flexd nach."
+      }
+    }
+  t: "{{ words[language] }}"
 
 actions:
   - variables: # an answer to an older message must not count for this one
@@ -71,7 +139,7 @@ actions:
     response_variable: answer
     continue_on_error: true
   - variables:
-      need: "{{ answer.content if answer is defined else dict(detail='it does not answer') }}"
+      need: "{{ answer.content if answer is defined else {} }}"
       name: "{{ need.name or machine }}"
   - if: "{{ not need.start_at }}"
     then:
@@ -79,8 +147,8 @@ actions:
         data:
           title: "{{ name }}"
           message: >-
-            flexd has no time for it: {{ need.detail or need.reason }}.
-            {% if need.latest_start %}Latest start {{ as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M') }}.{% endif %}
+            {{ t.phone_no_answer if not need else t.phone_declined.format(need.detail) if need.detail else t.phone_no_time.format(need.reason) }}
+            {% if need.latest_start %}{{ t.latest_start.format(t.at.format(as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M'))) }}.{% endif %}
           data: {tag: "{{ tag }}"}
       - stop: no time
   - action: rest_command.flexd_get
@@ -97,23 +165,23 @@ actions:
       # none: no step of the button hits an hour at which it may run
       delay: "{{ rounded.content.delay_min if rounded is defined and rounded.status < 400 else none }}"
       delay_text: >-
-        {{ '' if delay is none else '%d min' % delay if delay < 60 else '%d h' % (delay // 60)
-           if delay % 60 == 0 else '%d h %d min' % (delay // 60, delay % 60) }}
+        {{ '' if delay is none else t.minutes.format(delay | int) if delay < 60 else
+           (t.hours if delay % 60 else t.full_hours).format((delay // 60) | int, (delay % 60) | int) }}
   - action: "{{ notify_action }}"
     data:
       title: "{{ name }}"
       message: >-
-        {% if chosen %}Choose the program {{ need.program }}. {% endif %}
-        {%- if delay == 0 %}Best start: now.
-        {%- else %}Best start {{ as_timestamp(need.start_at) | timestamp_custom('%H:%M') }}.
-        {%- if delay_text %} Set the delay to {{ delay_text }}.{% endif %}
-        {%- endif %} Latest start {{ as_timestamp(latest) | timestamp_custom('%H:%M') }}.
+        {% if chosen %}{{ t.phone_choose.format(t.get('program_' ~ need.program, need.program)) }} {% endif %}
+        {%- if delay == 0 %}{{ t.best_now }}.
+        {%- else %}{{ t.best_start }} {{ t.at.format(as_timestamp(need.start_at) | timestamp_custom('%H:%M')) }}.
+        {%- if delay_text %} {{ t.phone_set_delay.format(delay_text) }}{% endif %}
+        {%- endif %} {{ t.latest_start.format(t.at.format(as_timestamp(latest) | timestamp_custom('%H:%M'))) }}.
       data:
         tag: "{{ tag }}"
         actions:
-          - {action: "{{ set_it }}", title: I set it}
-          - {action: "{{ start_now }}", title: Start now}
-          - {action: "{{ not_today }}", title: Not today}
+          - {action: "{{ set_it }}", title: "{{ t.phone_set }}"}
+          - {action: "{{ start_now }}", title: "{{ t.phone_start_now }}"}
+          - {action: "{{ not_today }}", title: "{{ t.not_today }}"}
   - wait_for_trigger:
       - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ set_it }}"}}
       - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ start_now }}"}}
@@ -127,12 +195,12 @@ actions:
       - action: "{{ notify_action }}"
         data:
           title: "{{ name }}"
-          message: Start it now, then tell me.
+          message: "{{ t.phone_start_and_tell }}"
           data:
             tag: "{{ tag }}"
             actions:
-              - {action: "{{ it_runs }}", title: It runs}
-              - {action: "{{ not_today }}", title: Not today}
+              - {action: "{{ it_runs }}", title: "{{ t.it_runs }}"}
+              - {action: "{{ not_today }}", title: "{{ t.not_today }}"}
       - wait_for_trigger:
           - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ it_runs }}"}}
           - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ not_today }}"}}
@@ -168,8 +236,8 @@ actions:
         data:
           title: "{{ name }}"
           message: >-
-            {% if heard is none %}flexd does not answer and does not know that.
-            {%- elif heard.status >= 400 %}flexd says no: {{ heard.content.detail }}
-            {%- else %}It will be ready at {{ as_timestamp(heard.content.ready_at) | timestamp_custom('%H:%M') }}, later than wanted.
+            {% if heard is none %}{{ t.phone_unheard }}
+            {%- elif heard.status >= 400 %}{{ t.phone_refused.format(heard.content.detail) }}
+            {%- else %}{{ t.phone_late.format(t.at.format(as_timestamp(heard.content.ready_at) | timestamp_custom('%H:%M'))) }}
             {%- endif %}
           data: {tag: "{{ tag }}"}

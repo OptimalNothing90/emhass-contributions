@@ -1,7 +1,7 @@
 """The flows of docs/clients/node-red.md in a real Node-RED, against two Home Connect
 machines and an ntfy server that are stand-ins. About six minutes.
 
-    python tests/e2e/clients/run_node_red.py
+    python tests/e2e/clients/run_node_red.py [de]
 """
 
 import json
@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).parent))
-from stand import DRYER, HOST, ROOT, Client, run, wait_for
+from stand import LANGUAGE, DRYER, HOST, ROOT, Client, run, wait_for
 
 PORT = 18880
 URL = f"http://127.0.0.1:{PORT}"
@@ -58,6 +58,7 @@ class NodeRed(Client):
     def flows(self, flexd: str) -> list[dict]:
         """Imported as somebody would, with the variables of the tabs filled in."""
         shared = {"FLEXD": flexd, "NTFY": self.ntfy, "TOPIC": "house"}
+        shared["LANGUAGE"] = LANGUAGE
 
         def load(file: str, **values) -> list[dict]:
             path = ROOT / "docs/clients/node-red" / file

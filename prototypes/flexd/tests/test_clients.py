@@ -65,8 +65,9 @@ def test_both_node_red_flows_talk_to_flexd_alike():
         (code,) = [
             n["func"] for n in json.loads(file.read_text("utf-8")) if "func" in n
         ]
-        common.add(code[: code.index("const said")])
-    assert len(common) == 1
+        both = re.findall(r"^function (?:flexd|tell)\(.*?^}$", code, re.M | re.S)
+        common.add(tuple(both))
+    assert len(common) == 1 and len(both) == 2
 
 
 @pytest.mark.parametrize("file", sorted((GUIDES / "home-assistant").glob("*.yaml")))

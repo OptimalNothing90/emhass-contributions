@@ -1,8 +1,10 @@
 """What the client tests share: flexd, the real one, planning in steps of a minute with the
 stand-in for EMHASS from tests/house.py, where the test says which minute is cheap; and
-the scenarios every client has to pass, from loading to finished.
+the scenarios every client has to pass, from loading to finished. With `de` as an argument
+all of it speaks German.
 """
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,7 +18,10 @@ import httpx
 ROOT = Path(__file__).parents[3]
 sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
+from flexd.words import TEXT  # noqa: E402
 from tests import house as stand_in  # noqa: E402
+
+LANGUAGE = sys.argv[1] if len(sys.argv) > 1 else "en"
 
 MINUTE = timedelta(minutes=1)
 stand_in.STEP = MINUTE
@@ -58,7 +63,13 @@ def make_house(*machines: str) -> House:
     config = {"timestep_min": 1, "horizon_steps": 60, "stale_after_cycles": 10}
     # somebody is there, whenever this runs
     config["at_home"] = ["00:00-00:00"]
+    config["language"] = LANGUAGE
     return House(path, devices, **config)
+
+
+def words(key: str) -> str:
+    """What a message with this text has in any case, or the text of a button."""
+    return max(re.split(r"\{\d\}", TEXT[LANGUAGE][key]), key=len).strip()
 
 
 def say(text: str) -> None:
@@ -116,6 +127,7 @@ class Client:
 
     name, image, volume = "", "", ""
     port, inside = 0, 0
+    silent = "phone_silent"  # when flexd is away
     waits, runs, finished = "delayedstart", "run", "finished"  # the machine's words
 
     def configure(self, folder: Path, flexd: str) -> None: ...
@@ -167,14 +179,14 @@ def scenarios(house: House, client: Client, flexd) -> None:
         say(f"  by hand: {machine} {does}")
         client.hand(machine, does)
 
-    def message(containing: str) -> dict:
-        shown = client.message(containing)
+    def message(key: str) -> dict:
+        shown = client.message(words(key))
         say(f"  phone: {shown['title']}: {shown['message']}")
         return shown
 
-    def tap(shown: dict, label: str) -> None:
-        say(f"  tap: {label}")
-        client.tap(shown, label)
+    def tap(shown: dict, key: str) -> None:
+        say(f"  tap: {words(key)}")
+        client.tap(shown, words(key))
 
     def doing(machine: str, word: str, seconds: float = 60) -> None:
         what = f"{machine}: {word}"
@@ -216,8 +228,8 @@ def scenarios(house: House, client: Client, flexd) -> None:
     began = datetime.now(UTC) - timedelta(hours=2)
     how = {"source": "page", "now": house.now, "started_at": began}
     need = house.devices.running(BASIN, **how).id
-    shown = message("Please take it out")
-    tap(shown, "Taken out")
+    shown = message("take_out")
+    tap(shown, "taken_out")
     wait_for("it is empty", lambda: not house.devices.full(house.now), 20)
     assert not house.actions.messages()
     wait_for("the message is gone", lambda: client.is_gone(need), 20)
@@ -229,7 +241,7 @@ def scenarios(house: House, client: Client, flexd) -> None:
         doing(machine, client.waits)
         known(machine, "set")
         hand(machine, "open")
-        message("the door was opened")
+        message("phone_disarmed")
         known(machine, "cancelled")
         hand(machine, "close")
     hand("dishwasher", "arm")
@@ -239,31 +251,31 @@ def scenarios(house: House, client: Client, flexd) -> None:
 
     say("4. any machine: a message with three answers")
     client.loaded()
-    tap(message("Set the delay to"), "I set it")
+    tap(message("phone_set_delay"), "phone_set")
     known(DRYER, "set")
     say(f"  flexd: dryer set to {house.view_of(DRYER)['start_at']}")
     house.report("cancel", DRYER)
     client.loaded()
-    tap(message("Latest start"), "Start now")
-    shown = message("Start it now")
+    tap(message("latest_start"), "phone_start_now")
+    shown = message("phone_start_and_tell")
     time.sleep(1)
     known(DRYER, "open")  # asking is not running
-    tap(shown, "It runs")
+    tap(shown, "it_runs")
     known(DRYER, "running")
-    client.tap(shown, "Not today")  # an old button does nothing
+    client.tap(shown, words("not_today"))  # an old button does nothing
     time.sleep(1)
     known(DRYER, "running")
     time.sleep(70)  # both look once a minute whether something runs
     house.report("done", DRYER)
-    message("Finished at")
+    message("phone_finished")
     client.loaded()
-    tap(message("Latest start"), "Not today")
+    tap(message("latest_start"), "not_today")
     known(DRYER, "cancelled")
 
     say("5. flexd is stopped after the delay was set")
     flexd.__exit__(None, None, None)
     client.loaded()
-    message("not answer")
+    message(client.silent)
     started_on_time("dishwasher", at)
     doing("dishwasher", client.finished, 90)
     say("  the dishwasher ran and finished on its own timer")

@@ -273,6 +273,9 @@ has to be started, and no time at which nobody is there.
   `gone`, to take them back. When a phone cannot be reached, that message is lost; the second one comes an hour later.
 - Whoever follows flexd (`take`) and has no time after 15 minutes hears that, with the latest hour to start by hand.
 
+- **In German** with `language: de` ([settings](settings.md)), texts and buttons, over REST and MQTT. A machine without a name is then called what it is, "Geschirrspüler",
+  in `title` here and in `name` of every need. The [page](page.md) has a language for each browser. What flexd refuses or explains to programs stays English.
+
 Ready to use for [Home Assistant](clients/home-assistant.md#what-the-household-has-to-do) and [Node-RED](clients/node-red.md#what-the-household-has-to-do).
 
 ## When today is different
