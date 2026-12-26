@@ -69,3 +69,15 @@ the inputs of the old automation into the provider document. EMHASS's planned sc
   end of the running block, the deadline or the end of the plan, whichever comes first. A client
   switches off at that time unless it has heard a newer value. That covers a flexd, broker or network
   that died in between.
+## Fail-safe contract
+
+For every client that switches something by a demand's values:
+
+- **Follow `on` (or `setpoint`), and only until its `valid_until`.** flexd puts every rule into this one value: it is off when the demand is not in a usable plan, its window is closed or its deadline has passed.
+  After a failed cycle the plan before it stays in force for a while ([why](#what-a-setpoint-promises)). You need no check of the state word.
+- **Switch off by yourself** when `valid_until` has passed without a newer value, when a request fails or times out, or when `flexd/availability` says `offline`. Then flexd, the broker or the network is gone, and nobody will send
+  the OFF. For an EV charger "off" can also mean its own mode, such as evcc's `pv`.
+- The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document was unusable), `stale` (no
+  plan young enough), `no-run` (none yet).
+- Everybody who reaches flexd's port can use it unless you set `FLEXD_API_TOKEN`; `source` is a name and no proof. Never open flexd, EMHASS or the broker to the internet. [Who can reach what](exposure.md) has the settings.
+- In the simple API the values one polls (`setpoint`, `on`, `status`) never answer with an HTTP error, only with a value. What changes something (`register`, `done`, `refresh`) fails loudly, with a status that is not 2xx.

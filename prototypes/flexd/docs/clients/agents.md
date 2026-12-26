@@ -203,20 +203,6 @@ detail to the user instead of retrying silently.
 
 ## Fail-safe contract
 
-- **Follow `on` (or `setpoint`), and only until its `valid_until`.** flexd puts every rule into this one
-  value: it is off when the demand is not in a usable plan, its window is closed or its deadline has
-  passed. After a failed cycle the plan before it stays in force for a while
-  ([why](../emhass.md#what-a-setpoint-promises)). You need no check of the state word.
-- **Switch off by yourself** when `valid_until` has passed without a newer value, when a request fails or times out.
-  Then flexd, the broker or the network is gone, and nobody will send the OFF. For an EV charger
-  "off" can also mean its own mode, such as evcc's `pv`.
-- The state word is for people and alarms: `ok`, `skipped` (nothing to solve), `rejected` (EMHASS found
-  no plan or refused the request), `down` (EMHASS unreachable), `stale_inputs` (the forecast document
-  was unusable), `stale` (no plan young enough), `no-run` (none yet).
-- Everybody who reaches flexd's port can use it unless you set `FLEXD_API_TOKEN`; `source` is a name and no
-  proof. Never open flexd, EMHASS or the broker to the internet.
-  [Who can reach what](../exposure.md) has the settings.
-- Simple-API poll endpoints (`setpoint`, `on`, `status`) never return a 404 or other HTTP error —
-  they always return a value. The REST API's mutating endpoints (`POST`/`PUT`/`DELETE`
-  `/api/v1/demands/...`) fail loudly with a non-2xx status and a JSON error detail instead of
-  failing silently.
+Follow `on` (or `setpoint`), and only until its `valid_until`. **Switch off by yourself** when that has passed without a newer value,
+when a request fails or times out: then nobody will send the OFF.
+[The whole contract](../emhass.md#fail-safe-contract) is the same for every client.
