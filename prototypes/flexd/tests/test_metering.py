@@ -241,7 +241,7 @@ def test_runs_never_overlap_whatever_arrives():
             elif doing < 0.95:
                 runs.append(meter.tick(now))
             else:
-                runs.append(meter.cut())
+                runs.append(meter.cut(now))
         runs = [r for r in runs if r]
         assert runs
         for run in runs:
@@ -306,7 +306,7 @@ def test_a_machine_that_never_stops(tmp_path):
     meter, minute = Meter(), timedelta(minutes=1)
     meter.feed(SEVEN, 1)
     for i in range(1, 3 * 24 * 60, 10):
-        meter.feed(SEVEN + i * minute, 100)
+        meter.feed(SEVEN + i * minute, 150)
     assert len(meter.pieces) < 300 and meter.is_running
     meter.feed(SEVEN + timedelta(days=3), 1)
     assert meter.tick(SEVEN + timedelta(days=3, hours=1)).whole is False
@@ -500,7 +500,7 @@ def test_ways_in(tmp_path):
     assert web.post(url, json={"watts": 1, "at": ahead}).status_code == 422
     unknown = web.post("/api/v1/devices/oven/power", json={"watts": 1})
     assert unknown.status_code == 404
-    play(house, "washer", CURVES["washer"]["quick"], SEVEN + timedelta(hours=1))
+    play(house, "washer", CURVES["washer"]["cotton-60"], SEVEN + timedelta(hours=1))
     learned_url = "/api/v1/devices/washer/learned/cotton"
     renamed = web.put(learned_url, json={"program": "wool"})
     assert renamed.status_code == 200 and renamed.json()["programs"][-1] == "wool"
@@ -651,8 +651,8 @@ def test_a_program_named_when_it_was_started_by_hand(tmp_path):
     house = House(tmp_path, [machine("washer", "eco", "cotton")])
     feed(house, "washer", 1, *range(0, 25))
     house.report("running", "washer", source="home", program="cotton")
-    feed(house, "washer", 500, *range(25, 60))
-    feed(house, "washer", 1, *range(60, 85))
+    feed(house, "washer", 500, *range(25, 115))
+    feed(house, "washer", 1, *range(115, 140))
     assert list(learned(house, "washer")) == ["cotton"]
 
 
@@ -670,9 +670,9 @@ def test_another_course_is_another_program(tmp_path):
 @pytest.mark.parametrize("profile", [[0, 0], [-5, 100], [100] * 289, ["x"]])
 def test_a_damaged_file_falls_back_to_the_one_before(tmp_path, profile):
     house = House(tmp_path, [machine("washer", "cotton")])
-    curve = CURVES["washer"]["quick"]
+    curve = CURVES["washer"]["cotton-60"]
     play(house, "washer", curve, SEVEN + timedelta(hours=1))
-    play(house, "washer", curve, SEVEN + timedelta(hours=4))
+    play(house, "washer", curve, SEVEN + timedelta(hours=5))
     file = tmp_path / "learned.json"
     content = json.loads(file.read_text())
     content["washer"][0]["runs"][0]["profile_w"] = profile

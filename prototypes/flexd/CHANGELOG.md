@@ -28,11 +28,14 @@ another one.
   usual program.
 - **Machines that are only watched** (`watch_only`): started by hand, no suggestions, only "runs since, ready about".
 - A message when a machine is done, for Home Assistant and Node-RED, and as an MQTT event.
-- A run that is unlike the only program a device has is learned as a new one, no longer under that program's name. A machine with a power
-  meter runs until the meter knows the end, not until its time is up.
+- A machine with a power meter runs until the meter knows the end, not until its time is up.
 
 What behaves differently from 0.2.0, found in a simulated family week:
-
+- **One odd run changes no program.** A run that was stopped, or another program than the announced one, is kept without a name. Names
+  that 0.2.0 has given wrongly are taken away once at the first start: the page asks again which program that was.
+- **Two loads are two runs** when the second is announced after five minutes of rest, or heats up after a whole program that flexd knows.
+- **A lamp or a display is no run**, up to 100 W. flexd finds out what each machine draws at rest and keeps it in `meters.json`.
+- **A page without connection** greys out, names the time of what it shows, and never turns an old suggestion into "now".
 - **`done` means that somebody or a meter has said so.** Else the state is `probably-done` (it was started, its time is up) or
   `unconfirmed` (a time was taken, and nobody has said that it was started). Before, both were `done`. Automations that wait
   for `done` have to decide about these two.

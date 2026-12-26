@@ -32,7 +32,7 @@ the file on GitHub) and make one automation of it per machine.
 [`flexd_tell_me.yaml`](home-assistant/flexd_tell_me.yaml). You need the companion app and something that says
 "loaded": a button on the dashboard (helper of the type Button), a real one, or a sensor.
 
-> **Dryer.** Best start 01:15. Set the delay to 3 h. Latest start 03:40.
+> **Dryer.** Best start 13:15. Set the delay to 3 h. Latest start 16:40.
 > *I set it* · *Start now* · *Not today*
 
 - **I set it**: flexd plans the other machines around it. The delay counts from the moment you answer, as it does in the machine.

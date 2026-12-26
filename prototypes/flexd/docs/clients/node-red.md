@@ -25,7 +25,7 @@ the topic reads along and could press the buttons. Any other messenger works too
 [`flexd-tell-me.json`](node-red/flexd-tell-me.json), one tab for all machines. "Loaded" is the inject node, whose
 `msg.machine` is the machine's id in flexd, or `POST http://<node-red-host>:1880/flexd/dryer/loaded` from a button.
 
-> **dryer.** Best start 01:15. Set the delay to 3 h. Latest start 03:40.
+> **dryer.** Best start 13:15. Set the delay to 3 h. Latest start 16:40.
 > *I set it* · *Start now* · *Not today*
 
 `DELAY_STEP` is the step of the machine's delay button in minutes. "Start now" asks you to start the machine, and flexd

@@ -379,13 +379,21 @@ class Registry:
         return self.snapshot(now).programs
 
     def add_program_need(
-        self, need: ProgramNeed, now: datetime, reserved: Container[str] = ()
+        self,
+        need: ProgramNeed,
+        now: datetime,
+        reserved: Container[str] = (),
+        *,
+        instead_of: str | None = None,
     ) -> ProgramNeed:
         """`need.id` is made unique here: one id per run, never handed out twice and none
         of `reserved` (the devices). The limit does not hold back a machine that is
-        running already."""
+        running already, nor one that takes the place of another need."""
         with self._lock:
-            if need.state is State.OPEN and settle(need, now).is_live:
+            before = self._programs.get(instead_of)
+            replaces = before is not None and settle(before, now).is_live
+            more = need.state is State.OPEN and settle(need, now).is_live
+            if more and not replaces:
                 self._check_room(now)
             self._settle_all(now)
             revision = self._next_revision

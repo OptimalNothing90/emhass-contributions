@@ -10,15 +10,17 @@ look can still change the answer:
 - A **run** is stretches with less than QUIET between them, because programs pause for up
   to ten minutes. Its end is known QUIET late and dated back. Two loads that are closer
   look like one, unless flexd knows better (cut).
-- **Standby** is an hour in which it never draws more than STANDBY_W. It ends the run
-  before it, and from then on the machine counts as on only above it.
+- **Standby** is what the machine draws while it does nothing: an hour in which it never
+  draws more than STANDBY_W, or three in which it draws little and always the same. It ends
+  the run before it, and from then on the machine counts as on only above it. Known once,
+  twenty minutes of it are enough.
 
 Pure clock arithmetic, no I/O.
 """
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from itertools import accumulate, takewhile, zip_longest
+from itertools import accumulate, pairwise, takewhile, zip_longest
 
 ON_W = 10.0  # above most standby, below any pump
 QUIET = timedelta(minutes=20)
@@ -26,6 +28,11 @@ STOP = timedelta(minutes=1)  # shorter ones do not end a stretch
 STRETCH = timedelta(minutes=3)
 MIN_WH = 10.0
 STANDBY_W = 25.0
+IDLE_W, IDLE = 100.0, timedelta(hours=3)  # a machine with a display, a lock, a lamp
+SAME = 1.3  # so far apart is the same draw
+STRONG_W = 50.0  # every program draws more than this at some time
+PAUSE = timedelta(minutes=5)  # at rest for so long, it can have been loaded again
+HEAT_W = 300.0  # less is a pump or a drum
 MINUTE, HOUR = timedelta(minutes=1), timedelta(hours=1)
 # a value holds until the next one, because some meters only report changes; for longer
 # than this nobody can say what happened
@@ -38,7 +45,7 @@ MAX_BINS = timedelta(days=1) // BIN  # longer than any program
 
 
 def apart_wh(course: list[float], other: list[float]) -> float:
-    """The one measure of likeness: how far two courses (mean watts per BIN) ever are from
+    """The measure of likeness for courses: how far two courses (mean watts per BIN) ever are from
     each other in the energy drawn until the same moment. One that has ended draws
     nothing more."""
     apart = accumulate(a - b for a, b in zip_longest(course, other, fillvalue=0.0))
@@ -97,6 +104,15 @@ class Meter:
     start: datetime | None = None  # of the run under way
     is_running: bool = False  # it is one for certain
     endless: bool = False  # on for longer than any program
+    idle_w: float = 0.0  # what it draws while it does nothing, once that is known
+    is_next: bool = False  # it was loaded again after a short rest
+
+    def __post_init__(self) -> None:
+        if self.idle_w:
+            self.on_w = self._above_idle()
+
+    def _above_idle(self) -> float:
+        return max(ON_W, 1.5 * min(self.idle_w, STANDBY_W), SAME * self.idle_w)
 
     @property
     def is_on(self) -> bool:
@@ -115,7 +131,7 @@ class Meter:
                 self.pace = max(self.pace, at - since)
         if w <= self.on_w and not self.pieces:
             self.off_since = self.off_since or at
-            if w < self.on_w / 2:
+            if w < self.on_w / 2 and self.idle_w <= STANDBY_W:
                 self.on_w = ON_W  # its standby is a low one after all
         self.last = at, w
         self._judge(at)
@@ -136,7 +152,8 @@ class Meter:
             return run
         if standby := self._standby(now):
             begin = standby[0].begin
-            self.on_w = max(ON_W, 1.5 * max(p.high for p in standby))
+            self.idle_w = min(IDLE_W, max(p.high for p in standby))
+            self.on_w = self._above_idle()
             self.pieces = [p for p in self.pieces if p.begin < begin]
             run = self._end(self._stretches(begin))
             self.off_since = self.off_since or begin
@@ -152,7 +169,9 @@ class Meter:
     @property
     def rested_since(self) -> datetime | None:
         """Since when the machine had been at rest when this run began, if it had."""
-        rested = self.off_since and self.start and self.start - self.off_since >= QUIET
+        if not (self.off_since and self.start):
+            return None
+        rested = self.is_next or self.start - self.off_since >= QUIET
         return self.off_since if rested else None
 
     def rests_for(self, now: datetime) -> timedelta:
@@ -161,12 +180,37 @@ class Meter:
             return timedelta(0)
         return now - self._last_on()
 
-    def cut(self) -> Run | None:
+    def cut(self, now: datetime, at: datetime | None = None) -> Run | None:
         """The run is over earlier than its rest alone would tell: the machine has been
-        loaded again, or the time of its program is up."""
-        if self.is_on or not self.pieces:
+        loaded again, or the time of its program is up. `at`: it was over then, and what
+        came after its rest is the next one."""
+        if not self.pieces or (at is None and self.is_on):
             return None
-        return self._end(self._stretches(self.last[0]))
+        at = at or self.last[0]
+        later, pace = [p for p in self.pieces if p.begin >= at], self.pace
+        self.pieces = [p for p in self.pieces if p.end <= at]
+        run = self._end(self._stretches(at))
+        self.is_next = run is not None
+        if later:
+            self.pieces, self.pace = later, pace
+            self._judge(now)
+        return run
+
+    def next_load(self, now: datetime) -> tuple[Run, datetime] | None:
+        """(run, when the next one began): the run up to the last rest after which the machine has begun to heat again, as
+        if it had been loaded anew. Pumps and a drum that turns are no sign of that."""
+        found, pieces = self._stretches(now), self._until(now)
+        for before, after in reversed([*pairwise(found)]):
+            if after[0] - before[1] < PAUSE:
+                continue
+            first = max(p.high for p in pieces if p.end <= before[1])
+            second = max(p.high for p in pieces if p.begin >= after[0])
+            if second < max(first / 2, HEAT_W):
+                return None
+            begin = found[0][0]
+            profile = self._profile(begin, before[1])
+            return Run(begin, before[1], profile, whole=False), after[0]
+        return None
 
     def so_far(self, now: datetime) -> list[float]:
         """Mean power per BIN of the run under way."""
@@ -216,17 +260,22 @@ class Meter:
         self.is_running = self.endless
         if found:
             begin, end = self._span(found)
-            if self._wh(begin, end, now) >= MIN_WH:
-                strong = max(p.high for p in self._until(now)) > STANDBY_W
-                self.is_running = self.is_running or strong or end - begin >= HOUR
+            self.is_running = self.is_running or self._counts(begin, end, now)
             self.endless = self.endless or now - begin > (MAX_BINS + 1) * BIN
         if self.endless or not found:  # nothing to keep for long
             self.pieces = [p for p in self.pieces if now - p.end < 2 * HOUR]
 
     def _stretches(self, until: datetime) -> list[tuple[datetime, datetime]]:
-        """Those that count."""
+        """Those that count. A long time at the beginning in which it drew no more than
+        while it does nothing is no part of the program. A meter that has just come does
+        not know how much that is."""
+        pieces = self._until(until)
+        idle = max(SAME * self.idle_w, 0.0 if self.off_since else STANDBY_W)
+        lead = list(takewhile(lambda p: p.high <= idle, pieces))
+        if len(lead) < len(pieces) and lead and lead[-1].end - lead[0].begin >= 2 * BIN:
+            pieces = pieces[len(lead) :]
         found: list[list] = []  # begin, end, Wh
-        for p in self._until(until):
+        for p in pieces:
             if p.high <= self.on_w:
                 continue
             if found and p.begin - found[-1][1] <= STOP:
@@ -234,6 +283,11 @@ class Meter:
             else:
                 found.append([p.begin, p.end, p.wh])
         return [(a, b) for a, b, wh in found if b - a >= STRETCH or wh >= MIN_WH]
+
+    def _counts(self, begin: datetime, end: datetime, now: datetime) -> bool:
+        """Is that a run of a machine, and no lamp?"""
+        strong = any(p.high > STRONG_W for p in self._until(now))
+        return strong and self._wh(begin, end, now) >= MIN_WH
 
     def _wh(self, begin: datetime, end: datetime, now: datetime) -> float:
         return sum(p.wh for p in self._until(now) if p.begin >= begin and p.end <= end)
@@ -251,16 +305,29 @@ class Meter:
         return [round(w, 1) for w in bins]
 
     def _standby(self, now: datetime) -> list[Piece] | None:
-        """The pieces of an hour that never went above STANDBY_W."""
-        weak = lambda p: p.high <= STANDBY_W  # noqa: E731
-        found = list(takewhile(weak, reversed(self._until(now))))[::-1]
-        return found if found and now - found[0].begin >= HOUR else None
+        """The pieces at the end in which it does nothing, when they are long enough."""
+        last_first = self._until(now)[::-1]
+
+        def at_the_end(low: float, high: float) -> list[Piece]:
+            return list(takewhile(lambda p: low <= p.high <= high, last_first))[::-1]
+
+        known, level = self.idle_w, last_first[0].high
+        kinds = [(0.0, STANDBY_W, HOUR)]
+        if level <= IDLE_W:
+            kinds.append((level / SAME, level * SAME, IDLE))
+        if known:
+            kinds.append((known / SAME, known * SAME, QUIET))
+        for low, high, long in kinds:
+            found = at_the_end(low, high)
+            if found and now - found[0].begin >= long:
+                return found
+        return None
 
     def _end(self, stretches: list, *, whole: bool = True) -> Run | None:
         run = None
         if stretches:
             begin, end = self._span(stretches)
-            if self.is_running or self._wh(begin, end, self.last[0]) >= MIN_WH:
+            if self.is_running or self._counts(begin, end, self.last[0]):
                 self.start = begin
                 whole = whole and self.rested_since is not None and not self.endless
                 whole = whole and not self._is_guessed(begin, end)
@@ -268,7 +335,7 @@ class Meter:
                 run = Run(begin, end, profile, whole)
             self.off_since = end
         self.pieces, self.pace, self.start = [], timedelta(0), None
-        self.is_running = self.endless = False
+        self.is_running = self.endless = self.is_next = False
         return run
 
     def _is_guessed(self, begin: datetime, end: datetime) -> bool:

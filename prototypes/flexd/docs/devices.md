@@ -75,22 +75,38 @@ the circuit, sees every run. Send flexd what the machine draws, whenever the met
 
 Never let such a socket switch the machine.
 
-- **flexd knows by itself when the machine runs and when it has finished**, also when nobody announced it, and plans
-  the others around it. It takes the machine as running once that has drawn 10 Wh, and as finished after 20 minutes of rest. Both times are dated back. When a run takes longer than its program should, the plan learns of that.
-- A drum that turns for less than three minutes now and then, against creases, does not count. Standby does
-  not count either: below 10 W at once, up to 25 W after an hour. So a program that never draws more than 25 W is not seen, and a
-  gentle one whose drum hardly moves for 20 minutes, without heat, can look like two.
-- Two loads less than 20 minutes apart look like one run, unless the first was reported done and the second announced.
-- **Every whole run is kept** (the last five per program, in `learned.json`). Runs of about the same length, energy and course
-  are one program: 10 % or 10 minutes, 15 % or 50 Wh, and never more than 20 % apart in what they have drawn. The typical course is that
-  of a real run, the one with the middle energy.
+- **flexd knows by itself when the machine runs and when it has finished**, also when nobody announced it, and plans the others around
+  it. A run has drawn 10 Wh and at some time more than 50 W. It has ended after 20 minutes of rest, and sooner when flexd
+  [knows its program](#which-program-runs-and-until-when) or somebody announces the next load. Both times are dated back.
+- **What a machine draws while it does nothing is no run**: up to 10 W at once, up to 25 W after an hour, and up to 100 W when it has
+  been the same for three hours, such as a lamp, a lock or a display. flexd keeps this for each machine (`meters.json`), and from
+  then on 20 minutes of it are enough. Short turns of the drum against creases, less than three minutes and 10 Wh, are no part of the
+  program either. So a program that never draws more than 50 W is not seen, and a gentle one whose drum hardly moves for 20
+  minutes, without heat, can look like two.
+- **Two loads one after the other** are two runs when somebody announces the second one after five minutes of rest. Without a word, a new
+  heating phase after five minutes begins the next run when the one before was a whole program that flexd knows, and no longer one
+  can still be under way. Else they look like one, up to 20 minutes of rest.
+- **Whole runs are kept** (the last five per program, in `learned.json`), unless somebody called them off or they lasted longer than a
+  day. Runs of about the same length, energy and course are one program: 10 % or 10 minutes, 15 % or 50 Wh, and never more
+  than 20 % or 50 Wh apart in what they have drawn until the same moment. The typical course is that of a real run, the one with the
+  middle energy.
+- **One odd run changes nothing.** A run gets the name of the program somebody announced, or of the only one the machine has, when it
+  took between 0.8 and 1.35 times as long and between half and twice the energy, and when it is not nearer to another program. Is the
+  course of that program known, it has to be like it. Else it was stopped, or something else was chosen at the machine: it is
+  kept without a name, and the program stays as it was.
 - **Say once which program it was**, on [the page](page.md#machines), with `PUT /api/v1/devices/dishwasher/learned/135min-1200wh` and
-  `{"program": "eco"}`, or through an agent. Not needed when the program was named at the announcement, or when the machine has
-  only one. Until then the run can be announced under the name flexd gave it.
+  `{"program": "eco"}`, or through an agent. What a person says counts, however odd the run looks. Until then it can be
+  announced under the name flexd gave it.
 - A learned course of power replaces a typical one and one of energy and duration. **One that you wrote yourself always
   counts.** `DELETE` on the same address forgets a program.
-- **Not learned** is a run that was not seen from the beginning, with 20 minutes of rest before it, to the end, or one in which a meter that
-  reports regularly was silent for more than about six minutes while the machine was on.
+- **Not learned** is a run that was not seen from its beginning to its end, or one in which a meter that reports regularly was silent for
+  more than about six minutes while the machine was on. flexd has seen the beginning when the machine rested for 20 minutes before,
+  or when it has told two loads apart.
+
+How exact it is, with made-up curves: start and end are right to one reading, the energy to 1 % at a reading every 10
+seconds and 3 % at one a minute. With one every five minutes, or a gap of five minutes, the energy can be off by what the machine draws
+in that time, up to 175 Wh while it heats, and twice that for slow readings. Ten seconds to a minute is a good
+interval. A meter that only sends changes works too, if it speaks at least once an hour while the machine is on.
 
 ### Which program runs, and until when
 
@@ -101,7 +117,7 @@ is the one from above: how far two courses are ever apart in the energy drawn un
   counts with the likely one. A dryer that waits for the washing, and "ready by", count with the longest that is still possible.
 - One written only as energy and duration has no course to compare. It is ruled out when much more energy was drawn.
 - `seen` says how sure it is: `certain` when only one is left, `likely`, or `unknown` when none fits. Then the end is that of the usual
-  program, and the run is learned as a new one. Without a comparison it is `null`.
+  program, and the run is kept without a name. Without a comparison it is `null`.
 - **A program that was announced counts** until the readings clearly contradict it and another one fits. `announced_as` then has its name.
 - Typical programs are estimates. They stay possible for longer and are never the most likely one while a learned or written one with
   a course of power fits. So this begins to help with the first learned program.
@@ -119,8 +135,8 @@ How often the most likely one is right, with made-up curves of three programs ea
 Programs begin alike, so the first minutes are a guess, and a dryer's programs differ only in when they end. The right one was
 never ruled out. flexd does not change its mind for a program that ends within the same quarter of an hour.
 
-- **The end:** when only one learned or written program is possible any more and its time is up, five minutes of rest are enough. Else it takes 20, and until then
-  the run goes on, so that nothing that waits for it starts in a pause.
+- **The end:** when only one learned or written program is possible any more and its time is up, five minutes of rest are enough. Else it takes 20, unless the
+  next load is announced or heats up, and until then the run goes on, so that nothing that waits for it starts in a pause.
 - A meter that falls silent while the machine draws power has not seen the end: flexd then goes by the time of the program and says
   so (the state is `probably-done`), and there is no message.
 - A run that had begun before flexd or the meter was there is not compared.
@@ -137,11 +153,6 @@ devices:
 It needs no programs. flexd suggests no time and asks for nothing. It says "runs since 22:31, ready about 00:01", and plans the rest of
 the house around it. During the first run it can only say that the machine runs; from the second one of the same program on it
 knows the end.
-
-How exact it is, with made-up curves: start and end are right to one reading, the energy to 1 % at a reading every 10
-seconds and 3 % at one a minute. With one every five minutes, or a gap of five minutes, the energy can be off by what the machine draws
-in that time, up to 175 Wh while it heats, and twice that for slow readings. Ten seconds to a minute is a good
-interval. A meter that only sends changes works too, if it speaks at least once an hour while the machine is on.
 
 ## Announce, start, report
 
@@ -164,7 +175,7 @@ are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer alwa
   a `reason` when there is none.
 - **Announcing again** changes the need of a machine that still waits to what you say this time: another program, another
   `ready_by`. What you leave out stays, so the button pressed twice is one load. Once somebody has taken a time or it runs,
-  nothing changes. `announced` in the answer says `new`, `changed` or `unchanged`. With `wait_s` also `changed-since`: somebody else has announced
+  nothing changes, unless its power meter says that it has been at rest for five minutes: then this is the next load. `announced` in the answer says `new`, `changed` or `unchanged`. With `wait_s` also `changed-since`: somebody else has announced
   it differently while you waited.
 - `latest_start` is the last moment to be ready in time, with quiet windows counted in. flexd computes it by
   itself, also while EMHASS is down. It is an upper bound and not a reservation: two machines can have the

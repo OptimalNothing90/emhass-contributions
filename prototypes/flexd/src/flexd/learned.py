@@ -6,8 +6,10 @@ the middle energy; an average of several would smear the heating peaks.
 """
 
 import logging
+import math
 import re
 import threading
+from collections.abc import Callable
 from datetime import timedelta
 from functools import cached_property
 from pathlib import Path
@@ -30,6 +32,11 @@ from flexd.storage import read_json, write_json
 log = logging.getLogger(__name__)
 
 RUNS = 5  # kept per group
+# (times as long), (times as much energy) as a program. With little or much in the drum, and
+# often against an estimate; one that was stopped is shorter:
+SAID = (0.8, 1.35), (0.5, 2.0)
+# without a word from anybody:
+WHOLE = (0.9, 1.2), (0.6, 1.7)
 NOISE_WH = 10.0  # less does not tell two programs apart
 GROUPS = 20  # per device; the one not seen for longest makes room
 
@@ -111,6 +118,48 @@ class SeenRun(BaseModel):
             and apart <= may_be_apart_wh(more)
         )
 
+    @classmethod
+    def of(cls, run: Run) -> "SeenRun":
+        minutes = (run.end - run.start) / timedelta(minutes=1)
+        return cls(ended_at=run.end, minutes=minutes, profile_w=run.profile_w)
+
+    def _times(self, program: Program) -> tuple[float, float]:
+        """How many times as long and as much energy as the program says. An estimate has
+        no course to compare."""
+        hours = program.duration / timedelta(hours=1)
+        return self.minutes / 60 / hours, self.energy_wh / (program.mean_w * hours)
+
+    def _within(self, program: Program, limits: tuple) -> bool:
+        pairs = zip(self._times(program), limits)
+        return all(low <= times <= high for times, (low, high) in pairs)
+
+    def may_be(self, program: Program) -> bool:
+        """When somebody has said that it was this one."""
+        if program.is_estimate:
+            return self._within(program, SAID)
+        apart = apart_wh(self.profile_w, program.on_grid(BIN))
+        most = 1.5 * may_be_apart_wh(self.energy_wh)
+        return self._within(program, SAID) and apart <= most
+
+    def far_from(self, program: Program) -> float:
+        return sum(abs(math.log(max(times, 0.01))) for times in self._times(program))
+
+    def is_rightly(self, name: str, programs: dict[str, Program]) -> bool:
+        """It can have been this one and is not nearer to another that it can have been.
+        Of two that are about as near the name decides, because somebody has said it."""
+        if not self.may_be(programs[name]):
+            return False
+        nearest = min(self.far_from(p) for p in programs.values() if self.may_be(p))
+        return self.far_from(programs[name]) <= nearest + 0.1
+
+    def is_whole(self, program: Program) -> bool:
+        """Was that the whole program, from beginning to end?"""
+        if program.is_estimate:
+            return self._within(program, WHOLE)
+        course = {"profile_w": program.on_grid(BIN)}
+        course["minutes"] = program.duration / timedelta(minutes=1)
+        return self.model_copy(update=course).is_like(self)
+
     def as_program(self, name: str) -> Program:
         step = BIN / timedelta(minutes=1)
         return Program(
@@ -144,6 +193,8 @@ class Group(BaseModel):
         return Group(id=self.id, named=self.named, runs=kept)
 
 
+# Names were checked. A device cannot have this id, and 0.2.0 reads it as one without runs.
+CHECKED = "_checked"
 _FILE = TypeAdapter(dict[str, list[Group]])
 
 
@@ -152,9 +203,20 @@ class Learned:
         # runs end in the thread of a reading, names come from REST
         self._lock = threading.RLock()
         self._path = path  # None: only until the next start
-        self._groups: dict[str, list[Group]] = (
-            path and read_json(path, _FILE.validate_python)
-        ) or {}
+        known = path and read_json(path, _FILE.validate_python)
+        self._groups: dict[str, list[Group]] = known or {CHECKED: []}
+
+    def check_names(self, is_wrong: Callable[[str, Group], bool]) -> None:
+        """Once for a file of 0.2.0, which gave a run the name somebody had announced,
+        whatever the machine did: those that cannot be it lose it, and flexd asks."""
+        if CHECKED in self._groups:
+            return
+        for device, groups in self._groups.items():
+            for i, group in enumerate(groups):
+                if group.named and is_wrong(device, group):
+                    name = self._new_id(group.typical, {g.id for g in groups})
+                    groups[i] = Group(id=name, runs=group.runs)
+        self._groups[CHECKED] = []  # on the disk with the next run
 
     def of(self, device: str) -> list[Group]:
         return self._groups.get(device, [])
@@ -165,11 +227,10 @@ class Learned:
             self._add(device, run, program)
 
     def _add(self, device: str, run: Run, program: str | None) -> None:
-        minutes = (run.end - run.start) / timedelta(minutes=1)
-        if not run.whole or minutes > MAX_DURATION_MIN:
+        if not run.whole or run.end - run.start > timedelta(minutes=MAX_DURATION_MIN):
             log.info("%s: a run that was not seen whole is not learned", device)
             return
-        seen = SeenRun(ended_at=run.end, minutes=minutes, profile_w=run.profile_w)
+        seen = SeenRun.of(run)
         groups = list(self.of(device))
         if program is None:
             alike = [g for g in groups if g.typical.is_like(seen)]

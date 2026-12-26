@@ -23,6 +23,8 @@ export const TEXT = {
     seen_unknown: "The power meter does not know this program. The end is that of the usual one.",
     no_end_yet: "It runs", still_learning: "flexd is still learning this machine. From the next run on it can say when it is ready.",
     not_the_announced: "Announced was {0}, but it draws power like another program.",
+    look_at_it: "It was to start {0}, and nobody has said that it did. Please have a look at it.",
+    should_be_done: "By the time of its program it was ready {0}. Nobody has said so.", did_not_run: "It did not run",
     was_ready: "Was ready {0}.", watching: "It is started by hand. When it runs, flexd says until when.",
     waits_for: "Only when {0} is done and its load has been moved over.", after: "Takes over the load of", nothing: "nobody", after_gone: "The other machine has changed. Please choose again.", again: "Try again",
     other_times: "Other times", calculating: "flexd is calculating. This takes some seconds.", costs_more: "Costs more", moves: "Moves", choose: "Choose",
@@ -75,7 +77,7 @@ export const TEXT = {
     // token and errors
     log_in: "Log in", log_out: "Log out", token: "Token (FLEXD_API_TOKEN)", token_why: "flexd asks for its token.",
     token_wrong: "That is not the token.", keep_token: "Remember it on this device", cancel: "Cancel",
-    offline: "flexd does not answer. Shown is the state of {0}.", refused: "flexd refused: {0}", saved: "Saved.",
+    offline: "flexd does not answer. Shown is the state of {0}. You can use the machines as always.", old_suggestion: "This was suggested {0}. Whether it still holds, nobody knows.", refused: "flexd refused: {0}", saved: "Saved.",
   },
   de: {
     today: "Heute", machines: "Geräte", health: "Läuft alles?", other_language: "English",
@@ -97,6 +99,8 @@ export const TEXT = {
     seen_unknown: "Der Stromzähler kennt dieses Programm nicht. Das Ende ist das des üblichen.",
     no_end_yet: "Es läuft", still_learning: "flexd lernt dieses Gerät noch. Ab dem nächsten Lauf kann es sagen, wann es fertig ist.",
     not_the_announced: "Angekündigt war {0}, es verbraucht aber Strom wie ein anderes Programm.",
+    look_at_it: "Es sollte starten: {0}. Dass es läuft, hat niemand gesagt. Bitte sieh nach.",
+    should_be_done: "Nach der Dauer des Programms war es fertig: {0}. Gemeldet hat es niemand.", did_not_run: "Ist nicht gelaufen",
     was_ready: "War fertig: {0}.", watching: "Es wird von Hand gestartet. Wenn es läuft, sagt flexd, bis wann.",
     waits_for: "Erst wenn {0} fertig und umgeladen ist.", after: "Übernimmt die Ladung von", nothing: "niemandem", after_gone: "Das andere Gerät hat sich geändert. Bitte noch einmal wählen.", again: "Noch einmal",
     other_times: "Andere Zeiten", calculating: "flexd rechnet. Das dauert einige Sekunden.", costs_more: "Mehrkosten", moves: "Verschiebt", choose: "Wählen",
@@ -144,7 +148,7 @@ export const TEXT = {
     open_to_all: "Es ist kein Token gesetzt: Jeder in deinem Netz kann diese Seite benutzen und den Plan ändern. Wie man eins setzt, steht in docs/exposure.md.",
     log_in: "Anmelden", log_out: "Abmelden", token: "Token (FLEXD_API_TOKEN)", token_why: "flexd fragt nach seinem Token.",
     token_wrong: "Das ist nicht das Token.", keep_token: "Auf diesem Gerät merken", cancel: "Abbrechen",
-    offline: "flexd antwortet nicht. Angezeigt ist der Stand von {0}.", refused: "flexd hat abgelehnt: {0}", saved: "Gespeichert.",
+    offline: "flexd antwortet nicht. Angezeigt ist der Stand von {0}. Die Geräte kannst du benutzen wie immer.", old_suggestion: "Das war der Vorschlag von {0}. Ob er noch gilt, weiß niemand.", refused: "flexd hat abgelehnt: {0}", saved: "Gespeichert.",
     // problems by code; in English they come from the API (flexd.overview)
     text_down: "EMHASS ist nicht erreichbar, deshalb gibt es keine neuen Pläne.",
     fix_down: "Prüfe, ob EMHASS läuft und ob emhass_url seine Adresse ist.",

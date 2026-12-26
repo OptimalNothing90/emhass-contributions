@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from flexd.config import DeadlineRule, DeviceDefinition, TemplateDefinition
 from flexd.device_types import SMALL_LOADS
 from flexd.errors import ChangedSince, Conflict, Invalid, Unknown
-from flexd.learned import Group, Learned, choose, is_like, recognise
+from flexd.learned import Group, Learned, SeenRun, choose, is_like, recognise
 from flexd.localtime import (
     RuleConflict,
     earliest_start,
@@ -162,6 +162,16 @@ class DeviceManager:
         self._on_change = on_change  # called when there is something new to plan
         # find-then-write must be one step: a button pressed twice is two requests
         self._lock = threading.Lock()
+        self.learned.check_names(self._misnamed)
+
+    def _misnamed(self, device_id: str, group: Group) -> bool:
+        """It has the name of an estimate, takes its place, and cannot be it."""
+        defn = self._defs.get(device_id)
+        # what was learned may be as wrong as this
+        own = {p.id: p for p in defn.programs} if defn else {}
+        if group.id not in own or not own[group.id].is_estimate:
+            return False
+        return not group.typical.is_rightly(group.id, own)
 
     @property
     def _defs(self) -> dict[str, DeviceDefinition]:
@@ -342,12 +352,14 @@ class DeviceManager:
         not_before: str | None = None,
         after: str | None = None,
         transfer_min: float | None = None,
+        instead_of: str | None = None,
     ) -> tuple[ProgramNeed, str]:
         """(need, "new", "changed" or "unchanged"). Times are ISO 8601 with an offset or
         HH:MM. `after`: it is loaded with what comes out of that device or need,
         `transfer_min` later. While the device has a need that waits, announcing again
         changes what is said this time; the button pressed twice says nothing new. What
-        somebody has decided on stays."""
+        somebody has decided on stays. `instead_of`: the run whose place this one takes,
+        because its meter says that the machine rests."""
         with self._changing(now):
             defn = self._device(device_id)
             if defn.watch_only:
@@ -363,7 +375,8 @@ class DeviceManager:
                 said["after"] = first.id
             if transfer_min is not None:
                 said["transfer_min"] = transfer_min
-            if last is not None and last.is_live:
+            over = last is not None and last.id == instead_of
+            if last is not None and last.is_live and not over:
                 return self._announce_again(
                     last, said, first, ready_by, not_before, now
                 )
@@ -390,7 +403,10 @@ class DeviceManager:
             if too_late and last is not None and last.state is State.MISSED:
                 if last.ready_by == need.ready_by:
                     return last, "unchanged"  # pressed again, and still too late
-            return self._registry.add_program_need(need, now, self._defs), "new"
+            added = self._registry.add_program_need(
+                need, now, self._defs, instead_of=instead_of if over else None
+            )
+            return added, "new"
 
     def _announce_again(
         self,
@@ -512,6 +528,9 @@ class DeviceManager:
         own = {p.id: p for p in defn.programs}
         better = {k: p for k, p in seen.items() if k not in own or own[k].is_estimate}
         return own | better
+
+    def _known(self, defn: DeviceDefinition) -> dict[str, Program]:
+        return self._programs(defn, self.learned.of(defn.id))
 
     def _program(self, defn: DeviceDefinition, name: str | None) -> Program:
         groups = self.learned.of(defn.id)
@@ -866,7 +885,7 @@ class DeviceManager:
             if not begun and since <= need.actual_start:
                 return None  # it ran before anybody looked, and nobody knows how long
             defn, offset = self._device(need.device), _bins_before(need, since)
-            known = self._programs(defn, self.learned.of(defn.id))
+            known = self._known(defn)
             first = {need.program.id: 0, defn.default_program: 1}
             programs = sorted(known.values(), key=lambda p: first.get(p.id, 2))
             found = recognise(course, offset, programs, blur_wh=blur_wh)
@@ -961,14 +980,39 @@ class DeviceManager:
     ) -> None:
         """`need_id`: the need this run was reported for. None: it belongs to none that
         flexd knows, and must not end another."""
-        program = None
+        defn, program = self._device(device_id), None
         if need_id is not None and run.end_seen:  # else its time decides
-            program = self._program_of(self._require(need_id, now))
-            self._end_run(need_id, run.end, now)
-        self.learned.add(self._device(device_id).id, run, program)
+            need = self._end_run(need_id, run.end, now)
+            if need.state is State.CANCELLED:
+                return  # it was stopped on the way
+            program = self._program_of(need, run)
+        self.learned.add(defn.id, run, program)
 
-    def _end_run(self, need_id: str, at: datetime, now: datetime) -> None:
-        """What somebody has said about it stays."""
+    def is_next_load(
+        self,
+        need_id: str,
+        run: Run,
+        resumed: datetime,
+        course: list[float],
+        *,
+        now: datetime,
+    ) -> bool:
+        """Was `run`, the first part of `course`, a whole program, so that what came after
+        its rest is another load? Not when it was `resumed` while a longer program could
+        still be under way."""
+        need, seen = self._require(need_id, now), SeenRun.of(run)
+        known = self._known(self._device(need.device))
+        if need.chosen and need.program.id in known:
+            known = {need.program.id: known[need.program.id]}
+        longer = [
+            p
+            for p in known.values()
+            if p.duration > resumed - run.start and is_like(course, 0, p)
+        ]
+        return not longer and any(seen.is_whole(p) for p in known.values())
+
+    def _end_run(self, need_id: str, at: datetime, now: datetime) -> ProgramNeed:
+        """What somebody has said about it stays. Answers what it was until now."""
         with self._changing(now):  # nobody can report anything in between
             need = self._require(need_id, now)
             if need.is_live or need.ended_by_clock:
@@ -980,13 +1024,18 @@ class DeviceManager:
                     reported_done=True,
                     execution_unknown=False,
                 )
+            return need
 
-    def _program_of(self, need: ProgramNeed) -> str | None:
-        """The program of a run, if somebody named it or the user has described only one.
-        The usual one that was merely assumed is no answer."""
-        programs = self._device(need.device).programs
-        only = [p.id for p in programs] == [need.program.id] and need.seen != "unknown"
-        return need.program.id if need.chosen or only else None
+    def _program_of(self, need: ProgramNeed, run: Run) -> str | None:
+        """The program of a run, if somebody named it or the user has described only one,
+        and if it can have been that one: neither stopped on the way nor more like
+        another. The usual one that was merely assumed is no answer."""
+        defn, name = self._device(need.device), need.program.id
+        only = [p.id for p in defn.programs] == [name] and need.seen != "unknown"
+        known = self._known(defn)
+        if not (need.chosen or only) or name not in known or not run.whole:
+            return None
+        return name if SeenRun.of(run).is_rightly(name, known) else None
 
     def name_learned(self, device_id: str, learned: str, program: str) -> dict:
         defn = self._device(device_id)

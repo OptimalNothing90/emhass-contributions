@@ -550,6 +550,34 @@ def test_a_flexd_that_went_away_is_said_until_it_is_back(browser, tmp_path):
         assert page.get_by_text("flexd does not answer").count() == 0
 
 
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_an_old_suggestion_does_not_turn_into_now(browser, tmp_path, language):
+    """The network is gone at eight, and somebody looks at the display at three."""
+    house = House(tmp_path, [device("washer", ECO)])
+    german = language == "de"
+    with visit(browser, house, language=language) as page:
+        page.locator("#washer-loaded").click()
+        page.get_by_text("10:45").first.wait_for()
+        page.clock.install()
+        page.reload()
+        best = "Bester Start 10:45 Uhr" if german else "Best start 10:45"
+        page.get_by_text(best).wait_for()
+        page.route("**/api/**", lambda route: route.abort())
+        page.clock.run_for(8 * 3600 * 1000)
+        always = "benutzen wie immer" if german else "use the machines as always"
+        page.get_by_text(always).wait_for()
+        page.get_by_text(best).wait_for()
+        since = "Vorschlag von 07:00 Uhr" if german else "This was suggested 07:00"
+        page.get_by_text(since).wait_for()
+        buttons = page.locator("main button")
+        assert buttons.count() > 2
+        assert all(b.is_disabled() for b in buttons.all())
+        page.unroute("**/api/**")
+        page.clock.run_for(20000)
+        page.get_by_text(since).wait_for(state="detached")
+        assert not any(b.is_disabled() for b in buttons.all())
+
+
 def test_a_cancelled_login_does_nothing(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)], api_token=TOKEN)
     with visit(browser, house) as page:
@@ -976,3 +1004,68 @@ def test_two_people_change_a_machine_at_once(browser, tmp_path):
         (dryer,) = house.actions.list_devices()
         assert dryer["name"] == "Dryer"
         assert dryer["definition"]["quiet"] == ["20:00-07:00"]
+
+
+# -- what flexd only guesses, and an editor that outlives the network ---------------------------
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+@pytest.mark.parametrize("answer, state", [("finished", "done"), ("did_not_run", "cancelled")])  # fmt: skip
+def test_nobody_has_said_that_it_ran(browser, tmp_path, language, answer, state):
+    house = House(tmp_path, [device("washer", ECO)])
+    house.announce("washer")
+    house.report("set", "washer", start="08:00")
+    house.now = SEVEN + timedelta(hours=9)
+    german = language == "de"
+    with visit(browser, house, language=language) as page:
+        washer = card(page, "washer")
+        tag = "nicht bestätigt" if german else "not confirmed"
+        washer.get_by_text(tag).wait_for()
+        look = "Bitte sieh nach" if german else "Please have a look at it"
+        washer.get_by_text(look).wait_for()
+        page.locator(f"#washer-{answer}").click()
+        washer.get_by_text(look).wait_for(state="detached")
+        assert house.view_of("washer")["state"] == state
+
+
+def test_an_editor_can_be_used_again_when_the_network_is_back(browser, tmp_path):
+    house = House(tmp_path, [])
+    house.actions.save_device("washer", {"type": "washing-machine", "name": "Washer"})
+    with visit(browser, house, at="#machines") as page:
+        page.locator("#washer-edit").click()
+        page.get_by_label("Name").fill("Bosch")
+        page.clock.install()
+        page.route("**/api/**", lambda route: route.abort())
+        page.evaluate("document.activeElement.blur()")
+        page.evaluate("import('./page/page.js').then((m) => m.load())")
+        page.locator("#save").wait_for()
+        assert page.locator("#save").is_disabled()
+        page.unroute("**/api/**")
+        page.evaluate("import('./page/page.js').then((m) => m.load())")
+        page.wait_for_function("!document.getElementById('save').disabled")
+        assert page.get_by_label("Name").input_value() == "Bosch"
+        page.locator("#save").click()
+        page.get_by_text("Bosch").wait_for()
+
+
+def test_a_change_that_nobody_answers_says_that_flexd_is_away(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    with visit(browser, house) as page:
+        page.locator("#washer-loaded").wait_for()
+        page.route("**/api/**", lambda route: route.abort())
+        page.locator("#washer-loaded").click()
+        page.get_by_text("flexd does not answer").wait_for()
+        assert page.locator("#washer-loaded").is_disabled()
+
+
+def test_an_old_card_does_not_call_off_the_next_load(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    house.announce("washer")
+    house.report("set", "washer", start="08:00")
+    house.now = SEVEN + timedelta(hours=9)
+    with visit(browser, house) as page:
+        page.locator("#washer-did_not_run").wait_for()
+        house.announce("washer")  # somebody else, a moment ago
+        page.locator("#washer-did_not_run").click()
+        page.locator("#washer-not_today").wait_for()
+        assert house.view_of("washer")["state"] == "open"

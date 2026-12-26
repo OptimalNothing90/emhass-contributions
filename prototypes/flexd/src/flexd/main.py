@@ -166,6 +166,7 @@ class Flexd:
                 learned=Learned(cfg.data_dir / "learned.json"),
             ),
             settings=settings(cfg),
+            meters_path=cfg.data_dir / "meters.json",
             fixed_loads=cfg.fixed_load_names
             + [""] * (cfg.fixed_loads - len(cfg.fixed_load_names)),
             default_ttl_s=cfg.default_ttl_s,

@@ -19,7 +19,10 @@ export const kwh = (wh) => t("kwh", number(wh / 1000, 2));
 export const power = (w) => (Math.abs(w) < 1000 ? t("watts", number(w, 0)) : t("kw", number(w / 1000)));
 
 let ahead = 0; // flexd's clock minus this device's
-const now = () => Date.now() + ahead;
+const realNow = () => Date.now() + ahead;
+// Without a connection the page is a picture of the last moment: an old suggestion never
+// turns into "now".
+const now = () => (gone ? new Date(state.status.now).getTime() : realNow());
 
 export function span(minutes) {
   minutes = Math.round(minutes);
@@ -53,6 +56,8 @@ const distance = (iso) => {
   return left > 0 ? t("in", span(left)) : t("ago", span(-left));
 };
 const isDue = (iso) => minutesTo(iso) < 1;
+// flexd only guesses what has become of it, somebody can look
+const isGuess = (need) => ["probably-done", "unconfirmed"].includes(need?.state);
 const isLive = (need) => ["open", "set", "running"].includes(need?.state);
 
 // -- building the document ---------------------------------------------------------------
@@ -76,13 +81,16 @@ export const table = (heads, rows) =>
 
 // -- the API -----------------------------------------------------------------------------
 class LoggedOut extends Error {}
+const PLANNING = 660000; // EMHASS may take five minutes, and another plan may be under way
 
-export async function api(method, path, body, { token = stored("flexd-token"), headers = {} } = {}) {
+export async function api(method, path, body, { token = stored("flexd-token"), headers = {}, patience = 20000 } = {}) {
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
+  // a network that is gone can also just say nothing
+  const signal = AbortSignal.timeout(patience);
   // "omit" keeps the browser from asking for the token with a dialog of its own
   const answer = await fetch(`api/v1/${path}`, {
-    method, headers, credentials: "omit", cache: "no-store",
+    method, headers, signal, credentials: "omit", cache: "no-store",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (answer.status === 401) throw new LoggedOut();
@@ -102,7 +110,11 @@ export function say(text, stays = false) {
   if (text && !stays) say.timer = setTimeout(() => (gone ? sayGone() : say("")), 8000);
 }
 let gone = false; // flexd did not answer the last time
-const sayGone = () => say(t("offline", state.status ? `${when(state.status.now)} (${distance(state.status.now)})` : "-"), true);
+const sayGone = () => {
+  const { now: last } = state.status ?? {};
+  const age = last && t("ago", span((realNow() - new Date(last)) / 60000));
+  say(t("offline", last ? `${when(last)} (${age})` : "-"), true);
+};
 
 // -- what is shown -----------------------------------------------------------------------
 export const state = { status: null, needs: [], devices: [], timeline: null, settings: null };
@@ -153,6 +165,7 @@ async function refresh(redraw) {
     names.forEach((name, i) => (state[name] = all[i]));
     ahead = new Date(state.status.now) - Date.now();
     if (gone) say("");
+    redraw ||= gone; // whatever could not be used can be used again
     gone = false;
   } catch (error) {
     if (mine !== newest) return;
@@ -208,6 +221,9 @@ export function draw(always = true) {
     h("button", { id: "language", lang: language === "de" ? "en" : "de", onclick: switchLanguage }, t("other_language")),
   );
   main.replaceChildren(...VIEWS[view()]().filter(Boolean));
+  main.classList.toggle("old", gone);
+  // nobody would hear of it
+  if (gone) for (const control of main.querySelectorAll("button, input, select")) control.disabled = true;
   typeAgain();
   for (const [id, about] of open) {
     const section = document.getElementById(id);
@@ -231,7 +247,7 @@ export async function change(work, done) {
     await load({ redraw: true });
   } catch (error) {
     if (error instanceof LoggedOut) ask(() => change(work, done));
-    else if (error instanceof TypeError) sayGone();
+    else if (error instanceof TypeError || error.name === "TimeoutError") await load();
     else say(error.message);
   }
 }
@@ -305,7 +321,7 @@ function card(device) {
   const live = isLive(need);
   const id = (part) => `${device.id}-${part}`;
   // the run on this card, and not the one somebody else has announced since
-  const report = (what, body = {}) => () => change(() => api("POST", `needs/${live ? need.id : device.id}/${what}`, body));
+  const report = (what, body = {}) => () => change(() => api("POST", `needs/${live || isGuess(need) ? need.id : device.id}/${what}`, body));
   const of = `${need?.id} ${need?.state}`;
   const button = (part, kind, onclick) => h(`button${kind}`, { id: id(part), onclick }, t(part));
   // what is shown here may have changed meanwhile
@@ -331,12 +347,13 @@ function card(device) {
     if (need.state === "open") {
       const at = need.start_at;
       const latest = (need.programs[0] ?? need).latest_start; // of the program shown
-      const soon = need.phase === "now" || (at && isDue(at));
+      const soon = !gone && (need.phase === "now" || (at && isDue(at)));
       lines.push(
         at ? h("p.big", {}, need.programs.length ? t("best_program", need.program, soon ? t("now") : when(at))
           : soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : h("p.big", {}, t("no_time")),
         ...need.programs.slice(at ? 1 : 0).map((p) => h("p.quiet", {}, alternative(p))),
-        at && !soon && h("p", {}, t("delay", span(minutesTo(at)))),
+        at && !soon && !gone && h("p", {}, t("delay", span(minutesTo(at)))),
+        at && gone && h("p", {}, t("old_suggestion", when(state.status.now))),
         at && h("p", {}, t("ready_at", when(need.ready_at))),
         !at && reason(need),
         latest && h("p.quiet", {}, `${t("latest_start", when(latest))} (${distance(latest)})`),
@@ -379,6 +396,9 @@ function card(device) {
       }
       announce({ program: program.value, ready_by: by.value || null, after: after.value || null });
     };
+    if (isGuess(need)) lines.push(
+      h("p", {}, need.state === "unconfirmed" ? t("look_at_it", when(need.chosen_start)) : t("should_be_done", when(need.ended_at))),
+      h("div.row", {}, button("finished", "", report("done")), button("did_not_run", "", report("cancel"))));
     lines.push(
       need?.state === "missed" && h("p", {}, t("missed_text", when(need.ready_by), when(need.latest_start))),
       need?.programs.length > 0 && h("div.row", {}, h("span", {}, t("still_fits")), ...need.programs.map((p) =>
@@ -404,11 +424,11 @@ const alternative = (p) =>
 function running(need) {
   const { start_at: start, ready_at: end, maybe, seen, announced_as: named } = need;
   const { program } = need.requirement;
-  const gone = -minutesTo(start), whole = end && need.requirement.duration_min;
+  const sofar = -minutesTo(start), whole = end && need.requirement.duration_min;
   return [
     h("p.big", {}, end ? t(maybe.length ? "ready_about" : "ready_at", when(end)) : t("no_end_yet")),
-    end && h("progress", { max: whole, value: Math.min(gone, whole), "aria-label": t("so_far") }),
-    h("p", {}, t("runs_since", when(start)), ", ", end ? t("of_minutes", span(gone), span(whole)) : span(gone)),
+    end && h("progress", { max: whole, value: Math.min(sofar, whole), "aria-label": t("so_far") }),
+    h("p", {}, t("runs_since", when(start)), ", ", end ? t("of_minutes", span(sofar), span(whole)) : span(sofar)),
     seen && seen !== "unknown" && h("p", {}, t("seems", program)),
     maybe.length > 0 && h("p.quiet", {}, t("or_until", maybe.map((m) => `${when(m.ready_at)} (${m.program})`).join(", "))),
     seen === "unknown" && h("p", {}, t(end ? "seen_unknown" : "still_learning")),
@@ -426,7 +446,7 @@ function onDemand(device, need, name, path, show) {
   const ask = async () => {
     asked[key] = null;
     try {
-      const answer = await api("GET", `devices/${need.id}/${path}`);
+      const answer = await api("GET", `devices/${need.id}/${path}`, undefined, { patience: PLANNING });
       const about = "suggested" in answer ? answer.suggested : answer.start_at;
       if (answer.program !== need.program || (need.phase !== "now" && about !== need.start_at)) {
         delete asked[key]; // flexd has planned again; the card is older than the answer
@@ -572,7 +592,7 @@ function health() {
   const line = (name, ...value) => h("tr", {}, h("th", { scope: "row" }, name), h("td", {}, ...value));
   const solve = () => {
     say(t("solving"));
-    change(() => api("POST", "cycle"));
+    change(() => api("POST", "cycle", undefined, { patience: PLANNING }));
   };
   const value = (s) => (s.value === null || s.value?.length === 0 ? t("empty")
     : s.value === "set" ? t("secret_set") : typeof s.value === "object" ? JSON.stringify(s.value) : String(s.value));

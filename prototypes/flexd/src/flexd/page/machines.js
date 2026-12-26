@@ -45,7 +45,7 @@ function card(device) {
 function seen(device, g) {
   const id = `${device.id}-${g.id}`;
   const path = `devices/${device.id}/learned/${g.id}`;
-  const name = h("input", { id, value: g.needs_name ? "" : g.id, placeholder: g.id, required: true, list: `${device.id}-programs` });
+  const name = h("input", { id, "data-of": id, value: g.needs_name ? "" : g.id, placeholder: g.id, required: true, list: `${device.id}-programs` });
   const call = (event) => {
     event.preventDefault();
     change(() => api("PUT", path, { program: slug(name.value) }), t("saved"));

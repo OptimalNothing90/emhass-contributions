@@ -71,6 +71,11 @@ NOTES = {
         "how sure that is. Machines people start by hand are only watched: runs since, "
         "ready about, and a message when they are done (Home Assistant, Node-RED, MQTT)."
     ),
+    "B1": (
+        "What a simulated family week broke: 'done' only when it is known, a dryer keeps "
+        "its quiet night, one odd run changes no program, two loads are two runs, a lamp "
+        "is no run, and a page without connection says that it is old."
+    ),
     "A2": (
         "From a suggested time to a running machine: blueprints for Home Assistant, flows "
         "for Node-RED, addresses for Loxone. A message with the delay to set, or a Home "

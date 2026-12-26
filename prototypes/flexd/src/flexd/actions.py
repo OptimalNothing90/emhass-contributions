@@ -15,6 +15,7 @@ import math
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 from pydantic import ValidationError
@@ -59,6 +60,7 @@ class Actions:
         standing=None,
         devices: DeviceManager | None = None,
         settings: list[dict] = [],  # noqa: B006 - only read; see config.settings
+        meters_path: Path | None = None,
         fixed_loads: list[str] = [],  # noqa: B006 - names, empty for one without
         default_ttl_s: int = 3600,
         clock: Callable[[], datetime] = utcnow,
@@ -68,7 +70,7 @@ class Actions:
         self._driver, self._standing = driver, standing
         self._fixed_loads = fixed_loads
         self.evcc = None  # EvccOptimizer, when flexd plans evcc's cars
-        self._meters = Meters(self.devices)
+        self._meters = Meters(self.devices, meters_path)
         self.settings, self._ttl_s, self.clock = settings, default_ttl_s, clock
 
     # -- energy ----------------------------------------------------------------------
@@ -486,7 +488,12 @@ class Actions:
         """(need, is it new). `announced` in it says whether this was `new`, has `changed`
         the need that was there, or left it `unchanged`."""
         now = self.clock()
-        need, how = self.devices.announce(device, source=source, now=now, **wishes)
+        with self._meters.at_rest(device, now) as end_run:
+            # one that is refused ends nothing
+            wishes["instead_of"] = end_run and end_run.need
+            need, how = self.devices.announce(device, source=source, now=now, **wishes)
+            if end_run and how == "new":
+                end_run(now)
         return self.devices.describe(need, now) | {"announced": how}, how == "new"
 
     @staticmethod
