@@ -45,8 +45,8 @@ person), `parked`, `done`.
 | [A6](A6-choose-program.md) | flexd suggests the program as well as the time | this | R1 | none | done (2026-12-25, `a0db622`) |
 | [A7](A7-watch-only.md) | A machine nobody can control is recognised, with the time it still runs | this | A3, M3 | none | done (2026-12-26, `04a6e6e`) |
 | [B1](B1-family-defects.md) | What a family week broke (into 0.3.0) | this | A6, M3, A7 | none | done (2026-12-26, `50ccb4b` and `102c5c4`) |
-| [W1](W1-washing-gets-done.md) | The washing gets done, then flexd saves | this | B1 | none | active (2026-12-26, `feat/washing-gets-done`) |
-| [W2](W2-fewer-presses.md) | flexd asks for less and says only what matters | this | W1 | none | blocked |
+| [W1](W1-washing-gets-done.md) | The washing gets done, then flexd saves | this | B1 | none | done (2026-12-26, `3d0e883`) |
+| [W2](W2-fewer-presses.md) | flexd asks for less and says only what matters | this | W1 | none | active (2026-12-26, `feat/fewer-presses`) |
 | [W3](W3-family-view.md) | A page for everybody in the house (0.4.0) | this | W2 | none | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
