@@ -480,32 +480,23 @@ class Actions:
             if watts > 0
         ]
 
-    def _costs(
-        self,
-        need: ProgramNeed,
-        shown: str | None,
-        now: datetime,
-        latest: str | None = None,
-    ) -> dict:
-        if need.state not in (State.OPEN, State.SET) or not self.view.usable(now):
-            return {}
-        return run_costs(
-            need,
-            start=self.scheduler.planner.schedule.start_of(need.id),
-            shown=shown,
-            latest=latest,
-            records=self.view.records(),
-            step=self.view.timestep,
-            now=now,
-        )
-
     def explain(self, need: str) -> dict:
         """Why a need has the time it has, and what other starts would cost."""
         now = self.clock()
         found = self.devices.find(need, now)
         answer = self.devices.describe(found, now)
         latest = (answer["programs"] or [answer])[0]["latest_start"]  # as it is shown
-        costs = self._costs(found, answer["start_at"], now, latest)
+        costs = {}
+        if found.state in (State.OPEN, State.SET) and self.view.usable(now):
+            costs = run_costs(
+                found,
+                start=self.scheduler.planner.schedule.start_of(found.id),
+                shown=answer["start_at"],
+                latest=latest,
+                records=self.view.records(),
+                step=self.view.timestep,
+                now=now,
+            )
         if "same_cost" in costs:
             same = costs["same_cost"].items()
             costs["same_cost"] = {name: self.devices.iso(t) for name, t in same}

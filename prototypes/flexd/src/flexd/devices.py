@@ -602,10 +602,12 @@ class DeviceManager:
             waits |= another and is_full
             if own and not waits and not over and last.state is not State.MISSED:
                 is_in = loaded and self._is_in(last, now)
-                need, how = self._announce_again(
-                    last, said, first, ready_by, not_before, now
-                )
-                return need, "changed" if is_in else how
+                new = self._what_changes(last, said, first, ready_by, not_before, now)
+                # the usual one, or the usual hour, by name
+                same = new.keys() <= {"chosen", "said", "followed_at"}
+                if new:
+                    last = self._registry.update_program_need(last.id, now, **new)
+                return last, "changed" if is_in or not same else "unchanged"
             if program is None and (program := self._next_program(defn)):
                 chosen, options = self._pick(defn, program)
                 said["chosen"] = not options
@@ -925,23 +927,6 @@ class DeviceManager:
         keys = "program", "options", "chosen", "followed_at", "load", "said"
         return {k: getattr(need, k) for k in (*keys, "after", "transfer_min", *TIMES)}
 
-    def _announce_again(
-        self,
-        last: ProgramNeed,
-        said: dict,
-        first: ProgramNeed | None,
-        ready_by: str | None,
-        not_before: str | None,
-        now: datetime,
-    ) -> tuple[ProgramNeed, str]:
-        new = self._what_changes(last, said, first, ready_by, not_before, now)
-        if not new:
-            return last, "unchanged"
-        # the usual one, or the usual hour, by name
-        same = new.keys() <= {"chosen", "said", "followed_at"}
-        need = self._registry.update_program_need(last.id, now, **new)
-        return need, "unchanged" if same else "changed"
-
     def _what_changes(
         self,
         last: ProgramNeed,
@@ -1133,20 +1118,15 @@ class DeviceManager:
         found = [there[k] for k in dict.fromkeys(wanted) if k in there]
         return sorted(found, key=lambda p: p.id != defn.default_program)
 
-    def _options(self, defn: DeviceDefinition, name: str | None) -> list[Program]:
-        """[] when `name` is that of a program, or nobody has said one."""
-        if name != ANY or ANY in (p.id for p in defn.programs):
-            return []
-        if found := self._any_programs(defn, self.learned.of(defn.id)):
-            return found
-        raise Invalid(f"device {defn.id} has none of the programs in its any_programs")
-
     def _pick(
         self, defn: DeviceDefinition, name: str | None
     ) -> tuple[Program, list[Program]]:
         """(the program, what flexd may choose from when it is `any`)"""
-        options = self._options(defn, name)
-        return (options[0] if options else self._program(defn, name)), options
+        if name != ANY or ANY in (p.id for p in defn.programs):
+            return self._program(defn, name), []
+        if found := self._any_programs(defn, self.learned.of(defn.id)):
+            return found[0], found
+        raise Invalid(f"device {defn.id} has none of the programs in its any_programs")
 
     def _others_fitting(self, need: ProgramNeed, now: datetime) -> list[ProgramNeed]:
         """The need with each other program that is allowed and still in time."""

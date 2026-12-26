@@ -643,9 +643,7 @@ class EvccOptimizer:
             after = task["deadline"] - (now + self._horizon)
             hours = max(0.0, after.total_seconds() / 3600)
             task["energy_target_wh"] -= task["nominal_power_w"] * hours
-            if task["energy_target_wh"] <= 0 or (
-                task.get("window_start", now) >= now + self._horizon
-            ):
+            if task["energy_target_wh"] <= 0:
                 del tasks[demand_id]
 
     def _goes_on(self, known: Demand, new: Demand, missing: dict, now) -> bool:

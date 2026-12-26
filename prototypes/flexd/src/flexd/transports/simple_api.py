@@ -1,7 +1,10 @@
 """One plain value per URL, for clients like Loxone that cannot read JSON."""
 
+from typing import Annotated
+
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
 
 from flexd.actions import Actions
 from flexd.cars import BY_HAND
@@ -12,12 +15,31 @@ from flexd.needs import LIVE, MAX_DURATION_MIN
 from flexd.transports import loxone
 
 MAX_HOURS = MAX_TTL_S / 3600
+SOURCE = Field(pattern=ID_PATTERN)
 
 
 def _number(default=None, **bounds):
     """A bounded, finite query number: "Infinity" and 1e308 pass as floats and break
     the arithmetic with times."""
     return Query(default=default, allow_inf_nan=False, **bounds)
+
+
+class Wishes(BaseModel):
+    """Times are ISO 8601 with an offset, or HH:MM for the next occurrence."""
+
+    source: str = SOURCE
+    # the device's default when left out; "any": flexd chooses
+    program: str | None = None
+    ready_by: str | None = None  # the device's rule when left out
+    not_before: str | None = None
+    # the device or need whose load it takes over, for example the washing machine
+    after: str | None = None
+    transfer_min: float | None = None  # 15 when left out
+    load: str | None = None  # what is in it: "sports kit"
+    another: bool = False  # one more load, which waits until the machine is free
+    then: str | None = None  # the device that takes it over: wash, then dry
+    take: bool = False  # I do what flexd says: the first time it finds is taken
+    loaded: bool = False  # it is in the machine now, for a load that had to wait
 
 
 def create_simple_router(actions: Actions) -> APIRouter:
@@ -89,34 +111,8 @@ def create_simple_router(actions: Actions) -> APIRouter:
 
     # -- machines --------------------------------------------------------------------
     @router.post("/devices/{device}/announce", status_code=201)
-    def announce(
-        device: str,
-        source: str = Query(pattern=ID_PATTERN),
-        program: str | None = None,
-        ready_by: str | None = None,
-        not_before: str | None = None,
-        after: str | None = None,
-        transfer_min: float | None = None,
-        load: str | None = None,
-        another: bool = False,
-        then: str | None = None,
-        take: bool = False,
-        loaded: bool = False,
-    ):
-        _, new = actions.announce(
-            device,
-            source=source,
-            program=program,
-            ready_by=ready_by,
-            not_before=not_before,
-            after=after,
-            transfer_min=transfer_min,
-            load=load,
-            another=another,
-            then=then,
-            take=take,
-            loaded=loaded,
-        )
+    def announce(device: str, wishes: Annotated[Wishes, Query()]):
+        _, new = actions.announce(device, **wishes.model_dump())
         return PlainTextResponse("1", 201 if new else 200)
 
     @router.post("/needs/{need}/loaded")

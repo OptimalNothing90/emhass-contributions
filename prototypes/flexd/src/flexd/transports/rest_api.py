@@ -20,9 +20,8 @@ from flexd.models import ID_PATTERN, MAX_POWER_W, Demand
 from flexd.needs import MAX_DURATION_MIN
 from flexd.runtime_params import MAX_DOC_BYTES
 from flexd.transports import loxone
-from flexd.transports.simple_api import create_simple_router
+from flexd.transports.simple_api import SOURCE, Wishes, create_simple_router
 
-SOURCE = Field(pattern=ID_PATTERN)
 DelayStep = Annotated[int, Field(ge=1, le=24 * 60)]
 MAX_BODY_BYTES = 64 * 1024  # a demand is a few hundred bytes; anything bigger is abuse
 
@@ -84,24 +83,8 @@ def _lean_errors(errors: list[dict]) -> list[dict]:
     ]
 
 
-class Announce(BaseModel):
-    """Times are ISO 8601 with an offset, or HH:MM for the next occurrence."""
-
+class Announce(Wishes):
     model_config = ConfigDict(extra="forbid")
-
-    source: str = SOURCE
-    # the device's default when left out; "any": flexd chooses
-    program: str | None = None
-    ready_by: str | None = None  # the device's rule when left out
-    not_before: str | None = None
-    # the device or need whose load it takes over, for example the washing machine
-    after: str | None = None
-    transfer_min: float | None = None  # 15 when left out
-    load: str | None = None  # what is in it: "sports kit"
-    another: bool = False  # one more load, which waits until the machine is free
-    then: str | None = None  # the device that takes it over: wash, then dry
-    take: bool = False  # I do what flexd says: the first time it finds is taken
-    loaded: bool = False  # it is in the machine now, for a load that had to wait
 
 
 class AnnounceAndWait(Announce):
