@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from flexd.plan_view import PlanView
+from tests.conftest import record_disk_writes
 
 FIX = Path(__file__).parent / "fixtures"
 T0 = datetime(2026, 7, 5, 12, 0, tzinfo=timezone.utc)
@@ -188,26 +189,16 @@ def test_single_record_uses_configured_timestep(tmp_path):
     assert v.on_hours_elapsed(
         "dishwasher", since=T0, until=T0 + timedelta(hours=1)
     ) == pytest.approx(0.25)
-    assert v.demand_view("dishwasher", now=T0 + timedelta(minutes=20)) is not None
-    assert (
-        v.demand_view("dishwasher", now=T0 + timedelta(minutes=20)).setpoint_w == 0
-    )  # past the single 15-min record
+    dv = v.demand_view("dishwasher", now=T0 + timedelta(minutes=20))
+    assert dv is not None
+    assert dv.setpoint_w == 0  # past the single 15-min record
 
 
 # -- #1 Lows: the adopted-plan write fsyncs before the swap (it has no .bak) --
 def test_adopt_fsyncs_before_replace(tmp_path, monkeypatch):
-    import flexd.storage as mod
-
-    events = []
-    real_fsync, real_replace = mod.os.fsync, mod.os.replace
-    monkeypatch.setattr(
-        mod.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))
-    )
-    monkeypatch.setattr(
-        mod.os, "replace", lambda a, b: (events.append("replace"), real_replace(a, b))
-    )
+    events = record_disk_writes(monkeypatch)
     make_view(tmp_path).adopt(PLAN, MAPPING, now=T0)
-    assert events == ["fsync", "replace"]
+    assert [op for op, _ in events] == ["fsync", "replace"]
 
 
 # -- a plan that begins after its adoption (ts_round nearest in the second half of a

@@ -5,13 +5,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from flexd import storage
 from flexd.config import RuntimeParamsProviderConfig
 from flexd.models import Demand
 from flexd.registry import Registry
 from flexd.runtime_params import RuntimeParamsProvider
-from tests.parts import create_app
-
-NOW_REAL = datetime.now(timezone.utc)
+from tests.parts import create_app, fake_parts
 
 # runtime-params provider document (what an external relay would write)
 PROVIDER_FIXTURE = Path(__file__).parent / "fixtures" / "runtime_params_provider.json"
@@ -52,7 +51,7 @@ def url_provider(
     )
 
 
-def make_demand(**kw) -> Demand:
+def demand_fields(**kw) -> dict:
     now = datetime.now(timezone.utc)
     d = dict(
         id="dishwasher",
@@ -63,7 +62,30 @@ def make_demand(**kw) -> Demand:
         expires_at=now + timedelta(hours=9),
     )
     d.update(kw)
-    return Demand(**d)
+    return d
+
+
+def make_demand(**kw) -> Demand:
+    return Demand(**demand_fields(**kw))
+
+
+def record_disk_writes(monkeypatch) -> list:
+    """Every fsync and os.replace of flexd.storage from here on, in order, as
+    (operation, target file name)."""
+    events = []
+    real_fsync, real_replace = storage.os.fsync, storage.os.replace
+
+    def fsync(fd):
+        events.append(("fsync", None))
+        real_fsync(fd)
+
+    def replace(src, dst):
+        events.append(("replace", Path(dst).name))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(storage.os, "fsync", fsync)
+    monkeypatch.setattr(storage.os, "replace", replace)
+    return events
 
 
 @pytest.fixture
@@ -82,7 +104,15 @@ class FakeStandingRegistry:
     def mark_done(self, demand_id, now):
         self.done.append(demand_id)
 
-    def correct(self, demand_id, *, remaining_wh, nominal_power_w, **_):
+    def correct(
+        self,
+        demand_id,
+        *,
+        now,
+        remaining_wh,
+        nominal_power_w=None,
+        elapsed_lookup=None,
+    ):
         # records what the transport handed over: energy and the client's power
         self.corrections.append((demand_id, remaining_wh, nominal_power_w))
         return remaining_wh / nominal_power_w
@@ -99,30 +129,13 @@ def standing_fake():
 
 @pytest.fixture
 def client(registry, standing_fake):
-    # deferred import: test_scheduler imports make_demand from this module,
-    # so importing it at module scope here would create a circular import
-    from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
-
-    view = FakeView()
-    scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
-    app = create_app(
-        registry=registry,
-        view=view,
-        scheduler=scheduler,
-        driver=FakeDriver(result=PLAN),
-        standing=standing_fake,
-    )
-    return TestClient(app)
+    parts = fake_parts(registry, standing=standing_fake)
+    return TestClient(create_app(**parts))
 
 
 def _payload(**kw):
-    d = dict(
-        id="dishwasher",
-        source="loxone",
-        energy_target_wh=1200,
-        nominal_power_w=2000,
-        deadline=(NOW_REAL + timedelta(hours=8)).isoformat(),
-        expires_at=(NOW_REAL + timedelta(hours=9)).isoformat(),
-    )
+    d = demand_fields()
+    d["deadline"] = d["deadline"].isoformat()
+    d["expires_at"] = d["expires_at"].isoformat()
     d.update(kw)
     return d

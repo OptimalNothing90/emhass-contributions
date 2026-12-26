@@ -1,4 +1,6 @@
 import json
+import logging
+import threading
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -9,8 +11,9 @@ from flexd.config import StandingDefinition
 from flexd.models import Demand
 from flexd.plan_view import PlanView
 from flexd.registry import Registry
-from flexd.scheduler import Scheduler
 from flexd.standing import StandingManager
+from tests.conftest import record_disk_writes
+from tests.test_scheduler import FakeDriver, make_scheduler, plan_from
 
 BERLIN = ZoneInfo("Europe/Berlin")
 # 2026-07-05 12:00 UTC == 14:00 Berlin, inside an 06:00-22:00 window
@@ -37,39 +40,18 @@ def mk(tmp_path, defs=(DEF,), timestep_min=30):
     return reg, mgr
 
 
-def _plan(first: datetime, step_min: int, powers: list) -> dict:
-    """The plan EMHASS returns for one deferrable: records from `first` on the grid."""
-    return {
-        "status": "ok",
-        "generated_at": (first + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "emhass_schema_version": "1.0",
-        "plan": [
-            {
-                "timestamp": (first + timedelta(minutes=step_min * i)).strftime(
-                    "%Y-%m-%dT%H:%M:%SZ"
-                ),
-                "P_deferrable0": power,
-            }
-            for i, power in enumerate(powers)
-        ],
-    }
+def served(hours):
+    """An elapsed_lookup: the load was on for `hours` in the asked interval."""
+    return lambda i, s, u: hours
 
 
-class FakeSolver:
-    """run_cycle fake: records each payload and answers with solve(now); the test sets
-    `now` before each cycle."""
-
-    def __init__(self, solve):
-        self._solve, self.calls, self.now = solve, [], None
-
-    async def run_cycle(self, payload, last_generated_at=None):
-        self.calls.append(payload)
-        return self._solve(self.now)
+def _ledger(tmp_path) -> dict:
+    return json.loads((tmp_path / "ledger.json").read_text(encoding="utf-8"))
 
 
 def test_materializes_inside_window(tmp_path):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(NOON_UTC, served(0.0))
     d = reg.get("waterheater")
     assert d is not None
     assert d.source == "config"
@@ -81,13 +63,13 @@ def test_materializes_inside_window(tmp_path):
 
 def test_not_materialized_outside_window(tmp_path):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NIGHT_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(NIGHT_UTC, served(0.0))
     assert reg.get("waterheater") is None
 
 
 def test_elapsed_reduces_remaining(tmp_path):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 2.0)
+    mgr.materialize(NOON_UTC, served(2.0))
     assert reg.get("waterheater").energy_target_wh == 3 * 3000  # 5h target - 2h accrued
 
 
@@ -111,7 +93,7 @@ def test_accrual_accumulates_across_cycles(tmp_path):
 
 def test_same_now_does_not_double_accrue(tmp_path):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 2.0)
+    mgr.materialize(NOON_UTC, served(2.0))
     mgr.materialize(
         now=NOON_UTC, elapsed_lookup=lambda i, s, u: 99.0
     )  # empty interval: not called
@@ -120,7 +102,7 @@ def test_same_now_does_not_double_accrue(tmp_path):
 
 def test_correction_rebases_target(tmp_path):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 2.0)
+    mgr.materialize(NOON_UTC, served(2.0))
     mgr.correct("waterheater", remaining_wh=3000, now=NOON_UTC)
     # override = 1 + elapsed_h(2) = 3h day target; remaining = 3 - 2 = 1h
     mgr.materialize(
@@ -131,58 +113,54 @@ def test_correction_rebases_target(tmp_path):
 
 def test_correct_to_zero_removes_demand(tmp_path):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(NOON_UTC, served(0.0))
     assert reg.get("waterheater") is not None
     mgr.correct("waterheater", remaining_wh=0, now=NOON_UTC)  # "nothing left today"
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(NOON_UTC, served(0.0))
     assert reg.get("waterheater") is None  # override 0.0 must not be discarded as falsy
 
 
 def test_satisfied_target_removes_registry_entry(tmp_path):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 2.0)
+    mgr.materialize(NOON_UTC, served(2.0))
     assert reg.get("waterheater") is not None
     later = NOON_UTC + timedelta(hours=1)
-    mgr.materialize(now=later, elapsed_lookup=lambda i, s, u: 3.0)  # total 5h == target
+    mgr.materialize(later, served(3.0))  # total 5h == target
     assert reg.get("waterheater") is None  # stale instance must not keep soliciting
 
 
 def test_done_today_skips_until_midnight(tmp_path):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(NOON_UTC, served(0.0))
     mgr.mark_done("waterheater", now=NOON_UTC)
     assert reg.get("waterheater") is None  # removed
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(NOON_UTC, served(0.0))
     assert reg.get("waterheater") is None  # not re-upserted
     # next Berlin day 07:00 == 05:00 UTC on 07-06
     next_day = datetime(2026, 7, 6, 5, 0, tzinfo=timezone.utc)
-    mgr.materialize(now=next_day, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(next_day, served(0.0))
     assert reg.get("waterheater") is not None
 
 
 def test_ledger_survives_restart(tmp_path):
     reg, mgr = mk(tmp_path)
     mgr.mark_done("waterheater", now=NOON_UTC)
-    reg2 = Registry(tmp_path / "demands.json")
-    mgr2 = StandingManager(
-        [DEF],
-        ledger_path=tmp_path / "ledger.json",
-        tz="Europe/Berlin",
-        registry=reg2,
-        timestep_min=30,
-    )
-    mgr2.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    reg2, mgr2 = mk(tmp_path)
+    mgr2.materialize(NOON_UTC, served(0.0))
     assert reg2.get("waterheater") is None
 
 
 def test_target_fully_consumed_not_materialized(tmp_path):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 5.0)
+    mgr.materialize(NOON_UTC, served(5.0))
     assert reg.get("waterheater") is None
 
 
 def test_squatted_id_degrades_one_demand_not_the_cycle(tmp_path):
-    reg = Registry(tmp_path / "demands.json")
+    other = StandingDefinition(
+        id="bbb-heater", nominal_power_w=1000, daily_hours=2, window="06:00-22:00"
+    )
+    reg, mgr = mk(tmp_path, defs=(DEF, other))
     # a dynamic demand squats the standing id before materialize runs
     reg.upsert(
         Demand(
@@ -194,17 +172,7 @@ def test_squatted_id_degrades_one_demand_not_the_cycle(tmp_path):
             expires_at=NOON_UTC + timedelta(hours=4),
         )
     )
-    other = StandingDefinition(
-        id="bbb-heater", nominal_power_w=1000, daily_hours=2, window="06:00-22:00"
-    )
-    mgr = StandingManager(
-        [DEF, other],
-        ledger_path=tmp_path / "ledger.json",
-        tz="Europe/Berlin",
-        registry=reg,
-        timestep_min=30,
-    )
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)  # must not raise
+    mgr.materialize(NOON_UTC, served(0.0))  # must not raise
     assert reg.get("bbb-heater") is not None  # sibling still materialized
     assert reg.get("waterheater").source == "loxone"  # squatter untouched
 
@@ -225,7 +193,7 @@ def test_naive_last_accrual_tolerated(tmp_path):
         encoding="utf-8",
     )
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)  # must not crash
+    mgr.materialize(NOON_UTC, served(0.0))  # must not crash
     assert reg.get("waterheater") is not None
 
 
@@ -244,8 +212,8 @@ def test_past_day_ledger_keys_pruned(tmp_path):
         encoding="utf-8",
     )
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
-    saved = json.loads((tmp_path / "ledger.json").read_text(encoding="utf-8"))
+    mgr.materialize(NOON_UTC, served(0.0))
+    saved = _ledger(tmp_path)
     assert "waterheater:2026-07-03" not in saved
     assert "waterheater:2026-07-05" in saved
 
@@ -264,16 +232,7 @@ def test_live_cycle_instants_accrue_against_real_plan(tmp_path):
     # (on main this left energy_target_wh at the full 15000 Wh every cycle).
     reg, mgr = mk(tmp_path)
     view = PlanView(tmp_path / "adopted.json", stale_after=timedelta(hours=2))
-    plan = {
-        "status": "Optimal",
-        "generated_at": "2026-07-05T12:00:05Z",
-        "emhass_schema_version": 1,
-        "plan": [
-            {"timestamp": "2026-07-05T12:00:00Z", "P_deferrable0": 3000},
-            {"timestamp": "2026-07-05T12:30:00Z", "P_deferrable0": 3000},
-            {"timestamp": "2026-07-05T13:00:00Z", "P_deferrable0": 0},
-        ],
-    }
+    plan = plan_from(NOON_UTC, (3000, 3000, 0))
     mapping = {"waterheater": {"slot": 0, "clamped": False, "nominal_power_w": 3000}}
     view.adopt(plan, mapping, now=NOON_UTC)
 
@@ -309,9 +268,9 @@ async def test_energy_accounting_across_a_real_plan_switch(tmp_path):
         timestep=timedelta(minutes=30),
     )
     plans = [
-        _plan(NOON_UTC, 30, [3000] * 3),
-        _plan(NOON_UTC + timedelta(minutes=30), 30, [1500] * 3),
-        _plan(NOON_UTC + timedelta(hours=1), 30, [1500] * 3),
+        plan_from(NOON_UTC, [3000] * 3),
+        plan_from(NOON_UTC + timedelta(minutes=30), [1500] * 3),
+        plan_from(NOON_UTC + timedelta(hours=1), [1500] * 3),
     ]
     ticks = iter(
         [
@@ -320,14 +279,11 @@ async def test_energy_accounting_across_a_real_plan_switch(tmp_path):
             NOON_UTC + timedelta(minutes=61),
         ]
     )
-    s = Scheduler(
-        registry=reg,
-        driver=FakeSolver(lambda now: plans.pop(0)),
-        view=view,
+    s = make_scheduler(
+        reg,
+        FakeDriver(result=lambda: plans.pop(0)),
+        view,
         standing=mgr,
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
         clock=lambda: next(ticks),
     )
 
@@ -344,55 +300,30 @@ async def test_energy_accounting_across_a_real_plan_switch(tmp_path):
 
 def test_standing_modulating_flag_reaches_demand(tmp_path):
     reg, mgr = mk(tmp_path, defs=(PUMP,))
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(NOON_UTC, served(0.0))
     assert reg.get("pump").modulating is True
 
 
 # -- #1 Medium 2: ledger gets the registry's lock + tmp/bak discipline --
-def test_torn_ledger_falls_back_to_bak(tmp_path):
+@pytest.mark.parametrize(
+    "broken",
+    ['{"waterheater:2026-07-05": {"done": tr', "[1, 2, 3]"],
+    ids=["torn write", "not an object"],
+)
+def test_broken_ledger_falls_back_to_bak(tmp_path, broken):
     reg, mgr = mk(tmp_path)
     mgr.mark_done("waterheater", now=NOON_UTC)  # first save
-    mgr.correct(
-        "waterheater", remaining_wh=3000, now=NOON_UTC
-    )  # rotates done into .bak
+    mgr.correct("waterheater", remaining_wh=3000, now=NOON_UTC)  # done into .bak
     assert (tmp_path / "ledger.json.bak").exists()
-    (tmp_path / "ledger.json").write_text(
-        '{"waterheater:2026-07-05": {"done": tr', encoding="utf-8"
-    )  # torn write
-    reg2 = Registry(tmp_path / "demands.json")
-    mgr2 = StandingManager(
-        [DEF],
-        ledger_path=tmp_path / "ledger.json",
-        tz="Europe/Berlin",
-        registry=reg2,
-        timestep_min=30,
-    )
-    mgr2.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    (tmp_path / "ledger.json").write_text(broken, encoding="utf-8")
+    reg2, mgr2 = mk(tmp_path)
+    mgr2.materialize(NOON_UTC, served(0.0))
     assert reg2.get("waterheater") is None  # today's done flag recovered from .bak
-
-
-def test_ledger_that_is_not_an_object_falls_back_to_bak(tmp_path):
-    reg, mgr = mk(tmp_path)
-    mgr.mark_done("waterheater", now=NOON_UTC)
-    mgr.correct("waterheater", remaining_wh=3000, now=NOON_UTC)
-    (tmp_path / "ledger.json").write_text("[1, 2, 3]", encoding="utf-8")
-    reg2 = Registry(tmp_path / "demands.json")
-    mgr2 = StandingManager(
-        [DEF],
-        ledger_path=tmp_path / "ledger.json",
-        tz="Europe/Berlin",
-        registry=reg2,
-        timestep_min=30,
-    )
-    mgr2.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
-    assert reg2.get("waterheater") is None
 
 
 def test_correct_waits_for_materialize_to_finish(tmp_path):
     # REST threadpool `correct` vs event-loop `materialize`: the read-modify-write on the
     # ledger must be serialized, or the correction lands in a dict the prune just dropped.
-    import threading
-
     reg, mgr = mk(tmp_path)
     entered, release = threading.Event(), threading.Event()
 
@@ -418,13 +349,11 @@ def test_correct_waits_for_materialize_to_finish(tmp_path):
     t_mat.join(timeout=5)
     t_cor.join(timeout=5)
     assert not t_cor.is_alive()
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(NOON_UTC, served(0.0))
     assert reg.get("waterheater").energy_target_wh == 1 * 3000  # correction applied
 
 
 def test_concurrent_ledger_writers_no_corruption(tmp_path):
-    import threading
-
     reg, mgr = mk(tmp_path)
     errors = []
 
@@ -432,7 +361,7 @@ def test_concurrent_ledger_writers_no_corruption(tmp_path):
         try:
             for k in range(30):
                 mgr.correct("waterheater", remaining_wh=float(k) * 3000, now=NOON_UTC)
-                mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+                mgr.materialize(NOON_UTC, served(0.0))
         except Exception as exc:  # noqa: BLE001 — any exception is the failure signal
             errors.append(exc)
 
@@ -442,48 +371,38 @@ def test_concurrent_ledger_writers_no_corruption(tmp_path):
     for t in threads:
         t.join()
     assert errors == []
-    saved = json.loads((tmp_path / "ledger.json").read_text(encoding="utf-8"))
+    saved = _ledger(tmp_path)
     assert "waterheater:2026-07-05" in saved
     assert not list(tmp_path.glob("*.tmp"))  # no leftover temp files
 
 
 # -- #1 Lows: the ledger write fsyncs before the swap --
 def test_ledger_save_fsyncs_before_replace(tmp_path, monkeypatch):
-    import flexd.storage as mod
-
-    events = []
-    real_fsync, real_replace = mod.os.fsync, mod.os.replace
-    monkeypatch.setattr(
-        mod.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))
-    )
-    monkeypatch.setattr(
-        mod.os, "replace", lambda a, b: (events.append("replace"), real_replace(a, b))
-    )
+    events = record_disk_writes(monkeypatch)
     reg, mgr = mk(tmp_path)
     mgr.mark_done("waterheater", now=NOON_UTC)
-    assert events and events[0] == "fsync"
+    assert events and events[0][0] == "fsync"
 
 
 # -- #1 Lows: a correction's energy was turned into hours at the CLIENT's power and
 #    back into energy at the DEFINITION's power ---------------------------------------
 def test_correction_energy_is_scaled_at_the_definition_power(tmp_path, caplog):
-    import logging
-
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    mgr.materialize(NOON_UTC, served(0.0))
     with caplog.at_level(logging.WARNING, logger="flexd.standing"):
         hours = mgr.correct(
             "waterheater", remaining_wh=3000, nominal_power_w=2000, now=NOON_UTC
         )
     assert hours == 1.0  # 3000 Wh / 3000 W (definition), not 3000 / 2000 = 1.5
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 0.0)
+    ledger = _ledger(tmp_path)
+    (entry,) = ledger.values()
+    assert entry["day_target_override_h"] == 1.0
+    mgr.materialize(NOON_UTC, served(0.0))
     assert reg.get("waterheater").energy_target_wh == 3000  # what the client asked for
     assert any("2000" in r.message and "3000" in r.message for r in caplog.records)
 
 
 def test_correction_with_matching_power_logs_no_warning(tmp_path, caplog):
-    import logging
-
     _, mgr = mk(tmp_path)
     with caplog.at_level(logging.WARNING, logger="flexd.standing"):
         assert (
@@ -520,35 +439,35 @@ async def test_served_whole_slots_do_not_round_up_to_an_extra_slot(tmp_path):
     )
     on_until = NOON_UTC + timedelta(minutes=45)  # ON 12:00, 12:15, 12:30
 
-    def solve(now):
-        anchor = grid_anchor(now, 15, "nearest")
+    def solve(start):
+        anchor = grid_anchor(start, 15, "nearest")
         powers = [
             650 if anchor + timedelta(minutes=15 * i) < on_until else 0
             for i in range(8)
         ]
-        return _plan(anchor, 15, powers)
+        return plan_from(anchor, powers, 15)
 
-    driver = FakeSolver(solve)
+    driver = FakeDriver()
     cycle_starts = [NOON_UTC + timedelta(minutes=15 * i, seconds=30) for i in range(4)]
     switches = iter(start + timedelta(seconds=5) for start in cycle_starts)
-    s = Scheduler(
-        registry=reg,
-        driver=driver,
-        view=view,
+    s = make_scheduler(
+        reg,
+        driver,
+        view,
         standing=mgr,
         timestep_min=15,
         horizon_steps=8,
-        extra_runtime_params={},
         clock=lambda: next(switches),
         cycle_offset_s=30,
     )
 
     results = []
-    for driver.now in cycle_starts:
-        results.append(await s.run_once(now=driver.now))
+    for start in cycle_starts:
+        driver.result = solve(start)
+        results.append(await s.run_once(now=start))
 
     # the premise: three served slots were credited from 12:00:35, not from 12:00:00
-    ledger = json.loads((tmp_path / "ledger.json").read_text(encoding="utf-8"))
+    ledger = _ledger(tmp_path)
     assert ledger["heater:2026-07-05"]["elapsed_h"] == pytest.approx(0.75 - 35 / 3600)
     requested_h = [
         p["operating_hours_of_each_deferrable_load"][0] for p in driver.calls
@@ -568,7 +487,7 @@ async def test_served_whole_slots_do_not_round_up_to_an_extra_slot(tmp_path):
 )
 def test_residual_tolerance_boundary(tmp_path, remaining_h, materialized_h):
     reg, mgr = mk(tmp_path)
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 5 - remaining_h)
+    mgr.materialize(NOON_UTC, served(5 - remaining_h))
     assert reg.get("waterheater").energy_target_wh == pytest.approx(
         materialized_h * 3000
     )
@@ -576,5 +495,5 @@ def test_residual_tolerance_boundary(tmp_path, remaining_h, materialized_h):
 
 def test_modulating_standing_demand_keeps_the_exact_residual(tmp_path):
     reg, mgr = mk(tmp_path, defs=(PUMP,))
-    mgr.materialize(now=NOON_UTC, elapsed_lookup=lambda i, s, u: 4 - 0.01)
+    mgr.materialize(NOON_UTC, served(4 - 0.01))
     assert reg.get("pump").energy_target_wh == pytest.approx(0.01 * 750)

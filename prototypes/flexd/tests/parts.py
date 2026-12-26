@@ -12,6 +12,18 @@ def actions(*, registry, view, scheduler, **kw):
     return Actions(registry=registry, view=view, scheduler=scheduler, **kw)
 
 
+def fake_parts(registry, **parts):
+    """What a way in needs, with a view and a driver that solves PLAN unless given."""
+    # deferred: test_scheduler imports conftest, which imports this module
+    from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
+
+    view = parts.setdefault("view", FakeView())
+    driver = parts.setdefault("driver", FakeDriver(result=PLAN))
+    if "scheduler" not in parts:
+        parts["scheduler"] = make_scheduler(registry, driver, view)
+    return {"registry": registry, **parts}
+
+
 def create_app(**parts):
     return rest_api.create_app(actions(**parts))
 

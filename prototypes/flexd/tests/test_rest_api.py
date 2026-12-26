@@ -1,11 +1,15 @@
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
+from flexd.registry import Registry
 from tests.conftest import _payload, make_demand
 from tests.house import ECO, House, device
-from tests.test_simple_api import _app_with_on_view, _client_with_on_view
+from tests.parts import actions, create_app, fake_parts
+from tests.test_scheduler import FakeDriver, FakeView, make_scheduler
+from tests.test_simple_api import _client_with_on_view, on_view_parts
 
 
 def test_crud_roundtrip(client):
@@ -42,16 +46,12 @@ def test_put_id_mismatch_400(client):
     assert r.status_code == 400
 
 
-def test_standing_id_squat_409(client):
-    r = client.post("/api/v1/demands", json=_payload(id="waterheater"))
+@pytest.mark.parametrize("source, named", [("loxone", "standing"), ("config", "PUT")])
+def test_standing_id_post_409(client, source, named):
+    payload = _payload(id="waterheater", source=source)
+    r = client.post("/api/v1/demands", json=payload)
     assert r.status_code == 409
-    assert "standing" in r.json()["detail"]
-
-
-def test_standing_id_post_config_source_409(client):
-    r = client.post("/api/v1/demands", json=_payload(id="waterheater", source="config"))
-    assert r.status_code == 409
-    assert "PUT" in r.json()["detail"]
+    assert named in r.json()["detail"]
 
 
 def test_plan_no_run(client):
@@ -114,35 +114,18 @@ def test_standing_delete_foreign_source_409(client):
 
 def test_standing_put_config_is_correction(client, standing_fake):
     payload = _payload(
-        id="waterheater", source="config", energy_target_wh=3000, nominal_power_w=3000
+        id="waterheater", source="config", energy_target_wh=3000, nominal_power_w=2000
     )
     r = client.put("/api/v1/demands/waterheater", json=payload)
     assert r.status_code == 200
     assert r.json()["corrected"] is True
-    assert standing_fake.corrections == [("waterheater", 3000, 3000)]
-    assert r.json()["remaining_hours"] == 1.0
+    assert standing_fake.corrections == [("waterheater", 3000, 2000)]
+    assert r.json()["remaining_hours"] == 1.5  # what standing answered
 
 
-def test_infinity_body_422_and_not_persisted(client, registry):
-    # #1 HIGH 3: raw string body — json= would serialize inf as Infinity too, but be explicit
-    body = (
-        '{"id":"dishwasher","source":"loxone","energy_target_wh":1200,'
-        '"nominal_power_w":Infinity,'
-        '"deadline":"2099-01-01T00:00:00Z","expires_at":"2099-01-01T01:00:00Z"}'
-    )
-    r = client.post(
-        "/api/v1/demands", content=body, headers={"content-type": "application/json"}
-    )
-    assert r.status_code == 422
-    # stock FastAPI handler echoes input=inf and 500s in the serializer; the body
-    # must still name the field and the reason
-    assert r.json()["detail"][0]["loc"] == ["body", "nominal_power_w"]
-    assert "finite" in r.json()["detail"][0]["msg"]
-    assert registry.get("dishwasher") is None
-
-
-# -- Codex review 2026-10-16 finding 6: the 422 body must not echo request input --
-def test_422_body_does_not_echo_input(client):
+# -- #1 HIGH 3 (infinity) / Codex review 2026-10-16 finding 6 (no echo of input) --
+def test_infinity_body_422_not_persisted_not_echoed(client, registry):
+    # raw string body: json= would serialize inf as Infinity too, but be explicit
     body = (
         '{"id":"dishwasher","source":"loxone","energy_target_wh":1200,'
         '"nominal_power_w":Infinity,"note":"do-not-echo-me",'
@@ -152,11 +135,14 @@ def test_422_body_does_not_echo_input(client):
         "/api/v1/demands", content=body, headers={"content-type": "application/json"}
     )
     assert r.status_code == 422
-    text = r.text
-    assert "do-not-echo-me" not in text
+    assert "do-not-echo-me" not in r.text
+    # stock FastAPI handler echoes input=inf and 500s in the serializer; the body
+    # must still name the field and the reason
     detail = r.json()["detail"]
     assert all(set(err) <= {"loc", "msg", "type"} for err in detail)
-    assert ["body", "nominal_power_w"] in [err["loc"] for err in detail]
+    assert detail[0]["loc"] == ["body", "nominal_power_w"]
+    assert "finite" in detail[0]["msg"]
+    assert registry.get("dishwasher") is None
 
 
 # -- Codex review 2026-10-16 finding 3: plan read-back gated by the registry --
@@ -184,41 +170,24 @@ def test_plan_demand_withdrawn_is_404(registry):
     assert c.get("/api/v1/plan/demands/dishwasher").status_code == 404
 
 
-def test_rest_withdraw_triggers_notify_off(registry, monkeypatch):
-    c, scheduler = _app_with_on_view(registry)
+@pytest.mark.parametrize(
+    "demand_id, source", [("dishwasher", "loxone"), ("waterheater", "config")]
+)
+def test_rest_withdraw_triggers_notify_off(registry, monkeypatch, demand_id, source):
+    parts = on_view_parts(registry)
     calls = []
-    monkeypatch.setattr(scheduler, "notify_off", lambda i: calls.append(i))
+    monkeypatch.setattr(parts["scheduler"], "notify_off", calls.append)
     registry.upsert(make_demand())
-    assert c.delete("/api/v1/demands/dishwasher?source=loxone").status_code == 204
-    assert calls == ["dishwasher"]
-
-
-def test_rest_standing_withdraw_triggers_notify_off(registry, monkeypatch):
-    c, scheduler = _app_with_on_view(registry)
-    calls = []
-    monkeypatch.setattr(scheduler, "notify_off", lambda i: calls.append(i))
-    assert c.delete("/api/v1/demands/waterheater?source=config").status_code == 204
-    assert calls == ["waterheater"]
+    c = TestClient(create_app(**parts))
+    r = c.delete(f"/api/v1/demands/{demand_id}?source={source}")
+    assert r.status_code == 204
+    assert calls == [demand_id]
 
 
 # -- #1 Medium 12: a client must not grow the registry and the MILP without limit --
 def _client_with_capacity(tmp_path, max_demands):
-    from fastapi.testclient import TestClient
-
-    from flexd.registry import Registry
-    from tests.parts import create_app
-    from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
-
     registry = Registry(tmp_path / "demands.json", max_demands=max_demands)
-    view = FakeView()
-    scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
-    app = create_app(
-        registry=registry,
-        view=view,
-        scheduler=scheduler,
-        driver=FakeDriver(result=PLAN),
-    )
-    return TestClient(app), registry
+    return TestClient(create_app(**fake_parts(registry))), registry
 
 
 def test_rest_register_beyond_max_demands_409(tmp_path):
@@ -258,15 +227,9 @@ def test_body_above_64kib_is_413(client, registry):
     assert registry.get("dishwasher") is None
 
 
-def test_body_within_limit_still_registers(client):
-    assert client.post("/api/v1/demands", json=_payload()).status_code == 201
-
-
 def test_chunked_body_without_length_is_411(client, registry):
-    import json as _json
-
     def chunks():
-        yield _json.dumps(_payload()).encode()
+        yield json.dumps(_payload()).encode()
 
     r = client.post(
         "/api/v1/demands",
@@ -277,67 +240,7 @@ def test_chunked_body_without_length_is_411(client, registry):
     assert registry.get("dishwasher") is None
 
 
-# -- #1 Lows: corrections mis-scaled when the client's nominal_power_w differs ------
-def test_rest_correction_energy_is_scaled_at_the_definition_power(tmp_path, caplog):
-    import json
-    import logging
-
-    from fastapi.testclient import TestClient
-
-    from flexd.config import StandingDefinition
-    from flexd.registry import Registry
-    from flexd.standing import StandingManager
-    from tests.parts import create_app
-    from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
-
-    reg = Registry(tmp_path / "d.json")
-    mgr = StandingManager(
-        [
-            StandingDefinition(
-                id="waterheater",
-                nominal_power_w=3000,
-                daily_hours=5,
-                window="06:00-22:00",
-            )
-        ],
-        ledger_path=tmp_path / "ledger.json",
-        tz="UTC",
-        registry=reg,
-        timestep_min=30,
-    )
-    view = FakeView()
-    client = TestClient(
-        create_app(
-            registry=reg,
-            view=view,
-            scheduler=make_scheduler(reg, FakeDriver(result=PLAN), view),
-            driver=FakeDriver(result=PLAN),
-            standing=mgr,
-        )
-    )
-    with caplog.at_level(logging.WARNING, logger="flexd.standing"):
-        r = client.put(
-            "/api/v1/demands/waterheater",
-            json=_payload(
-                id="waterheater",
-                source="config",
-                energy_target_wh=3000,
-                nominal_power_w=2000,
-            ),
-        )
-    assert r.status_code == 200
-    assert r.json()["remaining_hours"] == 1.0  # 3000 Wh at the definition's 3000 W
-    ledger = json.loads((tmp_path / "ledger.json").read_text(encoding="utf-8"))
-    (entry,) = ledger.values()
-    assert entry["day_target_override_h"] == 1.0
-    assert any("2000" in r.message and "3000" in r.message for r in caplog.records)
-
-
 def test_the_same_demand_again_costs_no_solve_and_no_write(tmp_path):
-    from flexd.registry import Registry
-    from tests.parts import actions
-    from tests.test_scheduler import FakeDriver, FakeView, make_scheduler
-
     registry = Registry(tmp_path / "demands.json")
     asked, writes = [], []
     scheduler = make_scheduler(registry, FakeDriver(), FakeView())
@@ -425,3 +328,17 @@ def test_a_start_or_a_delay(tmp_path):
     refused = web.post("/api/v1/needs/washer/set", json={"start": "suggested"})
     assert refused.status_code == 409 and "planning" in refused.json()["detail"]
     assert web.get("/api/v1/needs/dryer").status_code == 404
+
+
+def test_a_correction_reaches_the_plan(tmp_path):
+    """Through a whole flexd: what a meter says, at the power of the definition."""
+    daily = {"id": "boiler", "nominal_power_w": 3000, "daily_hours": 2}
+    daily |= {"window": "06:00-22:00"}
+    house = House(tmp_path, [], standing_demands=[daily])
+    house.cycle()
+    web = TestClient(house.flexd.web_app(), base_url="http://localhost")
+    left = make_demand(id="boiler", source="config", energy_target_wh=3000)
+    body = left.model_dump(mode="json", exclude_none=True) | {"nominal_power_w": 2000}
+    assert web.put("/api/v1/demands/boiler", json=body).status_code == 200
+    house.cycle()
+    assert house.registry.get("boiler").energy_target_wh == 3000

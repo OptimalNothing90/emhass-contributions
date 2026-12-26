@@ -1,10 +1,18 @@
 import asyncio
+import threading
 from datetime import datetime, timedelta, timezone
 
+import httpx
+import pytest
+
+import flexd.scheduler as sched_mod
 from flexd.aggregator import grid_anchor
+from flexd.config import StandingDefinition
 from flexd.emhass_driver import PlanRejected
+from flexd.plan_view import PlanView
 from flexd.registry import Registry
 from flexd.scheduler import Scheduler
+from flexd.standing import StandingManager
 from tests.conftest import (
     PROVIDER_DOC,
     file_provider,
@@ -12,6 +20,7 @@ from tests.conftest import (
     read_crumb,
     write_provider_doc,
 )
+from tests.parts import live_demand_view
 
 NOW = datetime(2026, 7, 5, 12, 0, tzinfo=timezone.utc)
 
@@ -109,12 +118,42 @@ def make_scheduler(registry, driver, view, **kw):
     )
 
 
-async def test_cycle_adopts_plan(registry):
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
+def _seed(registry, **kw):
+    """A demand due four hours after NOW."""
+    kw.setdefault("deadline", NOW + timedelta(hours=4))
+    kw.setdefault("expires_at", NOW + timedelta(hours=5))
+    return registry.upsert(make_demand(**kw))
+
+
+def _seed_expired(registry):
+    _seed(
+        registry,
+        id="old",
+        deadline=NOW - timedelta(seconds=2),
+        expires_at=NOW - timedelta(seconds=1),
     )
+
+
+def _cycle_ends(error=None):
+    """An on_cycle_end that records (state, swept ids, reason), then raises `error`."""
+    seen = []
+
+    async def on_end(state, swept_ids, reason):
+        seen.append((state, list(swept_ids), reason))
+        if error:
+            raise error
+
+    return seen, on_end
+
+
+def _status_error(code: int, body: str):
+    request = httpx.Request("POST", "http://emhass:5000/action/naive-mpc-optim")
+    response = httpx.Response(code, text=body, request=request)
+    return httpx.HTTPStatusError(f"HTTP {code}", request=request, response=response)
+
+
+async def test_cycle_adopts_plan(registry):
+    _seed(registry)
     driver, view = FakeDriver(result=PLAN), FakeView()
     s = make_scheduler(registry, driver, view)
     result = await s.run_once(now=NOW)
@@ -131,91 +170,45 @@ async def test_cycle_skips_without_demands(registry):
     assert driver.calls == []
 
 
-async def test_rejected_plan_not_adopted(registry):
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
-    driver, view = FakeDriver(error=PlanRejected("no-run")), FakeView()
-    s = make_scheduler(registry, driver, view)
-    result = await s.run_once(now=NOW)
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_emhass_down_result(registry):
-    import httpx
-
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
-    driver, view = FakeDriver(error=httpx.ConnectError("down")), FakeView()
-    s = make_scheduler(registry, driver, view)
-    result = await s.run_once(now=NOW)
-    assert result == "down"
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        pytest.param(PlanRejected("no-run"), "rejected", id="plan rejected"),
+        pytest.param(httpx.ConnectError("down"), "down", id="unreachable"),
+        pytest.param(httpx.ReadTimeout("slow solve"), "down", id="timeout"),
+        # a 5xx is EMHASS failing, not refusing the payload
+        pytest.param(_status_error(502, "bad gateway"), "down", id="5xx"),
+    ],
+)
+async def test_failed_solve_adopts_nothing(registry, error, expected):
+    _seed(registry)
+    view = FakeView()
+    s = make_scheduler(registry, FakeDriver(error=error), view)
+    assert await s.run_once(now=NOW) == expected
     assert view.adopted == []
 
 
 async def test_expired_swept_and_reported(registry):
-    registry.upsert(
-        make_demand(
-            id="old",
-            expires_at=NOW - timedelta(seconds=1),
-            deadline=NOW - timedelta(seconds=2),
-        )
-    )
-    driver, view = FakeDriver(result=PLAN), FakeView()
-    seen = []
-
-    async def on_end(state, swept_ids, reason):
-        seen.append((state, swept_ids))
-
-    s = Scheduler(
-        registry=registry,
-        driver=driver,
-        view=view,
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-        on_cycle_end=on_end,
+    _seed_expired(registry)
+    seen, on_end = _cycle_ends()
+    s = make_scheduler(
+        registry, FakeDriver(result=PLAN), FakeView(), on_cycle_end=on_end
     )
     result = await s.run_once(now=NOW)
     assert result == "skipped"  # only demand was expired
-    assert seen == [("skipped", ["old"])]
+    assert seen == [("skipped", ["old"], None)]
 
 
 async def test_deleted_demand_funneled_into_on_cycle_end(registry):
-    registry.upsert(
-        make_demand(
-            id="withdrawn",
-            deadline=NOW + timedelta(hours=4),
-            expires_at=NOW + timedelta(hours=5),
-        )
-    )
+    _seed(registry, id="withdrawn")
     registry.delete("withdrawn", source="loxone")
-    driver, view = FakeDriver(result=PLAN), FakeView()
-    seen = []
-
-    async def on_end(state, swept_ids, reason):
-        seen.append((state, swept_ids))
-
-    s = Scheduler(
-        registry=registry,
-        driver=driver,
-        view=view,
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-        on_cycle_end=on_end,
+    seen, on_end = _cycle_ends()
+    s = make_scheduler(
+        registry, FakeDriver(result=PLAN), FakeView(), on_cycle_end=on_end
     )
     result = await s.run_once(now=NOW)
     assert result == "skipped"  # the only demand was deleted before the cycle ran
-    assert seen == [("skipped", ["withdrawn"])]
+    assert seen == [("skipped", ["withdrawn"], None)]
 
 
 async def test_notify_change_debounces(registry):
@@ -231,8 +224,6 @@ async def test_notify_change_debounces(registry):
 
 
 async def test_notify_change_from_thread(registry):
-    import threading
-
     # real-clock demand: debounced run_once uses utcnow(), a NOW-pinned demand would be expired
     registry.upsert(make_demand())
     driver, view = FakeDriver(result=plan_now), FakeView()
@@ -247,11 +238,7 @@ async def test_notify_change_from_thread(registry):
 
 
 async def test_concurrent_run_once_serialized(registry):
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
+    _seed(registry)
     gate = asyncio.Event()
     order = []
 
@@ -267,16 +254,7 @@ async def test_concurrent_run_once_serialized(registry):
             order.append(f"end{self.calls}")
             return PLAN
 
-    driver, view = BlockingDriver(), FakeView()
-    s = Scheduler(
-        registry=registry,
-        driver=driver,
-        view=view,
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-    )
+    s = make_scheduler(registry, BlockingDriver(), FakeView())
     t1 = asyncio.create_task(s.run_once(now=NOW))
     await asyncio.sleep(0.05)
     t2 = asyncio.create_task(s.run_once(now=NOW))
@@ -287,14 +265,7 @@ async def test_concurrent_run_once_serialized(registry):
 
 
 async def test_on_cycle_end_failure_keeps_result_and_redelivers(registry):
-    registry.upsert(
-        make_demand(
-            id="old",
-            deadline=NOW - timedelta(seconds=2),
-            expires_at=NOW - timedelta(seconds=1),
-        )
-    )
-    driver, view = FakeDriver(result=PLAN), FakeView()
+    _seed_expired(registry)
     calls = []
 
     async def flaky(state, swept_ids, reason):
@@ -302,15 +273,8 @@ async def test_on_cycle_end_failure_keeps_result_and_redelivers(registry):
         if len(calls) == 1:
             raise RuntimeError("mqtt down")
 
-    s = Scheduler(
-        registry=registry,
-        driver=driver,
-        view=view,
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-        on_cycle_end=flaky,
+    s = make_scheduler(
+        registry, FakeDriver(result=PLAN), FakeView(), on_cycle_end=flaky
     )
     result = await s.run_once(now=NOW)
     assert result == "skipped"  # publish failure never changes the cycle result
@@ -320,21 +284,14 @@ async def test_on_cycle_end_failure_keeps_result_and_redelivers(registry):
 
 
 async def test_crumb_written_on_skipped(registry, tmp_path):
-    import json as _json
-
-    crumb = tmp_path / "last_cycle.json"
-    s = Scheduler(
-        registry=registry,
-        driver=FakeDriver(result=PLAN),
-        view=FakeView(),
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-        crumb_path=crumb,
+    s = make_scheduler(
+        registry,
+        FakeDriver(result=PLAN),
+        FakeView(),
+        crumb_path=tmp_path / "last_cycle.json",
     )
     await s.run_once(now=NOW)
-    data = _json.loads(crumb.read_text(encoding="utf-8"))
+    data = read_crumb(tmp_path)
     assert data["result"] == "skipped"
     assert data["payload_sha256"] is None
 
@@ -346,16 +303,7 @@ async def test_notify_off_invokes_callback(registry):
     async def off(demand_id):
         seen.append(demand_id)
 
-    s = Scheduler(
-        registry=registry,
-        driver=FakeDriver(result=PLAN),
-        view=FakeView(),
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-        on_demand_off=off,
-    )
+    s = make_scheduler(registry, FakeDriver(result=PLAN), FakeView(), on_demand_off=off)
     s.notify_off("dishwasher")
     await asyncio.sleep(0)
     assert seen == ["dishwasher"]
@@ -380,21 +328,14 @@ class RecordingView(FakeView):
 
 
 async def test_old_plan_accrued_to_adoption_instant_and_adopted_there(registry):
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
+    _seed(registry)
     view, standing = RecordingView(), RecordingStanding()
     ticks = iter([NOW + timedelta(minutes=2, seconds=11)])  # the solver took 2:11
-    s = Scheduler(
-        registry=registry,
-        driver=FakeDriver(result=PLAN),
-        view=view,
+    s = make_scheduler(
+        registry,
+        FakeDriver(result=PLAN),
+        view,
         standing=standing,
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
         clock=lambda: next(ticks),
     )
     assert await s.run_once(now=NOW) == "ok"
@@ -408,20 +349,13 @@ async def test_old_plan_accrued_to_adoption_instant_and_adopted_there(registry):
 
 
 async def test_no_accrue_or_adopt_when_plan_rejected(registry):
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
+    _seed(registry)
     view, standing = RecordingView(), RecordingStanding()
-    s = Scheduler(
-        registry=registry,
-        driver=FakeDriver(error=PlanRejected("stale")),
-        view=view,
+    s = make_scheduler(
+        registry,
+        FakeDriver(error=PlanRejected("stale")),
+        view,
         standing=standing,
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
         clock=lambda: NOW + timedelta(minutes=1),
     )
     assert await s.run_once(now=NOW) == "rejected"
@@ -432,31 +366,20 @@ async def test_no_accrue_or_adopt_when_plan_rejected(registry):
 # -- plan review finding 3: the scheduler anchors the grid with the configured ts_round --
 async def test_scheduler_passes_ts_round_to_aggregation(registry):
     # now 12:01, deadline 13:01: anchor 12:00 (nearest) -> end step 2; anchor 12:30 (last) -> 1
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=1, minutes=1),
-            expires_at=NOW + timedelta(hours=2),
-        )
+    _seed(
+        registry,
+        deadline=NOW + timedelta(hours=1, minutes=1),
+        expires_at=NOW + timedelta(hours=2),
     )
     ends = {}
     for ts_round in ("nearest", "last"):
         driver = FakeDriver(result=PLAN)
-        s = Scheduler(
-            registry=registry,
-            driver=driver,
-            view=FakeView(),
-            standing=FakeStanding(),
-            timestep_min=30,
-            horizon_steps=48,
-            extra_runtime_params={},
-            ts_round=ts_round,
-        )
+        s = make_scheduler(registry, driver, FakeView(), ts_round=ts_round)
         await s.run_once(now=NOW + timedelta(minutes=1))
         ends[ts_round] = driver.calls[0]["end_timesteps_of_each_deferrable_load"][0]
     assert ends == {"nearest": 2, "last": 1}
 
 
-# -- #1 Medium 7: the driver needs the cycle instant and the step for its first-boot guard --
 # -- #1 Medium 9: the adopted plan must structurally match the submitted payload --
 def _plan(records):
     return {**PLAN, "plan": records}
@@ -466,66 +389,88 @@ def _ts(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-async def _run_with_plan(registry, plan, now=NOW, demands=1):
+def _three_records():
+    return plan_from(NOW, (2000, 2000, 2000))
+
+
+def _patched(index, **patch):
+    plan = _three_records()
+    plan["plan"][index].update(patch)
+    return plan
+
+
+def _without_timestamp():
+    plan = _three_records()
+    del plan["plan"][2]["timestamp"]
+    return plan
+
+
+def _non_object_record():
+    plan = _three_records()
+    plan["plan"][2] = None
+    return plan
+
+
+def _two_columns():
+    """A good plan for up to two demands."""
+    plan = _three_records()
+    for record in plan["plan"]:
+        record["P_deferrable1"] = 0
+    return plan
+
+
+async def _run_with_plan(registry, plan, demands=1):
     for n in range(demands):
-        registry.upsert(
-            make_demand(
-                id=f"load-{n}",
-                deadline=NOW + timedelta(hours=4),
-                expires_at=NOW + timedelta(hours=5),
-            )
-        )
+        _seed(registry, id=f"load-{n}")
     view = FakeView()
     s = make_scheduler(registry, FakeDriver(result=plan), view)
-    return await s.run_once(now=now), view
+    return await s.run_once(now=NOW), view
 
 
-async def test_plan_missing_deferrable_column_rejected(registry):
-    plan = _plan(
-        [
-            {"timestamp": _ts(NOW), "P_deferrable0": 2000},
-            {"timestamp": _ts(NOW + timedelta(minutes=30)), "P_deferrable0": 0},
-        ]
-    )
-    result, view = await _run_with_plan(registry, plan, demands=2)  # slot 1 absent
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_plan_with_wrong_step_rejected(registry):
-    plan = _plan(
-        [
-            {"timestamp": _ts(NOW), "P_deferrable0": 2000},
-            {"timestamp": _ts(NOW + timedelta(minutes=15)), "P_deferrable0": 0},
-        ]
-    )
-    result, view = await _run_with_plan(registry, plan)  # flexd runs a 30-min grid
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_plan_anchored_elsewhere_rejected(registry):
-    plan = _plan(
-        [
-            {"timestamp": _ts(NOW + timedelta(hours=2)), "P_deferrable0": 2000},
-            {
-                "timestamp": _ts(NOW + timedelta(hours=2, minutes=30)),
-                "P_deferrable0": 0,
-            },
-        ]
-    )
-    result, view = await _run_with_plan(registry, plan)
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_plan_that_starts_a_step_late_is_never_adopted(registry):
-    """Payload anchored at 12:00, plan at 12:30: a device due by 12:30 would be told to
-    run from 12:30."""
-    late = plan_from(NOW + timedelta(minutes=30))
-    result, view = await _run_with_plan(registry, late)
-    assert result == "rejected"
-    assert view.adopted == []
+# -- Codex review 2026-10-17 finding 4: every record is validated before adoption, not
+#    just the columns of the first and the step of the first two ---------------------
+@pytest.mark.parametrize(
+    "bad, demands",
+    [
+        pytest.param(plan_from(NOW), 2, id="no column for the second load"),
+        # flexd runs a 30-min grid
+        pytest.param(plan_from(NOW, step_min=15), 1, id="wrong step"),
+        pytest.param(plan_from(NOW + timedelta(hours=2)), 1, id="anchored elsewhere"),
+        # payload anchored at 12:00, plan at 12:30: a device due by 12:30 would be
+        # told to run from 12:30
+        pytest.param(plan_from(NOW + timedelta(minutes=30)), 1, id="a step late"),
+        pytest.param(_plan([]), 1, id="no records"),
+        # upstream serialises NaN as null (plan_store.serialize, v0.18.6); float(None)
+        # would otherwise blow up at read or accrual time
+        pytest.param(_patched(2, P_deferrable0=None), 1, id="null power"),
+        pytest.param(_patched(1, P_deferrable0="2000"), 1, id="non-numeric power"),
+        pytest.param(_patched(1, P_deferrable0=float("inf")), 1, id="infinite power"),
+        pytest.param(
+            _patched(2, timestamp=_ts(NOW + timedelta(minutes=75))),
+            1,
+            id="uneven spacing",
+        ),
+        pytest.param(
+            _patched(2, timestamp="2026-07-05T13:00:00"), 1, id="naive timestamp"
+        ),
+        pytest.param(_without_timestamp(), 1, id="later record without timestamp"),
+        pytest.param(_non_object_record(), 1, id="record that is no object"),
+    ],
+)
+async def test_invalid_plan_is_rejected_and_the_one_before_stays(
+    registry, bad, demands
+):
+    good = _two_columns()
+    driver = FakeDriver(result=good)
+    for n in range(demands):
+        _seed(registry, id=f"load-{n}")
+    view = FakeView()
+    s = make_scheduler(registry, driver, view)
+    assert await s.run_once(now=NOW) == "ok"
+    driver.result = bad
+    # the same instant: a later one would reject every plan for its anchor alone
+    assert await s.run_once(now=NOW) == "rejected"
+    assert len(view.adopted) == 1 and view.adopted[0][0] is good
 
 
 async def test_boundary_crossed_during_the_request_is_solved_again(registry):
@@ -543,101 +488,6 @@ async def test_boundary_crossed_during_the_request_is_solved_again(registry):
     ends = [c["end_timesteps_of_each_deferrable_load"] for c in driver.calls]
     assert ends == [[8], [7]]  # the deadline at 16:00, seen from 12:00 and from 12:30
     assert view.adopted[0][1]["dishwasher"]["anchor"].startswith("2026-07-05T12:30")
-
-
-async def test_plan_without_records_rejected(registry):
-    result, view = await _run_with_plan(registry, _plan([]))
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-# -- Codex review 2026-10-17 finding 4: every record is validated before adoption, not
-#    just the columns of the first and the step of the first two ---------------------
-def _three_records(**overrides):
-    recs = [
-        {"timestamp": _ts(NOW + timedelta(minutes=30 * i)), "P_deferrable0": 2000}
-        for i in range(3)
-    ]
-    for index, patch in overrides.items():
-        recs[int(index)].update(patch)
-    return _plan(recs)
-
-
-async def test_plan_with_null_power_rejected(registry):
-    # upstream serialises NaN as null (plan_store.serialize, v0.18.6); float(None)
-    # would otherwise blow up at read or accrual time
-    plan = _three_records(**{"2": {"P_deferrable0": None}})
-    result, view = await _run_with_plan(registry, plan)
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_plan_with_non_numeric_power_rejected(registry):
-    plan = _three_records(**{"1": {"P_deferrable0": "2000"}})
-    result, view = await _run_with_plan(registry, plan)
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_plan_with_non_finite_power_rejected(registry):
-    plan = _three_records(**{"1": {"P_deferrable0": float("inf")}})
-    result, view = await _run_with_plan(registry, plan)
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_plan_with_uneven_spacing_rejected(registry):
-    plan = _three_records(**{"2": {"timestamp": _ts(NOW + timedelta(minutes=75))}})
-    result, view = await _run_with_plan(registry, plan)
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_plan_with_naive_timestamp_rejected(registry):
-    plan = _three_records(**{"2": {"timestamp": "2026-07-05T13:00:00"}})
-    result, view = await _run_with_plan(registry, plan)
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_plan_with_missing_timestamp_in_a_later_record_rejected(registry):
-    plan = _three_records()
-    del plan["plan"][2]["timestamp"]
-    result, view = await _run_with_plan(registry, plan)
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_plan_with_non_object_record_rejected(registry):
-    plan = _three_records()
-    plan["plan"][2] = None
-    result, view = await _run_with_plan(registry, plan)
-    assert result == "rejected"
-    assert view.adopted == []
-
-
-async def test_rejected_plan_keeps_the_previous_adoption(registry):
-    view = FakeView()
-    registry.upsert(
-        make_demand(
-            id="load-0",
-            deadline=NOW + timedelta(hours=4),
-            expires_at=NOW + timedelta(hours=5),
-        )
-    )
-    good = _three_records()
-    assert (
-        await make_scheduler(registry, FakeDriver(result=good), view).run_once(now=NOW)
-        == "ok"
-    )
-    bad = _three_records(**{"2": {"P_deferrable0": None}})
-    assert (
-        await make_scheduler(registry, FakeDriver(result=bad), view).run_once(
-            now=NOW + timedelta(minutes=30)
-        )
-        == "rejected"
-    )
-    assert len(view.adopted) == 1 and view.adopted[0][0] is good
 
 
 async def test_pandas_style_iso_timestamps_with_millis_accepted(registry):
@@ -672,34 +522,17 @@ async def test_matching_plan_adopted(registry):
 
 # -- #1 Lows: _pending_swept grew without bound across a long broker outage --
 async def test_pending_swept_keeps_only_the_last_1000_ids(registry):
-    registry.upsert(
-        make_demand(
-            id="old",
-            deadline=NOW - timedelta(seconds=2),
-            expires_at=NOW - timedelta(seconds=1),
-        )
-    )
-    delivered = []
-
-    async def failing(state, swept_ids, reason):
-        delivered.append(list(swept_ids))
-        raise RuntimeError("broker down")
-
-    s = Scheduler(
-        registry=registry,
-        driver=FakeDriver(result=PLAN),
-        view=FakeView(),
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-        on_cycle_end=failing,
+    _seed_expired(registry)
+    seen, on_end = _cycle_ends(error=RuntimeError("broker down"))
+    s = make_scheduler(
+        registry, FakeDriver(result=PLAN), FakeView(), on_cycle_end=on_end
     )
     registry._queue_clear([f"ghost-{i}" for i in range(1500)])  # outage backlog
     await s.run_once(now=NOW)
-    assert len(delivered[0]) == 1000
-    assert delivered[0][-1] == "old"  # newest kept, oldest dropped
-    assert delivered[0][0] == "ghost-501"
+    delivered = seen[0][1]
+    assert len(delivered) == 1000
+    assert delivered[-1] == "old"  # newest kept, oldest dropped
+    assert delivered[0] == "ghost-501"
 
 
 # -- e2e v0.18.6 observation 3: cycles fire just after each grid boundary instead of
@@ -717,22 +550,18 @@ def test_next_cycle_delay_targets_boundary_plus_offset(registry):
 
 
 def test_next_cycle_delay_honours_configured_offset_and_step(registry):
-    s = Scheduler(
-        registry=registry,
-        driver=FakeDriver(result=PLAN),
-        view=FakeView(),
-        standing=FakeStanding(),
+    s = make_scheduler(
+        registry,
+        FakeDriver(result=PLAN),
+        FakeView(),
         timestep_min=15,
         horizon_steps=96,
-        extra_runtime_params={},
         cycle_offset_s=20,
     )
     assert s.next_cycle_delay(NOW + timedelta(minutes=7)) == 8 * 60 + 20
 
 
 async def test_run_forever_sleeps_until_the_next_boundary(registry, monkeypatch):
-    import flexd.scheduler as sched_mod
-
     delays = []
 
     async def fake_sleep(delay):
@@ -740,14 +569,10 @@ async def test_run_forever_sleeps_until_the_next_boundary(registry, monkeypatch)
         raise asyncio.CancelledError  # one iteration is enough
 
     monkeypatch.setattr(sched_mod.asyncio, "sleep", fake_sleep)
-    s = Scheduler(
-        registry=registry,
-        driver=FakeDriver(result=PLAN),
-        view=FakeView(),
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
+    s = make_scheduler(
+        registry,
+        FakeDriver(result=PLAN),
+        FakeView(),
         clock=lambda: NOW + timedelta(minutes=17),
     )
     try:
@@ -760,20 +585,8 @@ async def test_run_forever_sleeps_until_the_next_boundary(registry, monkeypatch)
 
 # -- e2e v0.18.6 observation 2: a 4xx from EMHASS means the payload or configuration
 #    was refused, not that EMHASS is unreachable --
-def _status_error(code: int, body: str):
-    import httpx
-
-    request = httpx.Request("POST", "http://emhass:5000/action/naive-mpc-optim")
-    response = httpx.Response(code, text=body, request=request)
-    return httpx.HTTPStatusError(f"HTTP {code}", request=request, response=response)
-
-
 async def test_emhass_4xx_is_rejected_and_logs_the_body(registry, caplog):
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
+    _seed(registry)
     body = "<pre>ERROR: The passed data is either the wrong type</pre>" + "x" * 600
     driver, view = FakeDriver(error=_status_error(400, body)), FakeView()
     s = make_scheduler(registry, driver, view)
@@ -788,115 +601,41 @@ async def test_emhass_4xx_is_rejected_and_logs_the_body(registry, caplog):
     assert body[:500] in logged
 
 
-async def test_emhass_5xx_stays_down(registry):
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
-    driver, view = FakeDriver(error=_status_error(502, "bad gateway")), FakeView()
-    s = make_scheduler(registry, driver, view)
-    assert await s.run_once(now=NOW) == "down"
-    assert view.adopted == []
-
-
-async def test_emhass_timeout_stays_down(registry):
-    import httpx
-
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
-    driver, view = FakeDriver(error=httpx.ReadTimeout("slow solve")), FakeView()
-    s = make_scheduler(registry, driver, view)
-    assert await s.run_once(now=NOW) == "down"
-
-
 # -- #1 Medium 11 remainder / Codex 2026-10-17 finding 3: the pending-clear queue
 #    lives in the registry snapshot and survives a crash ---------------------------
 async def test_pending_clear_survives_a_crash_and_is_delivered_after_restart(
     tmp_path,
 ):
-    from flexd.registry import Registry
-
     def boot():
         return Registry(tmp_path / "demands.json")
 
     reg = boot()
-    reg.upsert(
-        make_demand(
-            id="withdrawn",
-            deadline=NOW + timedelta(hours=4),
-            expires_at=NOW + timedelta(hours=5),
-        )
-    )
+    _seed(reg, id="withdrawn")
     reg.delete("withdrawn", source="loxone")
     # crash inside the debounce window: no cycle ran, the process is gone
     del reg
 
     reg2 = boot()
-    seen = []
-
-    async def on_end(state, swept_ids, reason):
-        seen.append((state, list(swept_ids)))
-
-    s = Scheduler(
-        registry=reg2,
-        driver=FakeDriver(result=PLAN),
-        view=FakeView(),
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-        on_cycle_end=on_end,
-    )
+    seen, on_end = _cycle_ends()
+    s = make_scheduler(reg2, FakeDriver(result=PLAN), FakeView(), on_cycle_end=on_end)
     await s.run_once(now=NOW)
-    assert seen == [("skipped", ["withdrawn"])]
+    assert seen == [("skipped", ["withdrawn"], None)]
     assert reg2.pending_clear_ids() == []  # delivered: nothing left for the next boot
     assert boot().pending_clear_ids() == []  # and the drain is on disk
 
 
 async def test_pending_clear_kept_on_disk_while_delivery_fails(tmp_path):
-    from flexd.registry import Registry
-
     reg = Registry(tmp_path / "demands.json")
-    reg.upsert(
-        make_demand(
-            id="old",
-            deadline=NOW - timedelta(seconds=2),
-            expires_at=NOW - timedelta(seconds=1),
-        )
-    )
-
-    async def failing(state, swept_ids, reason):
-        raise RuntimeError("broker down")
-
-    s = Scheduler(
-        registry=reg,
-        driver=FakeDriver(result=PLAN),
-        view=FakeView(),
-        standing=FakeStanding(),
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-        on_cycle_end=failing,
-    )
+    _seed_expired(reg)
+    _, on_end = _cycle_ends(error=RuntimeError("broker down"))
+    s = make_scheduler(reg, FakeDriver(result=PLAN), FakeView(), on_cycle_end=on_end)
     await s.run_once(now=NOW)
     assert Registry(tmp_path / "demands.json").pending_clear_ids() == ["old"]
 
 
 async def test_without_mqtt_the_pending_clear_queue_is_drained_each_cycle(tmp_path):
-    from flexd.registry import Registry
-
     reg = Registry(tmp_path / "demands.json")
-    reg.upsert(
-        make_demand(
-            id="withdrawn",
-            deadline=NOW + timedelta(hours=4),
-            expires_at=NOW + timedelta(hours=5),
-        )
-    )
+    _seed(reg, id="withdrawn")
     reg.delete("withdrawn", source="loxone")
     s = make_scheduler(reg, FakeDriver(result=PLAN), FakeView())  # no on_cycle_end
     await s.run_once(now=NOW)
@@ -908,16 +647,8 @@ async def test_without_mqtt_the_pending_clear_queue_is_drained_each_cycle(tmp_pa
 async def test_demand_re_registered_after_the_solve_is_pending_until_next_adoption(
     registry, tmp_path
 ):
-    from flexd.plan_view import PlanView
-    from tests.parts import live_demand_view
-
     view = PlanView(tmp_path / "adopted_plan.json", stale_after=timedelta(hours=2))
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4),
-            expires_at=NOW + timedelta(hours=5),
-        )
-    )
+    _seed(registry)
     s = make_scheduler(registry, FakeDriver(result=PLAN), view)
     assert await s.run_once(now=NOW) == "ok"
     dv, status = live_demand_view(registry, view, "dishwasher", now=NOW)
@@ -925,12 +656,7 @@ async def test_demand_re_registered_after_the_solve_is_pending_until_next_adopti
 
     # withdrawn and registered again (a different run) after the solve
     registry.delete("dishwasher", source="loxone")
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4),
-            expires_at=NOW + timedelta(hours=5),
-        )
-    )
+    _seed(registry)
     dv, status = live_demand_view(
         registry, view, "dishwasher", now=NOW + timedelta(minutes=2)
     )
@@ -950,11 +676,6 @@ async def test_demand_re_registered_after_the_solve_is_pending_until_next_adopti
 async def test_first_time_standing_demand_is_served_after_its_first_solve(
     registry, tmp_path
 ):
-    from flexd.config import StandingDefinition
-    from flexd.plan_view import PlanView
-    from flexd.standing import StandingManager
-    from tests.parts import live_demand_view
-
     view = PlanView(tmp_path / "adopted_plan.json", stale_after=timedelta(hours=2))
     standing = StandingManager(
         [
@@ -970,15 +691,7 @@ async def test_first_time_standing_demand_is_served_after_its_first_solve(
         registry=registry,
         timestep_min=30,
     )
-    s = Scheduler(
-        registry=registry,
-        driver=FakeDriver(result=PLAN),
-        view=view,
-        standing=standing,
-        timestep_min=30,
-        horizon_steps=48,
-        extra_runtime_params={},
-    )
+    s = make_scheduler(registry, FakeDriver(result=PLAN), view, standing=standing)
     assert await s.run_once(now=NOW) == "ok"  # NOW is 12:00 UTC, inside the window
     dv, status = live_demand_view(
         registry, view, "waterheater", now=NOW + timedelta(minutes=1)
@@ -988,14 +701,6 @@ async def test_first_time_standing_demand_is_served_after_its_first_solve(
 
 
 # -- runtime-params provider: fresh forecasts on every solve, no solve on stale data --
-
-
-def _seed(registry) -> None:
-    registry.upsert(
-        make_demand(
-            deadline=NOW + timedelta(hours=4), expires_at=NOW + timedelta(hours=5)
-        )
-    )
 
 
 async def test_provider_params_are_sent_with_every_solve(registry, tmp_path):
@@ -1067,11 +772,7 @@ async def test_stale_provider_skips_the_solve_and_keeps_the_adopted_plan(
 ):
     _seed(registry)
     driver, view = FakeDriver(result=PLAN), FakeView()
-    seen = []
-
-    async def on_end(state, swept_ids, reason):
-        seen.append((state, swept_ids, reason))
-
+    seen, on_end = _cycle_ends()
     s = make_scheduler(
         registry,
         driver,
@@ -1196,8 +897,6 @@ async def test_last_reason_is_cleared_by_a_down_cycle_too(registry, tmp_path):
     )
     assert await s.run_once(now=NOW) == "stale_inputs"
     write_provider_doc(tmp_path)
-    import httpx
-
     driver.error = httpx.ConnectError("refused")
     assert await s.run_once(now=NOW) == "down"
     assert s.last_reason is None
@@ -1222,11 +921,7 @@ async def test_last_reason_is_cleared_by_the_next_good_cycle(registry, tmp_path)
 
 async def test_rejection_reason_reaches_crumb_and_cycle_end(registry, tmp_path):
     _seed(registry)
-    seen = []
-
-    async def on_end(state, swept_ids, reason):
-        seen.append((state, reason))
-
+    seen, on_end = _cycle_ends()
     driver, view = FakeDriver(error=PlanRejected("the token was refused")), FakeView()
     s = make_scheduler(
         registry,
@@ -1238,7 +933,7 @@ async def test_rejection_reason_reaches_crumb_and_cycle_end(registry, tmp_path):
     assert await s.run_once(now=NOW) == "rejected"
     assert s.last_reason == "the token was refused"
     assert read_crumb(tmp_path)["reason"] == "the token was refused"
-    assert seen == [("rejected", "the token was refused")]
+    assert seen == [("rejected", [], "the token was refused")]
 
 
 async def test_refused_payload_reason_names_the_status_not_the_token(

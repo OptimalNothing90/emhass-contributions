@@ -1,23 +1,26 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 
 from flexd.plan_view import DemandView
-from tests.parts import create_app
 from tests.conftest import FakeStandingRegistry, make_demand
-from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
+from tests.parts import create_app, fake_parts
+from tests.test_scheduler import FakeView
+
+
+def _register(client, **params):
+    params = {"source": "loxone", **params}
+    return client.post("/simple/demands/register", params=params)
+
+
+def _register_pool(client):
+    _register(client, id="pool", power_w=750, hours=4, deadline_in_h=10)
 
 
 def test_simple_register_and_setpoint(client):
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(
-            source="loxone",
-            id="spuelmaschine",
-            energy_wh=1200,
-            power_w=2000,
-            deadline_in_h=8,
-        ),
+    r = _register(
+        client, id="spuelmaschine", energy_wh=1200, power_w=2000, deadline_in_h=8
     )
     assert r.status_code == 201
     assert r.text == "1"
@@ -30,41 +33,20 @@ def test_simple_register_and_setpoint(client):
 
 
 def test_simple_hours_only(client):
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(source="loxone", id="pool", power_w=750, hours=4, deadline_in_h=10),
-    )
+    r = _register(client, id="pool", power_w=750, hours=4, deadline_in_h=10)
     assert r.status_code == 201
 
 
 def test_simple_energy_wins_over_hours(client, registry):
-    client.post(
-        "/simple/demands/register",
-        params=dict(
-            source="loxone",
-            id="pool",
-            power_w=750,
-            hours=4,
-            energy_wh=1500,
-            deadline_in_h=10,
-        ),
-    )
+    _register(client, id="pool", power_w=750, hours=4, energy_wh=1500, deadline_in_h=10)
     assert registry.get("pool").energy_target_wh == 1500
 
 
 def test_simple_done_and_refresh(client):
-    client.post(
-        "/simple/demands/register",
-        params=dict(source="loxone", id="pool", power_w=750, hours=4, deadline_in_h=10),
-    )
-    assert (
-        client.post("/simple/demands/pool/refresh", params={"source": "loxone"}).text
-        == "1"
-    )
-    assert (
-        client.post("/simple/demands/pool/done", params={"source": "loxone"}).text
-        == "1"
-    )
+    _register_pool(client)
+    for verb in ("refresh", "done"):
+        url = f"/simple/demands/pool/{verb}"
+        assert client.post(url, params={"source": "loxone"}).text == "1"
     r = client.get("/simple/demands/pool/setpoint")
     assert r.status_code == 200
     assert r.text == "0"
@@ -74,51 +56,27 @@ def test_simple_status(client):
     assert client.get("/simple/status").text in {"ok", "stale", "no-run", "down"}
 
 
-def test_simple_register_missing_power_400(client):
-    r = client.post(
-        "/simple/demands/register", params=dict(source="loxone", id="x", hours=4)
-    )
-    assert r.status_code == 400
-
-
-def test_simple_register_missing_energy_and_hours_400(client):
-    r = client.post(
-        "/simple/demands/register", params=dict(source="loxone", id="x", power_w=500)
-    )
-    assert r.status_code == 400
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"hours": 4}, id="no power"),
+        pytest.param({"power_w": 500}, id="no energy and no hours"),
+    ],
+)
+def test_simple_register_incomplete_400(client, params):
+    assert _register(client, id="x", **params).status_code == 400
 
 
 def test_simple_squat_guard_409(client):
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(
-            source="loxone", id="waterheater", power_w=3000, hours=2, deadline_in_h=4
-        ),
-    )
+    r = _register(client, id="waterheater", power_w=3000, hours=2, deadline_in_h=4)
     assert r.status_code == 409
 
 
 def test_simple_wrong_source_conflict(client):
-    client.post(
-        "/simple/demands/register",
-        params=dict(source="loxone", id="pool", power_w=750, hours=4, deadline_in_h=10),
-    )
-    assert (
-        client.post("/simple/demands/pool/done", params={"source": "ha"}).status_code
-        == 409
-    )
-    assert (
-        client.post("/simple/demands/pool/refresh", params={"source": "ha"}).status_code
-        == 409
-    )
-
-
-def test_simple_negative_power_422(client):
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(source="loxone", id="neg", power_w=-100, hours=2),
-    )
-    assert r.status_code == 422
+    _register_pool(client)
+    for verb in ("done", "refresh"):
+        r = client.post(f"/simple/demands/pool/{verb}", params={"source": "ha"})
+        assert r.status_code == 409
 
 
 def test_simple_setpoint_never_404(client):
@@ -127,94 +85,40 @@ def test_simple_setpoint_never_404(client):
 
 
 def test_simple_standing_done_routes_to_mark_done(client, standing_fake):
-    assert (
-        client.post(
-            "/simple/demands/waterheater/done", params={"source": "config"}
-        ).text
-        == "1"
-    )
+    url = "/simple/demands/waterheater/done"
+    assert client.post(url, params={"source": "config"}).text == "1"
     assert standing_fake.done == ["waterheater"]
 
 
 def test_simple_standing_done_foreign_source_409(client):
-    assert (
-        client.post(
-            "/simple/demands/waterheater/done", params={"source": "loxone"}
-        ).status_code
-        == 409
-    )
+    url = "/simple/demands/waterheater/done"
+    assert client.post(url, params={"source": "loxone"}).status_code == 409
 
 
-def test_simple_status_down(registry):
-    from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
-    from tests.parts import create_app
-    from fastapi.testclient import TestClient
-
-    view = FakeView()
-    scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
-    scheduler.last_result = "down"
-    app = create_app(
-        registry=registry,
-        view=view,
-        scheduler=scheduler,
-        driver=FakeDriver(result=PLAN),
-    )
-    down_client = TestClient(app)
-    assert down_client.get("/simple/status").text == "down"
+@pytest.mark.parametrize("result", ["down", "stale_inputs"])
+def test_simple_status_names_the_last_result(registry, result):
+    parts = fake_parts(registry)
+    parts["scheduler"].last_result = result
+    assert TestClient(create_app(**parts)).get("/simple/status").text == result
 
 
-def test_simple_infinity_power_422(client, registry):
-    # #1 HIGH 3: query-string float coercion admits Infinity too
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(source="loxone", id="inf", power_w="Infinity", energy_wh=1000),
-    )
-    assert r.status_code == 422
-    assert registry.get("inf") is None
-
-
-def test_simple_infinity_deadline_422_not_500(client):
-    # timedelta(hours=inf) raises OverflowError inside the handler without the guard
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(
-            source="loxone",
-            id="inf",
-            power_w=2000,
-            energy_wh=1000,
-            deadline_in_h="Infinity",
-        ),
-    )
-    assert r.status_code == 422
-
-
-# -- Codex review 2026-10-16 finding 6: finite-but-absurd horizons overflowed timedelta --
-def test_simple_huge_finite_deadline_422_not_500(client):
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(
-            source="loxone",
-            id="huge",
-            power_w=2000,
-            energy_wh=1000,
-            deadline_in_h="1e308",
-        ),
-    )
-    assert r.status_code == 422
-
-
-def test_simple_huge_window_start_422_not_500(client):
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(
-            source="loxone",
-            id="huge",
-            power_w=2000,
-            energy_wh=1000,
-            window_start_in_h="1e300",
-        ),
-    )
-    assert r.status_code == 422
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"power_w": -100, "hours": 2}, id="negative power"),
+        # #1 HIGH 3: query-string float coercion admits Infinity too
+        pytest.param({"power_w": "Infinity"}, id="infinite power"),
+        # timedelta(hours=inf) raises OverflowError inside the handler without the guard
+        pytest.param({"deadline_in_h": "Infinity"}, id="infinite deadline"),
+        # Codex review 2026-10-16 finding 6: finite-but-absurd horizons overflowed
+        pytest.param({"deadline_in_h": "1e308"}, id="huge deadline"),
+        pytest.param({"window_start_in_h": "1e300"}, id="huge window start"),
+    ],
+)
+def test_simple_absurd_number_422_not_500(client, registry, params):
+    params = {"power_w": 2000, "energy_wh": 1000, **params}
+    assert _register(client, id="absurd", **params).status_code == 422
+    assert registry.get("absurd") is None
 
 
 # -- Codex review 2026-10-16 finding 3: reads are gated by the registry, not the last plan --
@@ -225,21 +129,12 @@ class OnView(FakeView):
         return DemandView(setpoint_w=2000.0, on=True, clamped=False)
 
 
-def _app_with_on_view(registry):
-    view = OnView()
-    scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
-    app = create_app(
-        registry=registry,
-        view=view,
-        scheduler=scheduler,
-        driver=FakeDriver(result=PLAN),
-        standing=FakeStandingRegistry(),
-    )
-    return TestClient(app), scheduler
+def on_view_parts(registry):
+    return fake_parts(registry, view=OnView(), standing=FakeStandingRegistry())
 
 
 def _client_with_on_view(registry):
-    return _app_with_on_view(registry)[0]
+    return TestClient(create_app(**on_view_parts(registry)))
 
 
 def test_withdrawn_demand_reads_off_before_next_solve(registry):
@@ -271,59 +166,25 @@ def test_unknown_demand_reads_off(registry):
     assert c.get("/simple/demands/ghost/on").text == "0"
 
 
-def test_simple_done_triggers_notify_off(registry, monkeypatch):
-    c, scheduler = _app_with_on_view(registry)
+@pytest.mark.parametrize(
+    "demand_id, source", [("dishwasher", "loxone"), ("waterheater", "config")]
+)
+def test_simple_done_triggers_notify_off(registry, monkeypatch, demand_id, source):
+    parts = on_view_parts(registry)
     calls = []
-    monkeypatch.setattr(scheduler, "notify_off", lambda i: calls.append(i))
-    registry.upsert(make_demand(id="dishwasher"))
-    assert c.post("/simple/demands/dishwasher/done?source=loxone").status_code == 200
-    assert calls == ["dishwasher"]
-
-
-def test_simple_standing_done_triggers_notify_off(registry, monkeypatch):
-    c, scheduler = _app_with_on_view(registry)
-    calls = []
-    monkeypatch.setattr(scheduler, "notify_off", lambda i: calls.append(i))
-    assert c.post("/simple/demands/waterheater/done?source=config").status_code == 200
-    assert calls == ["waterheater"]
+    monkeypatch.setattr(parts["scheduler"], "notify_off", calls.append)
+    registry.upsert(make_demand())
+    c = TestClient(create_app(**parts))
+    r = c.post(f"/simple/demands/{demand_id}/done?source={source}")
+    assert r.status_code == 200
+    assert calls == [demand_id]
 
 
 def test_simple_register_modulating_query(client, registry):
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(
-            source="loxone",
-            id="heater",
-            power_w=3000,
-            energy_wh=1500,
-            deadline_in_h=4,
-            modulating="1",
-        ),
-    )
+    common = dict(energy_wh=1500, deadline_in_h=4)
+    r = _register(client, id="heater", power_w=3000, modulating="1", **common)
     assert r.status_code == 201
     assert registry.get("heater").modulating is True
-    r = client.post(
-        "/simple/demands/register",
-        params=dict(
-            source="loxone", id="pump", power_w=750, energy_wh=1500, deadline_in_h=4
-        ),
-    )
+    r = _register(client, id="pump", power_w=750, **common)
     assert r.status_code == 201
     assert registry.get("pump").modulating is False
-
-
-def test_simple_status_stale_inputs(registry):
-    from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
-    from tests.parts import create_app
-    from fastapi.testclient import TestClient
-
-    view = FakeView()
-    scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
-    scheduler.last_result = "stale_inputs"
-    app = create_app(
-        registry=registry,
-        view=view,
-        scheduler=scheduler,
-        driver=FakeDriver(result=PLAN),
-    )
-    assert TestClient(app).get("/simple/status").text == "stale_inputs"
