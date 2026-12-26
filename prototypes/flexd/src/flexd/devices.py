@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 import threading
-from collections.abc import Callable, Container, Iterable
+from collections.abc import Callable, Container, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -2324,7 +2324,7 @@ class DeviceManager:
         placed: Placement | None,
         *,
         to_end: bool = False,
-        loads: Iterable[tuple] = (),
+        loads: Sequence[tuple] = (),  # read once for each step that is tried
     ) -> float | None:
         """The minutes to set at a timer with such steps for the start nearest to `start` at
         which it may run; it counts to the start or `to_end`."""

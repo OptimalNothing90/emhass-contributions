@@ -9,6 +9,12 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.7.1 (2026-12-26)
+
+- Fixed: the delay to set at a machine could belong to another plan than the start beside it, when flexd planned just while it answered. With a power limit or "one at a time" the machine could then begin while the other
+  one still ran.
+- The deadline of a load that is late is renewed once per load, those it waits for first. Before, flexd went through the whole chain again for each. Nothing changes in the results.
+
 ## 0.7.0 (2026-12-26)
 
 Less to maintain, before anybody else begins with it. Addresses, topics and files of 0.6.0 work as before, except for what is removed.
