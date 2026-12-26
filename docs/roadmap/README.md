@@ -53,6 +53,7 @@ person), `parked`, `done`.
 | [C4](C4-two-calls-for-anything.md) | Two calls for any automation: ask, report a start (0.5.0) | this | C1 | none | blocked |
 | [C2](C2-loxone-files.md) | A machine created in flexd is quick to have in Loxone (0.5.0) | this | C4 | owner | blocked |
 | [C3](C3-one-plan-one-address.md) | One plan for the whole house, by changing one address (0.6.0) | this | C1 | owner | blocked |
+| [Q2](Q2-less-to-maintain.md) | Less to maintain, and nothing on the page that puzzles (0.7.0) | this | C3 | owner | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 C1 to C3 follow one aim, set by the owner on 2026-12-26: flexd receives and recommends, it is easy to use from Home Assistant and Loxone, and in the end one plan covers the whole house.
