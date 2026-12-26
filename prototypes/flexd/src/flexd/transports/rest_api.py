@@ -15,6 +15,7 @@ from flexd.errors import Refused
 from flexd.household import REMIND_MIN
 from flexd.links import View
 from flexd.models import ID_PATTERN, MAX_POWER_W, Demand
+from flexd.needs import MAX_DURATION_MIN
 from flexd.transports.simple_api import create_simple_router
 
 SOURCE = Field(pattern=ID_PATTERN)
@@ -126,6 +127,14 @@ class Running(BaseModel):
     source: str = SOURCE
     started_at: str | None = None  # ISO 8601 with an offset; now when left out
     program: str | None = None  # when it is another one than suggested or announced
+
+
+class RunningHere(Running):
+    """Also for a machine nobody has described: its power and how long it runs."""
+
+    name: str | None = Field(default=None, max_length=60)
+    power_w: float | None = Field(default=None, gt=0, le=MAX_POWER_W)
+    duration_min: float | None = Field(default=None, gt=0, le=MAX_DURATION_MIN)
 
 
 class Answer(BaseModel):
@@ -288,6 +297,29 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         """The program of the load that waits, and of those that are announced without one."""
         return actions.choose(device, body.program, source=body.source)
 
+    @app.get("/api/v1/devices/{device}/recommendation")
+    async def recommend(
+        device: str,
+        program: str | None = None,
+        ready_by: str | None = None,
+        not_before: str | None = None,
+        delay_step_min: DelayStep = 1,
+    ):
+        """When to start it: for a load that is announced what holds for that one, else what
+        flexd would say if it were announced now. Registers nothing."""
+        return await actions.recommend(
+            device,
+            program=program,
+            ready_by=ready_by,
+            not_before=not_before,
+            delay_step_min=delay_step_min,
+        )
+
+    @app.post("/api/v1/devices/{device}/running")
+    def device_running(device: str, body: RunningHere):
+        """It runs, also without an announcement, and also a machine flexd does not know."""
+        return actions.running(device, **body.model_dump())
+
     @app.get("/api/v1/devices/{device}/explain")
     def explain(device: str):
         """The newest need of the device, what its run costs at other times, and why."""
@@ -355,6 +387,7 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         which the machine's own delay is set; `delay_min` is then the delay to set."""
         return actions.need(need, delay_step_min=delay_step_min)
 
+    @app.post("/api/v1/devices/{need}/set")
     @app.post("/api/v1/needs/{need}/set")
     def set_start(need: str, body: SetStart):
         return actions.set_start(need, **body.model_dump())
@@ -421,10 +454,12 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         actions.set_exception(kind)
         return Response(status_code=204)
 
+    @app.post("/api/v1/devices/{need}/done")
     @app.post("/api/v1/needs/{need}/done")
     def done(need: str):
         return actions.done(need)
 
+    @app.post("/api/v1/devices/{need}/cancel")
     @app.post("/api/v1/needs/{need}/cancel")
     def cancel(need: str):
         return actions.cancel(need)

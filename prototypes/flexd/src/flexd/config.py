@@ -217,6 +217,9 @@ class DeviceDefinition(BaseModel):
     # Not given: nobody has said
     delay: Literal["start-in", "ready-in", "clock", "none"] | None = None
     delay_step_min: int = Field(default=60, ge=1, le=180)
+    # Nobody has described it: a report named its power and how long it runs. It goes again
+    # a week after its last run, unless somebody saves it without this.
+    on_trial: Literal[True] | None = None
 
     @model_validator(mode="before")
     @classmethod

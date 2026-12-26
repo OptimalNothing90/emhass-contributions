@@ -9,7 +9,7 @@ from flexd.actions import Actions
 from flexd.cars import BY_HAND
 from flexd.household import REMIND_MIN
 from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, MAX_TTL_S
-from flexd.needs import JUST_NOW
+from flexd.needs import JUST_NOW, MAX_DURATION_MIN
 
 MAX_HOURS = MAX_TTL_S / 3600
 
@@ -144,9 +144,14 @@ def create_simple_router(actions: Actions) -> APIRouter:
         device: str,
         source: str = Query(pattern=ID_PATTERN),
         program: str | None = None,
+        name: str | None = Query(default=None, max_length=60),
+        power_w: float | None = _number(gt=0, le=MAX_POWER_W),
+        duration_min: float | None = _number(gt=0, le=MAX_DURATION_MIN),
     ):
-        """`late` when it will not be ready in time."""
-        run = actions.running(device, source=source, program=program)
+        """`late` when it will not be ready in time. The last three: for a machine flexd does
+        not know."""
+        size = {"name": name, "power_w": power_w, "duration_min": duration_min}
+        run = actions.running(device, source=source, program=program, **size)
         return "late" if run["misses_ready_by"] else "1"
 
     @router.post("/devices/{device}/power")
@@ -181,10 +186,32 @@ def create_simple_router(actions: Actions) -> APIRouter:
         actions.cancel(device)
         return "1"
 
+    @router.get("/devices/{device}/recommendation/{value}")
+    async def recommend(
+        device: str,
+        value: str,
+        program: str | None = None,
+        ready_by: str | None = None,
+        not_before: str | None = None,
+    ):
+        """One value of what flexd says about starting it now or later, announced or not."""
+        wishes = {"program": program, "ready_by": ready_by, "not_before": not_before}
+        said = await actions.recommend(device, **wishes)
+        if value == "start_at_in_min":  # never sooner than it may start
+            return "-1" if said["delay_min"] is None else str(said["delay_min"])
+        return one_of(said, value)
+
+    @router.get("/devices/{device}/to_empty")
+    def to_empty(device: str):
+        return "1" if device in actions.devices.full(actions.clock()) else "0"
+
     @router.get("/devices/{device}/{value}")
     def value(device: str, value: str):
-        """One value of the newest need. `-` is "none", -1 "no minutes left"."""
-        need = actions.newest_need(device) or {}
+        """One value of the newest need."""
+        return one_of(actions.newest_need(device) or {}, value)
+
+    def one_of(need: dict, value: str) -> str:
+        """`-` is "none", -1 "no minutes left"."""
         name = value.removesuffix("_in_min")
         if name in ("start_at", "ready_at", "latest_start"):
             at = need.get(name)
@@ -201,8 +228,8 @@ def create_simple_router(actions: Actions) -> APIRouter:
             )
         if value == "state":
             return need.get("state") or "none"
-        if value == "to_empty":
-            return "1" if device in actions.devices.full(actions.clock()) else "0"
+        if value == "start_now":
+            return "1" if need.get("start_now_until") else "0"
         if value in ("program", "reason", "waits_for"):
             return need.get(value) or "-"
         raise HTTPException(404, detail="unknown value")

@@ -16,6 +16,9 @@ Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machin
   `mqtt.discovery_prefix: ""` switches it off and takes them away. If your broker has rules of its own, copy the new lines of `mosquitto/acl`.
 - **Start now**: one signal per machine for whatever can start it, `start_now_until` at a need, `flexd/plan/devices/<id>/start_now` over MQTT. flexd still switches nothing.
 - **Started at the machine**: a blueprint that tells flexd from a power sensor or from any state.
+- **Two calls for any automation** ([guide](docs/clients/any-automation.md)): `GET /api/v1/devices/<id>/recommendation` says when it is best to start a machine and registers nothing, also as a
+  plain address and as a tool for agents; `running`, `done`, `set` and `cancel` are under `devices/`, too. The addresses under `needs/` stay.
+- **A machine flexd does not know** can be reported with `power_w` and `duration_min`. flexd counts with it at once, and the page offers to keep it.
 - The program of the next load can be chosen before it is announced: `PUT /api/v1/devices/<id>/program`, `next_program` at a device, also on the page.
 - Messages over MQTT without REST: `flexd/messages/<client>/all/news` and `.../answer`. `starts=true` at `GET /api/v1/messages/news` adds that the best start of a machine has come.
 - Fixed: the broker of the bundle did not come back after a restart of its container or of the machine. Take the new `docker-compose.yml`.

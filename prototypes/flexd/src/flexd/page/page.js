@@ -460,6 +460,10 @@ function question({ id, asks }) {
     h("div.row", {}, h("button", { id: `${id}-yes`, onclick: answer(asks.program) }, t("yes")), h("button", { id: `${id}-no`, onclick: answer(asks.learned) }, t("no"))));
 }
 
+// reported by something in the house, and described by nobody
+const onTrial = ({ id, version, on_trial: is, definition: { on_trial: _, ...definition } }) => is && isHouse() && h("div", {}, h("p", {}, t("on_trial")),
+  h("div.row", {}, h("button", { id: `${id}-keep`, onclick: () => change(() => api("PUT", `devices/${id}`, definition, { headers: { "If-Match": version } }), t("saved")) }, t("keep_it"))));
+
 function card(device) {
   const need = device.need;
   const live = isLive(need);
@@ -582,7 +586,7 @@ function card(device) {
         button("it_runs", "", () => report("running", { source: "page", program: program.value === "any" ? null : program.value })())),
     );
   }
-  lines.push(question(device));
+  lines.push(question(device), onTrial(device));
   const queued = need?.state === "queued" ? [need, ...device.queue] : device.queue;
   if (queued.length) lines.push(h("h3", {}, t("queue")), h("ol.queue", {}, ...queued.map((n, i) => waiting(n, live || i > 0))));
   if (!device.watch_only && (live || queued.length || need?.state === "missed")) {

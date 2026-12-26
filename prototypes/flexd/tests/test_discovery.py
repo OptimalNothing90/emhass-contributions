@@ -440,6 +440,22 @@ def test_not_for_a_dryer_without_a_timer_either(tmp_path):
     assert signal(house, "dryer")
 
 
+async def test_one_that_was_only_reported_is_not_there_until_it_is_kept(tmp_path):
+    house = waiting(tmp_path)
+    broker, bridge = connected(house)
+    # another machine had this id
+    broker.kept["homeassistant/device/flexd_pump/config"] = "{}"
+    size = {"power_w": 800, "duration_min": 120}
+    house.actions.running("pump", source="script", **size)
+    await bridge.send_devices()
+    assert "homeassistant/device/flexd_pump/config" not in broker.kept
+    (pump,) = [d for d in house.actions.list_devices() if d["id"] == "pump"]
+    kept = {k: v for k, v in pump["definition"].items() if k != "on_trial"}
+    house.actions.save_device("pump", kept)
+    await bridge.send_devices()
+    assert config(broker, "pump")
+
+
 def test_nothing_is_in_a_machine_before_its_turn(tmp_path):
     house = House(tmp_path, [WASHER, DRYER], now=SEVEN, worth_waiting=100)
     say = partial(house.actions.announce, source="page", loaded=True)

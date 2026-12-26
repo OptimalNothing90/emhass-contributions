@@ -161,18 +161,21 @@ knows the end.
 
 ## Announce, start, report
 
+The short way, with an answer for every example: [Any automation](clients/any-automation.md).
+
 | What happens | Call |
 |---|---|
+| When is it best? | `GET /api/v1/devices/dishwasher/recommendation`: best and latest start, program, `delay_min`. Registers nothing |
 | The machine is loaded | `POST /api/v1/devices/dishwasher/announce` with `{"source": "agent"}`. Optional: `program` ([`any`](#any-program) for flexd's choice), `ready_by`, `not_before`, [`after`](#one-after-the-other), [`another` and `load`](#several-loads) |
 | Somebody has taken a time, for example as the machine's own delay | `POST /api/v1/needs/dishwasher/set` with `{"start": "02:15"}`, `"suggested"` or `"now"`. `program` when it is another one than suggested |
-| It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at`, and `program` when it is another one |
+| It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at`, and `program` when it is another one. Under `devices/` also with `name`, `power_w` and `duration_min`, for [a machine flexd does not know](clients/any-automation.md#a-machine-flexd-does-not-know) |
 | It has finished | `POST /api/v1/needs/dishwasher/done` |
 | Not today | `POST /api/v1/needs/dishwasher/cancel` |
 | Why this time | `GET /api/v1/devices/dishwasher/explain`: what one run costs then, now, at the last moment and at each full hour, how much of it is your own sun, between which starts it makes no difference (`same_cost`), and the limits it is under |
 | Another time | `GET /api/v1/devices/dishwasher/choices`: up to three other starts, now, and the best one with up to three other programs flexd may choose, each with what it costs more and which other machines would move. EMHASS plans the house anew for each, which takes some seconds |
 | Overview | `GET /api/v1/devices`, `GET /api/v1/needs` (`?ended=true` adds the last seven days) |
 
-Under `needs/` you can use the id of the need or of the device; the device means its newest need. Times
+Under `needs/` you can use the id of the need or of the device; the device means its newest need. `set`, `running`, `done` and `cancel` are under `devices/`, too. Times
 are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer always has dates and offsets.
 
 - `program` is the one the times belong to. Choose it at the machine before you set its delay.
@@ -447,6 +450,8 @@ For clients such as Loxone, always about the newest need of the device:
 | `POST /simple/exceptions/away?until=2026-07-10`: `quiet`, `away` or `holidays`; without `until` it is over | `1` |
 | `POST .../set?start=02:15` or `?start=suggested`, `POST .../done`, `POST .../cancel` | `1` |
 | `POST .../running?source=loxone` | `1`, or `late` when it will not be ready in time |
+| `GET .../recommendation/<value>`: one of the values below, for the load that is announced or, when there is none, for one that would be announced now | as below |
+| `GET .../start_now` | `1` while flexd recommends to start the loaded machine at once, else `0` |
 | `GET .../state` | a state from above, or `none` |
 | `GET .../latest_start`, `.../start_at`, `.../ready_at` | time with date and offset, `-` for none |
 | `GET .../latest_start_in_min`, `.../start_at_in_min`, `.../ready_at_in_min` | whole minutes until then, `-1` for none or passed |

@@ -16,7 +16,7 @@ a rule for the case that flexd falls silent.
 | want to try it, 2 minutes | [Quickstart, step 1](docs/quickstart.md#1-try-it): one command, no settings |
 | live in the house | [The page](docs/page.md) |
 | install and look after it | [Quickstart](docs/quickstart.md), [EMHASS beside flexd](docs/emhass.md), [who can reach what](docs/exposure.md), [settings](docs/settings.md), [changes and updates](CHANGELOG.md) |
-| connect a home automation | [Home Assistant](docs/clients/home-assistant.md), [Node-RED](docs/clients/node-red.md), [ioBroker](docs/clients/iobroker.md), [Loxone](docs/clients/loxone.md) |
+| connect a home automation | [Any automation](docs/clients/any-automation.md): two calls. Or [Home Assistant](docs/clients/home-assistant.md), [Node-RED](docs/clients/node-red.md), [ioBroker](docs/clients/iobroker.md), [Loxone](docs/clients/loxone.md) |
 | are an agent, or use one | [Agents](docs/clients/agents.md) |
 | have an electric car and evcc | [evcc](docs/evcc.md) |
 | want to change flexd | [For developers](docs/developers.md) |

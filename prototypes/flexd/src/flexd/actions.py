@@ -15,7 +15,7 @@ import itertools
 import math
 import threading
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -26,13 +26,20 @@ from flexd import journal, what_if
 from flexd.cars import BY_HAND, EVCC, FORCED, cars
 from flexd.config import DeviceDefinition
 from flexd.device_types import DEVICE_TYPES
-from flexd.devices import DeviceManager, as_json, in_short, past_instant, refusing
+from flexd.devices import (
+    SAY_BOTH,
+    DeviceManager,
+    as_json,
+    in_short,
+    past_instant,
+    refusing,
+)
 from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.errors import Conflict, Invalid, NoAnswer, Refused, Unknown
 from flexd.explain import reasons, run_costs
 from flexd.household import REMIND_MIN, for_the_keeper, ring
 from flexd.meters import Meters
-from flexd.joint import EPOCH
+from flexd.joint import EPOCH, Schedule, Shown
 from flexd.links import Links
 from flexd.localtime import is_quiet
 from flexd.models import (
@@ -80,6 +87,19 @@ def undoable(action):
     return call
 
 
+ANSWER_HOLDS = timedelta(minutes=5)
+MAX_ASKED = 10  # that wait for EMHASS
+RECOMMENDED = ("device", "name", "program", "start_at", "ready_at", "latest_start")
+RECOMMENDED += ("ready_by", "reason")
+
+
+@dataclass(frozen=True)
+class Answer:
+    schedule: Schedule  # what flexd planned when somebody asked
+    until: datetime
+    task: asyncio.Task
+
+
 class Actions:
     def __init__(
         self,
@@ -102,6 +122,9 @@ class Actions:
         self._saying = threading.RLock()  # before those of the meters and the devices
         self._fault_since: datetime | None = None
         self._cars = threading.Lock()  # a car and its reserve change together
+        self._answers: dict[tuple, Answer] = {}  # to recommend()
+        self._asking = asyncio.Lock()
+        self._questions: set[asyncio.Task] = set()  # that wait for EMHASS
         self._handed: dict[str, dict] = {}  # client -> the messages it had last
         self.registry, self.view, self.scheduler = registry, view, scheduler
         self.devices = devices or DeviceManager([], tz="UTC", registry=registry)
@@ -434,14 +457,19 @@ class Actions:
         found = self.devices.find(need, now)
         answer = self.devices.describe(found, now)
         if delay_step_min and answer["start_at"]:
-            start, step = answer["start_at"], timedelta(minutes=delay_step_min)
-            house, loads = self.registry.snapshot(now), self.loads(now)
-            start = datetime.fromisoformat(start)
-            minutes = self.devices.delay(
-                found, start, step, now, house.live, loads=loads
+            answer["delay_min"] = self._delay_min(
+                found, answer["start_at"], delay_step_min, now
             )
-            answer["delay_min"] = None if minutes is None else round(minutes)
         return answer
+
+    def _delay_min(
+        self, need: ProgramNeed, start: str, step_min: int, now: datetime
+    ) -> int | None:
+        step = timedelta(minutes=step_min)
+        house, loads = self.registry.snapshot(now), self.loads(now)
+        start = datetime.fromisoformat(start)
+        minutes = self.devices.delay(need, start, step, now, house.live, loads=loads)
+        return None if minutes is None else round(minutes)
 
     def loads(self, now: datetime) -> list[tuple]:
         """(id, begin, end, watts) of the demands in the plan, for the power limits."""
@@ -489,6 +517,118 @@ class Actions:
             raise NoAnswer("EMHASS is busy or takes too long; ask again") from exc
         except httpx.HTTPError as exc:
             raise NoAnswer(f"EMHASS gives no answer ({type(exc).__name__})") from exc
+
+    async def recommend(
+        self,
+        device: str,
+        *,
+        program: str | None = None,
+        ready_by: str | None = None,
+        not_before: str | None = None,
+        delay_step_min: int = 1,
+    ) -> dict:
+        """When to start this machine. For a load that waits or runs, what holds for that
+        one; else what flexd would say if it were announced now. Registers nothing."""
+        wishes = {"program": program, "ready_by": ready_by, "not_before": not_before}
+        for left in (3, 2, 1, 0):
+            now, times = self.clock(), {}
+            before = self.registry.snapshot(now).generation
+            there = found = self.devices.current(device, now)
+            if not there or there.state is State.OPEN and any(wishes.values()):
+                found = self.devices.as_if_announced(device, there, now=now, **wishes)
+                if found.state is State.OPEN:
+                    answer = self._answer(found, there, now)
+                    if not answer.task.done():
+                        if not left:
+                            break
+                        # whoever goes away does not take the answer from the others.
+                        # Then once more: the house may be another one by now.
+                        await asyncio.shield(answer.task)
+                        continue
+                    found, times = self._shown(found, answer.task.result(), now)
+            shown = self.devices.describe(found, now, times or None)
+            said = self._recommendation(shown, found, there, delay_step_min, now)
+            # somebody may have reported something while this was put together
+            if self.registry.snapshot(now).generation == before:
+                return said
+        raise NoAnswer("the house changes faster than it can be planned; ask again")
+
+    def _recommendation(
+        self,
+        shown: dict,
+        found: ProgramNeed,
+        there: ProgramNeed | None,
+        delay_step_min: int,
+        now: datetime,
+    ) -> dict:
+        waits, delay = found.state in (State.OPEN, State.SET), None
+        if waits and shown["start_at"]:
+            if found.state is State.SET:
+                found = self.devices.by_the_rules_of(now, found)
+            delay = self._delay_min(found, shown["start_at"], delay_step_min, now)
+        # nor is it "now" when its place has been given to another machine
+        until = shown["start_now_until"] if delay == 0 else None
+        return {
+            **{k: shown[k] for k in RECOMMENDED},
+            "state": shown["state"] if there else "none",
+            "delay_min": delay,
+            "start_now": until is not None,
+            "start_now_until": until,
+        }
+
+    @staticmethod
+    def _shown(
+        asked: ProgramNeed, schedule: Schedule | NoSolution, now: datetime
+    ) -> tuple[ProgramNeed, dict]:
+        """(the need with the program flexd has chosen, its time for describe())"""
+        if isinstance(schedule, NoSolution):
+            return asked, {asked.id: Shown(None, str(schedule))}
+        name = schedule.programs.get(asked.id)
+        found = next((v for v in asked.variants if v.program.id == name), asked)
+        start, why = schedule.start_for(found), schedule.reasons.get(found.id)
+        if start and start < now:  # its step has begun
+            start = now if found.may_start(now) else None
+            why = why or (None if start else PLANNING)
+        return found, {found.id: Shown(start, why)}
+
+    def _answer(
+        self, asked: ProgramNeed, there: ProgramNeed | None, now: datetime
+    ) -> Answer:
+        """The starts with this need, in the place of `there`. Whoever asks the same again gets
+        the same ones, as long as nothing has changed in the house and in the plan."""
+        schedule = self.scheduler.planner.schedule
+        key = self.registry.snapshot(now).generation, there and there.id, asked.planned
+        self._answers = {
+            k: a
+            for k, a in self._answers.items()
+            if a.schedule is schedule and now < a.until
+        }
+        if key in self._answers:
+            return self._answers[key]
+        if len(self._questions) >= MAX_ASKED:
+            raise NoAnswer("too many questions at once; ask again")
+
+        def ask(now: datetime) -> list:
+            house = self.registry.snapshot(now)
+            others = [n for n in house.as_shown if not there or n.id != there.id]
+            return [(house.demands, [*others, asked])]
+
+        async def solve() -> Schedule | NoSolution:
+            async with self._asking:  # one by one: there is room for a few questions
+                (plan,) = await self._imagine(ask)
+            return plan if isinstance(plan, NoSolution) else plan.schedule
+
+        def is_over(task: asyncio.Task) -> None:
+            self._questions.discard(task)
+            failed = task.cancelled() or task.exception()
+            if failed and self._answers.get(key) is answer:  # no answer to keep
+                del self._answers[key]
+
+        answer = Answer(schedule, now + ANSWER_HOLDS, asyncio.create_task(solve()))
+        self._questions.add(answer.task)
+        answer.task.add_done_callback(is_over)
+        self._answers[key] = answer
+        return answer
 
     async def what_if(self, demand: Demand) -> dict:
         """The plan if this demand were registered, or registered anew: its slots, what
@@ -703,6 +843,9 @@ class Actions:
     def tick(self) -> None:
         """The end of a run a meter saw is only known some minutes later."""
         self._meters.tick(self.clock())
+        with self._saying:  # not between a machine and the run it was reported for
+            for device in self.devices.forget_past_trial(self.clock()):
+                self._meters.forget(device)
         self._fault(self.clock())
 
     @undoable
@@ -745,15 +888,23 @@ class Actions:
         source: str,
         started_at: str | None = None,
         program: str | None = None,
+        name: str | None = None,
+        power_w: float | None = None,
+        duration_min: float | None = None,
     ) -> dict:
-        since = started_at and past_instant(started_at, "started_at", self.clock())
-        return self._report(
-            self.devices.running,
-            need,
-            source=source,
-            started_at=since,
-            program=program,
-        )
+        """`power_w` and `duration_min`: for a machine nobody has described."""
+        now = self.clock()
+        since = started_at and past_instant(started_at, "started_at", now)
+        if not (name is power_w is duration_min is None):
+            size = {"power_w": power_w, "duration_min": duration_min}
+            self.devices.take_in(need, name=name, program=program, now=now, **size)
+        said = {"source": source, "started_at": since, "program": program}
+        try:
+            return self._report(self.devices.running, need, **said)
+        except Unknown as exc:
+            if self.devices.knows(need):  # but not the program
+                raise
+            raise Unknown(f"{exc}. Or, {SAY_BOTH}") from exc
 
     @undoable
     def loaded(self, need: str, *, source: str, moved_over: bool = False) -> dict:

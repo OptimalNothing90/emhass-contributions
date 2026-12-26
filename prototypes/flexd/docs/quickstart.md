@@ -100,6 +100,7 @@ curl http://localhost:8321/healthz
 | You use | Guide |
 |---|---|
 | a phone, a tablet on the wall | [The page](page.md) |
+| anything that can send an HTTP request or an MQTT message | [Any automation](clients/any-automation.md): two calls |
 | Home Assistant, Node-RED, ioBroker, Loxone | [Home Assistant](clients/home-assistant.md), [Node-RED](clients/node-red.md), [ioBroker](clients/iobroker.md), [Loxone](clients/loxone.md) |
 | Claude or another agent | [Agents](clients/agents.md) |
 | evcc and an electric car | [evcc](evcc.md) |

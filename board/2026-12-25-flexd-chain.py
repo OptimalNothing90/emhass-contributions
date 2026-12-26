@@ -142,8 +142,13 @@ NOTES = {
     ),
     "C1": (
         "Machines are in Home Assistant by themselves over MQTT discovery: buttons, program, "
-        "times, state, and a signal \"start it now\" for whatever can start a machine. One "
+        'times, state, and a signal "start it now" for whatever can start a machine. One '
         "blueprint for all messages, one for a start at the machine. For flexd 0.5.0."
+    ),
+    "C4": (
+        "Two calls for any automation, over HTTP, plain addresses, MQTT and MCP: ask when it is "
+        "best to start a machine, which registers nothing, and report that it runs, also a "
+        "machine flexd does not know. One guide whose examples a test runs. For flexd 0.5.0."
     ),
 }
 

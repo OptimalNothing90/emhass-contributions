@@ -28,7 +28,7 @@ TOKEN = "unit-test-token-of-a-house"
 WRITES = {"name_program", "plan_car", "announce", "go_first", "take_time", "report"}
 WRITES |= {"save_device", "exception", "undo"}
 REMOVES = {"cancel", "remove_device"}
-READS = {"overview", "explain", "what_if", "choices"}
+READS = {"recommend", "overview", "explain", "what_if", "choices"}
 
 
 class Agent:
@@ -75,7 +75,7 @@ async def test_few_tools_and_each_says_whether_it_changes_something(tmp_path):
             t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tools
         ]
         # characters keep the test free of a tokenizer; 7,000 were 1,890 of o200k_base
-        assert len(json.dumps(listed)) < 11600
+        assert len(json.dumps(listed)) < 12600
         assert "switch nothing" in ask.client.instructions
 
 

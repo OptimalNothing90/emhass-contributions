@@ -55,6 +55,7 @@ from flexd.needs import (
     in_machine,
     is_taken,
     queue_of,
+    settle,
     turns,
     suggested,
 )
@@ -105,6 +106,16 @@ class TemplateRunWithdrawn(Conflict):
 
 
 _FILE = TypeAdapter(dict[str, str])
+
+
+ASKS = "question"  # the source of a need that is in no registry
+SAY_BOTH = "to report a machine flexd does not know, say power_w and duration_min"
+
+
+def _said(ready_by: str | None, not_before: str | None) -> list[str]:
+    """What the rules of the house may not change any more."""
+    times = {"ready_by": ready_by, "not_before": not_before}
+    return [name for name, value in times.items() if value is not None]
 
 
 def as_json(device: DeviceDefinition) -> dict:
@@ -341,6 +352,7 @@ class DeviceManager:
                 )
             if keep and device_id in self._saved:
                 before = as_json(self._saved[device_id])
+                before.pop("on_trial", None)  # whoever changes it wants it
                 other_type = definition.get("type", before.get("type")) != before.get(
                     "type"
                 )
@@ -385,6 +397,44 @@ class DeviceManager:
             self._write(self._saved | {device_id: defn})
             return self._describe_device(defn), is_new
 
+    def take_in(
+        self,
+        device_id: str,
+        *,
+        name: str | None,
+        program: str | None,
+        power_w: float | None,
+        duration_min: float | None,
+        now: datetime,
+    ) -> None:
+        """Somebody reports the run of a machine and says what it draws and for how long. When
+        nobody has described it, flexd knows it from now on, on trial. What is described
+        counts for more than what a report says."""
+        with self._lock:
+            if there := self._defs.get(device_id):
+                need = self.current(device_id, now)
+                if not there.on_trial or need and need.state is State.RUNNING:
+                    return
+            if power_w is None or duration_min is None:
+                raise Invalid(f"{device_id} is not described: {SAY_BOTH}")
+            if duration_min < 1:
+                raise Invalid("duration_min: at least 1")
+            what = {"id": program} if program else {}
+            what |= {"energy_wh": power_w * duration_min / 60}
+            what |= {"duration_min": duration_min}
+            definition = {"name": name, "programs": [what], "on_trial": True}
+            self.save_device(device_id, definition, now=now)
+
+    def forget_past_trial(self, now: datetime) -> list[str]:
+        """The machines nobody has described or kept go a week after their last run."""
+        with self._lock:
+            on_trial = [d.id for d in self._saved.values() if d.on_trial]
+            known = on_trial and {n.device for n in self._registry.program_needs(now)}
+            gone = [name for name in on_trial if name not in known]
+            for name in gone:
+                self.remove_device(name, now=now)
+        return gone
+
     def remove_device(self, device_id: str, *, now: datetime) -> None:
         with self._lock:
             self._check_saved(device_id)
@@ -421,6 +471,7 @@ class DeviceManager:
             "next_program": self._next_program(d) or d.default_program,
             "any_programs": any_programs,
             "watch_only": d.watch_only,
+            "on_trial": bool(d.on_trial),
             # from its power meter (flexd.learned); `used`: flexd plans with it
             "learned": [
                 {
@@ -500,9 +551,7 @@ class DeviceManager:
         machine now, for a load that has had to wait for that. `instead_of`: the run whose
         place this one takes, because its meter says that the machine rests."""
         with self._changing(now):
-            defn = self._device(device_id)
-            if defn.watch_only:
-                raise Conflict(f"{device_id} is started by hand; flexd only watches it")
+            defn = self._to_announce(device_id)
             chosen, options = self._pick(defn, program)
             last = self._newest(device_id, now)
             first = after and self._before(device_id, after, now, last, another)
@@ -541,8 +590,7 @@ class DeviceManager:
                 if not waits or ready_by or not_before:
                     raise
                 opens, finish = None, now + timedelta(days=1)
-            times = {"ready_by": ready_by, "not_before": not_before}
-            said["said"] = [k for k, v in times.items() if v is not None]
+            said["said"] = _said(ready_by, not_before)
             more = {k: v for k, v in said.items() if k not in ("program", "options")}
             with refusing():
                 need = self._new(
@@ -557,10 +605,7 @@ class DeviceManager:
                 )
             if waits:
                 return self._enqueue(need, own, now)
-            times = self._by_the_rules(need, first or None, now)
-            need = self._if_attended(need.model_copy(update=times), now)
-            need = self._after_the_exception(need, first or None, now)
-            self._check_possible(need, now)
+            need = self._dated(need, first or None, now)
             too_late = need.latest_start < now
             if too_late and last is not None and last.state is State.MISSED:
                 if last.ready_by == need.ready_by:
@@ -573,6 +618,44 @@ class DeviceManager:
                 self._makes_room(added, emptied, now)
                 self._registry.update_program_need(added.id, now, **emptied)
             return added, "new"
+
+    def _dated(
+        self, need: ProgramNeed, first: ProgramNeed | None, now: datetime
+    ) -> ProgramNeed:
+        """Its times by every rule of the house, for a new load."""
+        times = self._by_the_rules(need, first, now)
+        need = self._if_attended(need.model_copy(update=times), now)
+        need = self._after_the_exception(need, first, now)
+        self._check_possible(need, now)
+        return need
+
+    def as_if_announced(
+        self,
+        device_id: str,
+        there: ProgramNeed | None,
+        *,
+        program: str | None,
+        ready_by: str | None,
+        not_before: str | None,
+        now: datetime,
+    ) -> ProgramNeed:
+        """What announce() would make of the load that is `there`, or of an empty machine, for
+        a question."""
+        defn = self._to_announce(device_id)
+        wanted = program if there else program or self._next_program(defn)
+        chosen, options = self._pick(defn, wanted)
+        what = {"options": options, "chosen": not options}
+        if there:
+            said = what | {"program": chosen} if program else {}
+            new = self._what_changes(there, said, None, ready_by, not_before, now)
+            return settle(there.model_copy(update=new), now)
+        opens, due = self._times(defn, ready_by, not_before, now)
+        what["said"] = _said(ready_by, not_before)
+        with refusing():
+            need = self._new(
+                defn, chosen, ASKS, now, ready_by=due, not_before=opens, **what
+            )
+        return settle(self._dated(need, None, now), now)
 
     def _is_in(self, need: ProgramNeed, now: datetime) -> bool:
         """Now it is in the machine, and what it takes over is not in the other one any more.
@@ -790,6 +873,24 @@ class DeviceManager:
         not_before: str | None,
         now: datetime,
     ) -> tuple[ProgramNeed, str]:
+        new = self._what_changes(last, said, first, ready_by, not_before, now)
+        if not new:
+            return last, "unchanged"
+        # the usual one, or the usual hour, by name
+        same = new.keys() <= {"chosen", "said", "followed_at"}
+        need = self._registry.update_program_need(last.id, now, **new)
+        return need, "unchanged" if same else "changed"
+
+    def _what_changes(
+        self,
+        last: ProgramNeed,
+        said: dict,
+        first: ProgramNeed | None,
+        ready_by: str | None,
+        not_before: str | None,
+        now: datetime,
+    ) -> dict:
+        """In a need that waits, when it is announced again with what is `said`."""
         if ready_by is not None:
             _, said["ready_by"] = self.times(ready_by, None, now)
             said["wished"] = None
@@ -808,11 +909,10 @@ class DeviceManager:
             new["program"] = said["program"]
         elif said.get("options"):
             new.pop("program", None)  # flexd has chosen another one of them
-        if last.state not in (State.OPEN, State.QUEUED) or not new:
-            return last, "unchanged"
-        # the usual one, or the usual hour, by name
+        if last.state not in (State.OPEN, State.QUEUED):
+            return {}
         if new.keys() <= {"chosen", "said", "followed_at"}:
-            return self._registry.update_program_need(last.id, now, **new), "unchanged"
+            return new
         finish = new.get("ready_by", last.ready_by)
         new |= self._windows(self._device(last.device), now, finish)
         with refusing():
@@ -825,7 +925,7 @@ class DeviceManager:
         need = self._after_the_exception(need, first or None, now)
         new |= {k: getattr(need, k) for k in TIMES}
         self._check_possible(need, now)
-        return self._registry.update_program_need(last.id, now, **new), "changed"
+        return new
 
     def _by_the_rules(
         self, need: ProgramNeed, first: ProgramNeed | None, now: datetime
@@ -922,6 +1022,12 @@ class DeviceManager:
         except KeyError:
             known = ", ".join(sorted(self._defs)) or "none yet"
             raise Unknown(f"unknown device {device_id!r}; known: {known}") from None
+
+    def _to_announce(self, device_id: str) -> DeviceDefinition:
+        defn = self._device(device_id)
+        if defn.watch_only:
+            raise Conflict(f"{device_id} is started by hand; flexd only watches it")
+        return defn
 
     @staticmethod
     def _programs(
@@ -1923,6 +2029,12 @@ class DeviceManager:
         others = (d for d in self._defs.values() if d.id != defn.id)
         return any(d.type == defn.type and not d.name for d in others)
 
+    def current(self, device_id: str, now: datetime) -> ProgramNeed | None:
+        """The load the machine has to do with now, None when there is none."""
+        self._device(device_id)
+        need = self._newest(device_id, now)
+        return None if need is None or need.is_over else need
+
     def newest(self, device_id: str, now: datetime) -> dict | None:
         self._device(device_id)
         need = self._newest(device_id, now)
@@ -2050,11 +2162,15 @@ class DeviceManager:
             return None
         if start is None or start > now:
             return None
-        # the rules of now as well: somebody may have said "quiet" since it was announced
-        closed = self._windows(defn, now, need.ready_by)
-        both = {k: [*getattr(need, k), *windows] for k, windows in closed.items()}
-        until = need.model_copy(update=both).may_start_until(now)
+        until = self.by_the_rules_of(now, need).may_start_until(now)
         return until and min(holds, until)
+
+    def by_the_rules_of(self, now: datetime, need: ProgramNeed) -> ProgramNeed:
+        """Also when it must not run since somebody has said "quiet", after its time was
+        taken."""
+        closed = self._windows(self._device(need.device), now, need.ready_by)
+        both = {k: [*getattr(need, k), *windows] for k, windows in closed.items()}
+        return need.model_copy(update=both)
 
     @staticmethod
     def _how_sure(need: ProgramNeed) -> str | None:

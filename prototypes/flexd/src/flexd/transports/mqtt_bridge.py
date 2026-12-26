@@ -27,7 +27,7 @@ from flexd.transports.rest_api import (
     Announce,
     Loaded,
     MAX_BODY_BYTES,
-    Running,
+    RunningHere,
     SetStart,
 )
 
@@ -167,7 +167,7 @@ class MqttBridge:
         self._actions.go_first(need)
 
     async def _running(self, source: str, device: str, payload: str) -> None:
-        body = Running(**(_json_object(payload or "{}") | {"source": source}))
+        body = RunningHere(**(_json_object(payload or "{}") | {"source": source}))
         self._actions.running(device, **body.model_dump())
 
     async def _done(self, source: str, device: str, payload: str) -> None:
@@ -350,7 +350,10 @@ class MqttBridge:
                 shown = ha_discovery.panel(device, self._words)
                 leaves["panel"] = json.dumps(shown)
                 known = ha_discovery.config(device, self._words, self._base)
-                values[self._config_topic(device["id"])] = json.dumps(known), None
+                # Home Assistant gets what somebody has kept; another machine may have had
+                # this id
+                known = "" if device["on_trial"] else json.dumps(known)
+                values[self._config_topic(device["id"])] = known, None
             for leaf, value in leaves.items():
                 holds = until if leaf == "start_now" else None
                 values[self._leaf(device["id"], leaf)] = value or "", holds

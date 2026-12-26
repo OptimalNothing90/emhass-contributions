@@ -310,6 +310,20 @@ def test_a_dryer_that_waits_for_the_washing(browser, tmp_path):
         assert house.start("dryer") > house.start("washer")
 
 
+def test_a_machine_that_was_only_reported_can_be_kept(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    size = {"name": "Pool pump", "power_w": 800, "duration_min": 120}
+    house.actions.running("pump", source="script", **size)
+    with visit(browser, house) as page:
+        page.get_by_text("Something has reported that this runs").wait_for()
+        page.get_by_role("button", name="Keep it as a machine").click()
+        page.get_by_text("Saved").first.wait_for()
+        assert page.get_by_role("button", name="Keep it").count() == 0
+        page.get_by_role("heading", name="Pool pump").wait_for()
+    (pump,) = [d for d in house.actions.list_devices() if d["id"] == "pump"]
+    assert not pump["on_trial"] and pump["definition"]["name"] == "Pool pump"
+
+
 def test_names_are_text(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO) | {"name": MARKUP}])
     house.announce("washer")

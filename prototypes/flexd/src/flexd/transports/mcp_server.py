@@ -26,9 +26,12 @@ from flexd.cars import BY_HAND
 from flexd.device_types import DEVICE_TYPES, DeviceType
 from flexd.devices import programs_in_short
 from flexd.errors import Conflict, Refused
+from flexd.models import MAX_POWER_W
+from flexd.needs import MAX_DURATION_MIN
 
 GUIDE = files("flexd").joinpath("guide.md").read_text(encoding="utf-8")
 SOURCE = "agent"
+NOT_KNOWN = "only for a machine flexd does not know, both of them"
 PRESS = "last change of an agent"  # no name that a client over REST can have
 WAIT_S = 45.0  # for the plan after an announcement; clients give up after a minute
 
@@ -369,6 +372,19 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         return found
 
     @tool(READS)
+    async def recommend(
+        device: Device,
+        program: str | None = None,
+        ready_by: Annotated[
+            str | None,
+            Field(description="HH:MM or ISO 8601; the house's rule if left out"),
+        ] = None,
+    ) -> dict:
+        """When would be the best start of a machine, without announcing it? For a load that
+        is announced, what holds for that one."""
+        return await actions.recommend(device, program=program, ready_by=ready_by)
+
+    @tool(READS)
     async def choices(device: Device) -> dict:
         """A few other starts for a machine that waits, now, and one with each other
         program, with what the house pays more than at the suggested one. Use it when that
@@ -497,6 +513,12 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             str | None,
             Field(description="when it runs, if another one than flexd knows"),
         ] = None,
+        power_w: Annotated[
+            float | None, Field(gt=0, le=MAX_POWER_W, description=NOT_KNOWN)
+        ] = None,
+        duration_min: Annotated[
+            float | None, Field(gt=0, le=MAX_DURATION_MIN, description=NOT_KNOWN)
+        ] = None,
     ) -> dict:
         """A load that waited is in the machine; it runs (also right without an announcement), has finished, or is empty
         again; or tell the household in 20 minutes that it is full."""
@@ -507,12 +529,17 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             "remind_later": actions.remind,
         }
         if state in known:
-            if program is not None:
-                raise Conflict("say the program with running, then done")
+            if not (program is power_w is duration_min is None):
+                raise Conflict("say program and power with running, then done")
             run = known[state](device)
         else:
             run = actions.running(
-                device, source=SOURCE, started_at=started_at, program=program
+                device,
+                source=SOURCE,
+                started_at=started_at,
+                program=program,
+                power_w=power_w,
+                duration_min=duration_min,
             )
         return _need(run, actions.clock())
 
