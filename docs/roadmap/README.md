@@ -52,8 +52,8 @@ person), `parked`, `done`.
 | [C1](C1-home-assistant-by-itself.md) | A machine created in flexd is there in Home Assistant (0.5.0) | this | W4 | none | done (2026-12-26, `b9611a5`) |
 | [C4](C4-two-calls-for-anything.md) | Two calls for any automation: ask, report a start (0.5.0) | this | C1 | none | done (2026-12-26, `5b6a39e`) |
 | [C2](C2-loxone-files.md) | A machine created in flexd is quick to have in Loxone (0.5.0) | this | C4 | owner | gate (code on main 2026-12-26, `5016a0e`; the owner imports the files into a real Loxone Config) |
-| [B2](B2-page-says-what-it-knows.md) | The page says what flexd knows (0.5.1) | this | C2 | none | active (2026-12-26, `fix/page-says-what-it-knows`) |
-| [C3](C3-one-plan-one-address.md) | One plan for the whole house, by changing one address (0.6.0) | this | B2 | owner | blocked |
+| [B2](B2-page-says-what-it-knows.md) | The page says what flexd knows (0.5.1) | this | C2 | none | done (2026-12-26, `c5ecef2`) |
+| [C3](C3-one-plan-one-address.md) | One plan for the whole house, by changing one address (0.6.0) | this | B2 | owner | active (2026-12-26, `feat/emhass-door`) |
 | [Q2](Q2-less-to-maintain.md) | Less to maintain (0.7.0) | this | C3 | none | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 

@@ -9,7 +9,7 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
-## 0.5.1
+## 0.5.1 (2026-12-26)
 
 **The page says what flexd knows, and no more** ([review](../../audits/2026-12-26-flexd-size-and-plausibility.md)). The states over REST and MQTT are unchanged. Import the files for Home Assistant and Node-RED again for the new
 words and the day beside a time.
