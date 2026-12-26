@@ -9,7 +9,7 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
-## 0.4.0
+## 0.4.0 (2026-12-26)
 
 First the washing gets done, then flexd saves. In a simulated week with 55 loads, following flexd 0.2.0 left 13 to 17 of them unwashed; now
 all of them run.

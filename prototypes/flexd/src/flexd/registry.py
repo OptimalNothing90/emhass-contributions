@@ -366,11 +366,23 @@ class Registry:
                     elif other.is_live:
                         raise Conflict("another load is in the machine by now")
             needs |= {n.id: n for n in back}
+            for need in back:  # their order may have been turned round since
+                if need.id in self._before(need, needs):
+                    raise Conflict("another load waits for it by now, so it stays")
             # in the order of their announcement
             self._programs = {
                 n.id: n for n in sorted(needs.values(), key=lambda n: n.revision)
             }
             self._save()
+
+    @staticmethod
+    def _before(need: ProgramNeed, needs: dict[str, ProgramNeed]) -> list[str]:
+        """What has to be over before it, up the chain; itself when that is a circle."""
+        found: list[str] = []
+        while need and need.after and need.after not in found:
+            found.append(need.after)
+            need = needs.get(need.after)
+        return found
 
     # -- program needs --------------------------------------------------------
     def _check_room(self, now: datetime, active: int | None = None) -> None:
@@ -455,9 +467,14 @@ class Registry:
 
     def _settle(self, need: ProgramNeed, now: datetime) -> ProgramNeed:
         after = settle(need, now)
-        if after.state is State.MISSED and need.is_live and need.has_waited:
+        if after.state is State.MISSED and need.is_live:
             first = self._programs.get(need.after)
-            return self.at_its_turn(need, first, now)  # it still has to be washed
+            if first and need.id not in self._before(need, self._programs):
+                first = self._settle(first, now)
+            to_come = first is not None and not first.is_over
+            # it still has to be washed, or the washing it takes over
+            if need.has_waited or to_come and "ready_by" not in need.said:
+                return self.at_its_turn(need, first, now)
         return after
 
     def snapshot(self, now: datetime | None = None) -> Snapshot:
@@ -499,46 +516,54 @@ class Registry:
             if more and not replaces:
                 self._check_room(now)
             self._settle_all(now)
-            revision = self._next_revision
-            stem = need.device[: 64 - len(str(revision)) - 1].rstrip("-")
-            while (new_id := f"{stem}-{revision}") in self._demands or (
-                new_id in reserved
-            ):
-                revision += 1
-            self._next_revision = revision + 1
-            need = need.model_copy(update={"id": new_id, "revision": revision})
+            need = self._with_id(need, reserved)
             self._programs[need.id] = need
             self._save()
             journal.note(self.take_back, need.id, None, need)
             return self._program_at(need.id, now)
+
+    def _with_id(self, need: ProgramNeed, reserved: Container[str]) -> ProgramNeed:
+        revision = self._next_revision
+        stem = need.device[: 64 - len(str(revision)) - 1].rstrip("-")
+        while (new_id := f"{stem}-{revision}") in self._demands or new_id in reserved:
+            revision += 1
+        self._next_revision = revision + 1
+        return need.model_copy(update={"id": new_id, "revision": revision})
 
     def update_program_need(
         self,
         need_id: str,
         now: datetime,
         others: dict[str, dict] | None = None,
+        *,
+        apart: ProgramNeed | None = None,
+        reserved: Container[str] = (),
         **changes,
     ) -> ProgramNeed:
         """Change one need as the household reported it, and with it the ones that give way
-        to it (`others`: id -> changes). KeyError when it is unknown or ended too long
-        ago."""
+        to it (`others`: id -> changes). `apart`: a run that was not its own gets a need
+        for itself. KeyError when it is unknown or ended too long ago."""
         with self._lock:
             self._settle_all(now)
             updated = {
                 i: ProgramNeed.model_validate(self._programs[i].model_dump() | change)
                 for i, change in ((others or {}) | {need_id: changes}).items()
             }
-            if self._programs[need_id].state is State.QUEUED:
-                if updated[need_id].state is State.SET:
-                    after = (self._programs | updated).values()
-                    self._check_room(now, self._count([*after], now) - 1)
+            waits = self._programs[need_id].state is State.QUEUED
+            if apart or waits and updated[need_id].state is State.SET:
+                after = (self._programs | updated).values()
+                self._check_room(now, self._count([*after], now) - 1)
             there = self._programs
             changed = {i: n for i, n in updated.items() if there[i] != n}
+            if apart:
+                apart = self._with_id(apart, reserved)
+                updated = {apart.id: apart} | updated
+                changed = {apart.id: apart} | changed
             if changed:
                 self._programs = there | updated
                 self._save()
                 for i, need in changed.items():
-                    journal.note(self.take_back, i, there[i], need)
+                    journal.note(self.take_back, i, there.get(i), need)
             return self._program_at(need_id, now)
 
     def _program_at(self, need_id: str, now: datetime) -> ProgramNeed:

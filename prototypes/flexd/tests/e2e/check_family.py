@@ -27,7 +27,7 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 logging.basicConfig(level=logging.CRITICAL)
@@ -76,6 +76,11 @@ PEOPLE = {
 
 def on(day: datetime, hour: int, minute: int = 0) -> datetime:
     return day.replace(hour=hour, minute=minute)
+
+
+def in_real_time(at: datetime, later: timedelta) -> datetime:
+    """The clock change is in this week, and one hour comes twice."""
+    return (at.astimezone(UTC) + later).astimezone(TZ)
 
 
 def is_night(at: datetime) -> bool:
@@ -246,6 +251,10 @@ class Week:
         self.follows = hasattr(self.home.actions, "taken_out")
         self.meter, self.told = meter, []  # the day of each message
 
+    def luck(self, load: "Load", what: str) -> random.Random:
+        """The same person does the same with the same load, whatever flexd is like."""
+        return random.Random(f"{self.seed}/{load.id}/{what}")
+
     # -- buttons -----------------------------------------------------------------------
     def press(self, what: str, action, *args, **more):
         now = self.home.now
@@ -313,9 +322,12 @@ class Week:
         load.state, load.put_in = "loaded", now
         load.ready_by = self.due(now, load)
         if load.manner == "no_press":
-            load.begins = awake(now + self.draw.choice([5, 30, 120]) * MINUTE)
+            load.begins = awake(
+                now + self.luck(load, "begins").choice([5, 30, 120]) * MINUTE
+            )
         elif not self.asks:
-            late = self.draw.choice([90, 180, 360]) if load.manner == "late" else 0
+            late = self.luck(load, "late").choice([90, 180, 360])
+            late *= load.manner == "late"
             load.begins = awake(now + late * MINUTE)
         elif self.follows and load.need and load.device != "dryer":
             if self.meter and self.manner == "told":  # it sees the start
@@ -420,7 +432,7 @@ class Week:
             load.begins = max(datetime.fromisoformat(need["chosen_start"]), now)
             load.shown.append(load.begins)
             if load.manner == "off_hour":
-                off = self.draw.choice([-60, 60]) * MINUTE
+                off = self.luck(load, "hour").choice([-60, 60]) * MINUTE
                 load.begins = max(load.begins + off, now + 5 * MINUTE)
             return
         if start is None:
@@ -430,7 +442,9 @@ class Week:
         if load.manner == "early":
             load.begins = now + 5 * MINUTE
         elif load.manner == "late":
-            load.begins = awake(start + self.draw.choice([90, 180, 360]) * MINUTE)
+            load.begins = awake(
+                start + self.luck(load, "late").choice([90, 180, 360]) * MINUTE
+            )
         elif load.manner == "remember":
             load.begins = start
         elif start <= home.now:
@@ -438,7 +452,7 @@ class Week:
         elif self.take(load, start):
             load.begins = start
             if load.manner == "off_hour":
-                start += self.draw.choice([-60, 60]) * MINUTE
+                start += self.luck(load, "hour").choice([-60, 60]) * MINUTE
                 load.begins = max(start, now + 5 * MINUTE)
 
     def look_after(self, now: datetime) -> None:
@@ -515,23 +529,27 @@ class Week:
             load.shown.append(load.begins)
 
     def start(self, load: Load, now: datetime, says=True) -> None:
+        if load.dries and load.need:  # its time counts from when there is washing
+            if by := (self.seen(load) or {}).get("ready_by"):
+                load.ready_by = datetime.fromisoformat(by)
         programs = DEVICE_TYPES[KIND[load.device]]
         (program,) = [p for p in programs if p.id == load.program]
-        more = self.draw.uniform(0.9, 1.1)
+        luck = self.luck(load, "run")
+        more = luck.uniform(0.9, 1.1)
         course = [
             w * more for w in program.profile_w for _ in range(int(program.step_min))
         ]
         if load.manner == "pause":
             half = len(course) // 2
-            rest = [3.0] * self.draw.choice([10, 30, 45])
+            rest = [3.0] * luck.choice([10, 30, 45])
             course = course[:half] + rest + course[half:]
         if load.manner == "abort":
-            course = course[: self.draw.choice([20, 35])]
+            course = course[: luck.choice([20, 35])]
         load.state, load.start, load.course = "running", now, course
         load.end = now + len(course) * MINUTE
         says &= load.manner in ("told", "double", "pause", "early", "late")
         if says and load.need and not self.meter:
-            thorough = self.draw.random() < 0.5 and load.manner != "told"
+            thorough = luck.random() < 0.5 and load.manner != "told"
             need = self.seen(load)
             if self.can_queue:
                 need = self.home.actions.need(load.need)
@@ -541,12 +559,13 @@ class Week:
     def is_finished(self, load: Load, now: datetime) -> None:
         load.state = "finished"
         if load.manner in ("told", "double", "pause") and load.need:
-            presses = self.draw.random() < (0.9 if self.manner == "told" else 0.5)
+            luck = self.luck(load, "after")
+            presses = luck.random() < (0.9 if self.manner == "told" else 0.5)
             if presses and not self.follows:
                 self.press("done", self.home.actions.done, load.need)
-        wait = self.draw.choice([5, 10, 20, 60])
+        wait = self.luck(load, "wait").choice([5, 10, 20, 60])
         if load.manner == "drum_left":
-            wait = self.draw.choice([180, 300, 480])
+            wait = self.luck(load, "wait").choice([180, 300, 480])
         elif any(
             x.dries == load.id and x.state in ("waiting", "loaded") for x in self.loads
         ):
@@ -572,7 +591,9 @@ class Week:
             # the next press says it as well: moved over, or the next one is in
             follows = any(x.dries == load.id and x.need for x in self.loads)
             follows |= need["id"] != load.need and need["state"] in ("open", "queued")
-            if not follows and (self.manner == "told" or self.draw.random() < 0.5):
+            if not follows and (
+                self.manner == "told" or self.luck(load, "out").random() < 0.5
+            ):
                 self.press("taken out", self.home.actions.taken_out, load.need)
         if self.inside[load.device] is load:
             self.inside[load.device] = None
@@ -619,7 +640,7 @@ class Week:
     def run(self) -> None:
         home, at = self.home, BEGIN
         while at < self.end:
-            home.now = (at + timedelta(seconds=5)).astimezone(TZ)
+            home.now = in_real_time(at, timedelta(seconds=5))
             self.what_happens(home.now.replace(second=0))
             level = round(min(max(self.charge, 0.1), 1), 4)
             home.extra = {
@@ -630,9 +651,7 @@ class Week:
             self.ask_for_car(home.now)
             self.solve()
             for m in range(15):
-                now = home.now = (at + m * MINUTE + timedelta(seconds=20)).astimezone(
-                    TZ
-                )
+                now = home.now = in_real_time(at, m * MINUTE + timedelta(seconds=20))
                 for load in self.loads:
                     if load.state == "waiting" and load.wanted <= now:
                         self.put_in(load, now)
@@ -643,7 +662,7 @@ class Week:
                     self.solve()
             self.look_at_the_plan(home.now)
             self.flows(at)
-            at = (at.astimezone(tz=None) + STEP).astimezone(TZ)
+            at = in_real_time(at, STEP)
         home.registry.flush()
         home.loop.close()
 
@@ -666,8 +685,10 @@ class Week:
         if self.meter:
             for device, load in self.inside.items():
                 runs = load and load.state == "running" and now < load.end
-                minute = int((now - load.start) / MINUTE) if runs else 0
-                watts = load.course[minute] if runs else 1.0
+                begun = load.start.astimezone(UTC) if runs else now
+                minute = int((now.astimezone(UTC) - begun) / MINUTE)
+                # over by its course, too: a power cut in its first minute leaves none
+                watts = load.course[minute] if runs and load.course[minute:] else 1.0
                 self.home.actions.reading(device, watts)
             self.home.actions.tick()
         if self.follows and self.asks and now.minute % 5 == 0:
@@ -780,6 +801,9 @@ class Week:
             "stopped": len(stopped),
             "to be in time": len(judged),
             "ready in time": len(in_time),
+            "late, by who had it": dict(
+                Counter(x.manner for x in judged if x not in in_time)
+            ),
             "in time by the hour of the wish": len(from_wish),
             "hours from wish to start": round(sum(waits) / max(len(waits), 1), 1),
             "suggestions for the night": sum(

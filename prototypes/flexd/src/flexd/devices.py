@@ -83,6 +83,19 @@ TIMES = (
     "unattended",
     "wished",
 )  # what a new date changes
+RUN_FIELDS = {  # of a need: what became of it
+    "state",
+    "chosen_start",
+    "actual_start",
+    "ended_at",
+    "reported_done",
+    "taken_out",
+    "remind_at",
+    "execution_unknown",
+    "seen",
+    "maybe",
+    "announced_as",
+}
 LIES_AT_MOST = timedelta(days=1)  # a drum that nobody has emptied since is no news
 
 
@@ -1097,16 +1110,45 @@ class DeviceManager:
     def loaded(self, target: str, *, now: datetime) -> ProgramNeed:
         """A load that waited is in the machine, and its time will be taken."""
         with self._changing(now):
-            need, changes = self._require(target, now), {}
+            need, changes, apart = self._require(target, now), {}, None
+            if need.state is State.DONE and need.has_waited:
+                apart, need = self._was_another(need, now)
             if need.state is State.QUEUED:
                 need, changes = self._put_in(need, now)
             if need.state is not State.OPEN:
                 raise Conflict(f"{need.id} is {need.state}; it does not wait")
             self._makes_room(need, changes, now)
             changes |= {"followed_at": now, "has_waited": False}
+            if apart:
+                again = {
+                    k: getattr(need, k) for k in (*RUN_FIELDS, "program", "chosen")
+                }
+                changes = again | changes | {"apart": apart, "reserved": self._defs}
             need = self._registry.update_program_need(need.id, now, **changes)
         self.take_times(now)  # there may be one already
         return self._require(need.id, now)
+
+    def _was_another(
+        self, need: ProgramNeed, now: datetime
+    ) -> tuple[ProgramNeed, ProgramNeed]:
+        """The machine ran when it was this load's turn, and nobody had said that it was in.
+        It goes in only now, so somebody has washed something else. (That run as a need of
+        its own, this one as it waited before); nothing is written yet."""
+        defn = self._device(need.device)
+        run = self._new(
+            defn,
+            need.program,
+            need.source,
+            need.actual_start or need.ended_at,
+            ready_by=need.ready_by,
+            **{k: getattr(need, k) for k in RUN_FIELDS} | {"taken_out": True},
+        )
+        fresh = {k: ProgramNeed.model_fields[k].get_default() for k in RUN_FIELDS}
+        named = self._known(defn).get(need.announced_as)
+        if named:  # the meter has taken it for another program, too
+            named = self._program(defn, named.id)
+            fresh |= {"program": named, "chosen": True}
+        return run, need.model_copy(update=fresh | {"state": State.QUEUED})
 
     def take_times(self, now: datetime) -> None:
         """The times of those who do what flexd says, at the step their machine can be set

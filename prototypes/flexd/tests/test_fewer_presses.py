@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp.client import Client
 
+from flexd import journal
 from flexd.errors import Conflict, Invalid, Refused
 from flexd.transports.mcp_server import create_mcp
 from tests.conftest import make_demand
@@ -1400,3 +1401,220 @@ def test_urgent_is_somebody_at_the_machine(tmp_path):
     house.actions.go_first("washer")
     house.cycle()
     assert house.view_of("washer")["state"] == "set" and messages(house) == []
+
+
+# -- whose run was it: found in the week "like people" -------------------------------------
+
+
+def somebody_washes(house, at, minutes=45):
+    """Without a word, and the meter sees it: until ten minutes after the end."""
+    for minute in range(-25, minutes + 11):
+        house.now = at + minute * MINUTE
+        watts = 1800.0 if 0 <= minute < 10 else 200.0 if 10 <= minute < minutes else 1.0
+        house.actions.reading("washer", watts)
+        house.actions.tick()
+
+
+@pytest.mark.parametrize("waits", [0, 30])
+def test_it_is_in_after_a_run_that_was_somebody_elses(tmp_path, waits):
+    house = home(tmp_path)
+    loaded(house, "washer", program="quick")
+    mine, _ = house.actions.announce(
+        "washer",
+        source="page",
+        another=True,
+        load="mine",
+        program="cotton",
+        then="dryer",
+    )
+    house.report("running", "washer", source="page")
+    house.at(8)
+    house.report("done", "washer")
+    house.actions.taken_out("washer")
+    somebody_washes(house, local(9))
+    house.now += waits * MINUTE  # the meter knows the end after 20 minutes
+    house.actions.tick()
+    assert house.actions.need(mine["id"])["state"] == ("done" if waits else "running")
+
+    need = house.actions.loaded(mine["id"], source="page")
+    assert (need["state"], need["load"]) == ("open", "mine")
+    assert need["requirement"]["program"] == "cotton" and need["take"]
+    house.cycle()
+    need, dryer = house.actions.need(mine["id"]), house.view_of("dryer")
+    assert need["state"] == "set" and need["ready_at"] > house.devices.iso(house.now)
+    assert dryer["after"] == mine["id"]
+    assert dryer["start_at"] is None or dryer["start_at"] >= need["ready_at"]
+    # the other run is kept, and it is out of the machine
+    runs = [n for n in house.registry.program_needs(house.now) if n.actual_start]
+    assert [n.state for n in runs] == ["done", "done"] and full(house) is None
+
+
+def test_it_is_in_said_twice_is_one_load(tmp_path):
+    house = home(tmp_path)
+    loaded(house, "washer", program="quick")
+    house.now += MINUTE
+    mine = another(house, "washer", program="quick")
+    house.report("running", "washer", source="page")
+    house.at(8)
+    house.report("done", "washer")
+    house.actions.loaded(mine, source="page")
+    house.report("running", mine, source="page")
+    for minutes in (1, 60):
+        house.now += minutes * MINUTE
+        with pytest.raises(Conflict):
+            house.actions.loaded(mine, source="page")
+
+
+@pytest.mark.parametrize("said", [{}, {"ready_by": "22:00"}])
+def test_the_dryer_is_not_too_late_before_there_is_washing(tmp_path, said):
+    house = home(tmp_path)
+    house.at(15)
+    house.actions.announce("washer", source="page", program="eco", then="dryer")
+    if said:  # unless somebody has said by when
+        house.actions.announce("dryer", source="page", **said)
+    house.at(20)  # nobody has started it, and the dryer could not be ready by 22:00
+    dryer = house.view_of("dryer")
+    assert dryer["state"] == ("missed" if said else "open")
+    house.report("running", "washer", source="page")
+    house.now = house.start("washer") + 211 * MINUTE  # 23:31
+    house.report("done", "washer")
+    house.cycle()
+    dryer = house.view_of("dryer")
+    assert dryer["state"] == ("missed" if said else "open")
+    assert said or local(6, day=7).isoformat() <= dryer["start_at"]
+
+
+def taken_for_mine(house, **wishes):
+    """A load that waits for the washer, and its meter took somebody else's run for it."""
+    loaded(house, "washer", program="quick")
+    more = {"another": True, "load": "mine", "program": "cotton"} | wishes
+    mine, _ = house.actions.announce("washer", source="page", **more)
+    house.report("running", "washer", source="page")
+    house.at(8)
+    house.report("done", "washer")
+    house.actions.taken_out("washer")
+    somebody_washes(house, local(9))
+    house.now += 30 * MINUTE
+    house.actions.tick()
+    assert house.actions.need(mine["id"])["state"] == "done"
+    return mine["id"]
+
+
+def stored(house):
+    return house.registry.program_needs(house.now)
+
+
+def test_not_while_the_machine_draws_power(tmp_path):
+    house = home(tmp_path)
+    mine = taken_for_mine(house)
+    for minute in range(12):  # the next one, and it runs
+        house.now += MINUTE
+        house.actions.reading("washer", 1800.0)
+        house.actions.tick()
+    before = stored(house)
+    with pytest.raises(Conflict, match="runs"):
+        house.actions.loaded(mine, source="page")
+    assert stored(house) == before
+
+
+def test_all_of_it_or_nothing(tmp_path, monkeypatch):
+    house = home(tmp_path, WASHER, DRYER, DISHWASHER, max_demands=2)
+    mine = taken_for_mine(house)
+    monkeypatch.setattr("flexd.registry.MAX_ENDED", 2)  # and it is the oldest of them
+    before = stored(house)
+    for name in ("dryer", "dishwasher"):
+        house.announce(name)
+    with pytest.raises(Conflict):
+        house.actions.loaded(mine, source="page")
+    assert len(stored(house)) == len(before) + 2
+    house.report("cancel", "dryer")
+    house.actions.loaded(mine, source="page")
+    assert house.actions.need(mine)["state"] == "open"
+
+
+def test_a_program_that_is_gone_since(tmp_path):
+    house = home(tmp_path, WASHER, DRYER)
+    mine = taken_for_mine(house)
+    need = house.registry.program_needs(house.now)
+    (need,) = [n for n in need if n.id == mine]
+    house.registry.update_program_need(mine, house.now, announced_as="gone")
+    before = stored(house)
+    house.actions.loaded(mine, source="page")
+    assert len(stored(house)) == len(before) + 1
+    assert house.actions.need(mine)["state"] == "open"
+
+
+def test_taking_that_press_back(tmp_path):
+    house = home(tmp_path)
+    loaded(house, "washer", program="quick")
+    more = {"another": True, "load": "mine", "program": "cotton"}
+    mine, _ = house.actions.announce("washer", source="page", **more)
+    house.report("running", "washer", source="page")
+    house.at(8)
+    house.report("done", "washer")
+    somebody_washes(house, local(9))
+    with journal.pressing("mine"):
+        house.actions.loaded(mine["id"], source="page")
+    house.actions.undo("mine")
+    # the machine rests, and its meter has said so
+    assert house.actions.need(mine["id"])["state"] == "done"
+
+
+def test_the_washing_of_somebody_else_goes_into_the_dryer(tmp_path):
+    house = home(tmp_path)
+    mine = taken_for_mine(house, then="dryer")
+    house.actions.loaded(mine, source="page", moved_over=True)
+    dryer = house.view_of("dryer")
+    assert (dryer["state"], dryer["after"]) == ("open", mine)
+
+
+def test_nobody_looked_for_a_long_time(tmp_path):
+    house = home(tmp_path)
+    loaded(house, "washer", program="quick")
+    mine = house.actions.announce(
+        "washer", source="page", another=True, program="cotton"
+    )[0]["id"]
+    house.report("running", "washer", source="page")
+    house.at(8)
+    house.report("done", "washer")
+    house.actions.announce("dryer", source="page", after=mine)
+    house.now = local(23, day=8)
+    states = {n.id: n.state for n in stored(house)}
+    assert states[mine] == "open" and house.view_of("dryer")["state"] == "open"
+
+
+def test_a_meter_that_is_silent_for_some_minutes(tmp_path):
+    house = home(tmp_path)
+    mine = taken_for_mine(house)
+    for _ in range(12):
+        house.now += MINUTE
+        house.actions.reading("washer", 1800.0)
+        house.actions.tick()
+    house.now += 6 * MINUTE  # nothing comes, and it is not over for that
+    with pytest.raises(Conflict, match="runs"):
+        house.actions.loaded(mine, source="page")
+
+
+def test_taking_back_makes_no_circle(tmp_path):
+    house = home(tmp_path, *(quarter(n) for n in "abc"))
+    for name in "bc":
+        house.announce(name, ready_by="10:00")
+    house.actions.announce("a", source="page", after="b", ready_by="11:00")
+    with journal.pressing("mine"):
+        house.actions.announce("a", source="page", after="c")
+    house.actions.announce("b", source="page", after="a")
+    with pytest.raises(Conflict):
+        house.actions.undo("mine")
+    house.at(20)
+    assert stored(house)
+
+
+def test_a_file_with_a_circle_is_read(tmp_path):
+    house = home(tmp_path, *(quarter(n) for n in "ab"))
+    for name in "ab":
+        house.announce(name)
+    a, b = (house.view_of(n)["id"] for n in "ab")
+    house.registry.update_program_need(a, house.now, after=b, said=[])
+    house.registry.update_program_need(b, house.now, after=a, said=[])
+    house.now += 48 * HOUR
+    assert stored(house) is not None

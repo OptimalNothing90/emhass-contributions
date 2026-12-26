@@ -750,9 +750,18 @@ class Actions:
         says. `moved_over`: what was in there before goes on in the next machine at the
         same moment, washing in the dryer."""
         now = self.clock()
-        device = self.devices.find(need, now).device
-        before = moved_over and self.devices.full(now).get(device)
-        then = before and follower_of(self.registry.program_needs(now), before.id)
+        found = self.devices.find(need, now)
+        with self._meters.at_rest(found.device, now) as end_run:
+            # a run its meter took for this load
+            if found.has_waited and end_run and end_run.need == found.id:
+                with journal.follows():  # its meter knew already
+                    end_run(now)
+        if self._meters.draws(found.device):
+            raise Conflict(f"{found.device} runs, says its meter")
+        before = moved_over and self.devices.full(now).get(found.device)
+        then = None
+        if before and before.id != found.id:  # else it was somebody else's washing
+            then = follower_of(self.registry.program_needs(now), before.id)
         self.devices.loaded(need, now=now)  # refused, or all of it
         if then:
             self.running(then.id, source=source)

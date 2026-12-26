@@ -86,6 +86,8 @@ Never let such a socket switch the machine.
 - **Two loads one after the other** are two runs when somebody announces the second one after five minutes of rest. Without a word, a new
   heating phase after five minutes begins the next run when the one before was a whole program that flexd knows, and no longer one
   can still be under way. Else they look like one, up to 20 minutes of rest.
+- **Whose run it was:** a run that nobody has announced goes to the load whose turn it is. When its owner says "it is in" only later, the run was
+  somebody else's: it gets an entry of its own, and the load is planned as if nothing had run. While the machine draws power, "it is in" is refused.
 - **Whole runs are kept** (the last five per program, in `learned.json`), unless somebody called them off or they lasted longer than a
   day. Runs of about the same length, energy and course are one program: 10 % or 10 minutes, 15 % or 50 Wh, and never more
   than 20 % or 50 Wh apart in what they have drawn until the same moment. The typical course is that of a real run, the one with the

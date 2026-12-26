@@ -120,6 +120,17 @@ class Meters:
             end = functools.partial(self._cut, device, watched)
             yield EndRun(watched.need, end) if rests else None
 
+    def draws(self, device: str) -> bool:
+        """Does a run draw power, as far as its meter knows? The last reading holds as long
+        as for the end of a run; not when it has been on for longer than any program."""
+        with self._lock:
+            watched = self._watched.get(device)
+        if watched is None:
+            return False
+        with watched.lock:
+            meter = watched.meter
+            return meter.is_running and meter.is_on and not meter.endless
+
     def _cut(
         self, device: str, watched: _Watched, now: datetime, at: datetime | None = None
     ) -> Run | None:

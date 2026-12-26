@@ -87,7 +87,7 @@ Not checked: real machines, chargers, meters, phones; a Raspberry Pi; a real fam
 ### After the merge
 
 **Missing at the merge:** the week "like people" (they forget, press late, and choose their own hour). It had been started and was stopped before it
-was done, and the Outcome did not say so. It follows on the common state with W3.
+was done, and the Outcome did not say so. Its result, on the common state with W3, is under "The week like people".
 
 **The late dishwashers** (2026-12-26). Dishes dry at the end with 10 to 20 W, and a meter takes any moment of that for the end: 3 h or 3.5 h of 4 h.
 All four late loads of both seeds were that.
@@ -100,3 +100,38 @@ All four late loads of both seeds were that.
 Checked: suite 1832 passed, `E2E OK`, `DAY OK`, real EMHASS 10 passed. `gpt-6.3-astra` in three rounds, the third because the second found a pause
 in the heating that would have passed as the end. The last correction gives the decision "is it over" back its old form; it has a test and was not reviewed again.
 Left: the run itself is still reported as done when the power is gone, up to an hour before the dishes are dry.
+
+### The week "like people" (2026-12-26)
+
+Against EMHASS `v0.21.0`, seeds 1 and 2, with W3. W1 was measured again with the same people: until now what somebody forgets or does wrong came from
+one row of random numbers and changed with every press; now it belongs to the load. The simulated clock also went back an hour at the clock change.
+
+| | W1, no meter | now, no meter | now, with a power meter |
+|---|---|---|---|
+| Loads run | 55, 55 | 55, 55 | 55, 55 |
+| Ready in time | 52 of 53, 50 of 51 | **52 of 53, 49 of 50** | 52 of 53, 49 of 50 |
+| Presses a day | 13.1, 11.9 | 8.4, 9.1 | 7.9, 8.0 |
+| Washing wet for over an hour | 1, 3 | 0, 2 | 0, 2 |
+| Dryers at night | 2, 1 | 3, 2 | 3, 0 |
+| Messages, busiest day | none | 4, 3 | 4, 3 |
+
+No worse than W1 on these two. **On eight seeds** (455 loads, with the stand-in for EMHASS) all loads run, and 409 of 426 are in time, with W1 416. That is worse, and this is why:
+
+- With W1 many dishwashers started at once in the evening, past flexd, which believed the machine still full. Now people follow it into the night.
+- Whoever does what flexd says is late less often: 1 load, with W1 3. Those who named another program than they started (5, with W1 1) or forgot
+  the start for hours (5, with W1 3) are late more often, because their run is planned closer to its time.
+- For that: 9.3 presses a day instead of 12.8, washing wet for over an hour 11 times instead of 25, and three times the saving.
+
+A reserve before "ready by" for runs at night would help those who err. It costs those who do not, so it is a decision and no fix.
+
+**Two defects it found**, both fixed with tests:
+
+- With a meter: somebody washes something without a word, and flexd took that run for the load whose turn it was. Its owner was refused at "it is in",
+  and its dryer was to start before there was washing. What the person says counts now, and the run gets an entry of its own.
+- A dryer announced with its washing ("then into the dryer") was missed when the washing began late, before there was anything to dry.
+
+Checked: suite 1932 passed, `E2E OK`, `DAY OK`, real EMHASS 10 passed, `flexd-stand-ha OK`, `flexd-stand-node-red OK`. `gpt-6.3-astra` in two rounds: 7 findings
+(two severe) and 2 (both severe), all reproduced first. The last two fixes were not reviewed again.
+The weeks without a meter ran before these review fixes; the eight seeds gave the same numbers before and after.
+
+Left: a load that nobody ever reports (its owner uses the machine without a word) stays in the queue until somebody cancels it.
