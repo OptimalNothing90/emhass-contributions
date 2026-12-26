@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 RETRY_S = 10.0
 UNDER_WAY = ("running", "unconfirmed", "set")
 DEVICE_LEAVES = ("program", "start_at", "latest_start", "waits_for")
+QUEUED = ("id", "load", "program", "expected_start")
 
 
 def _json_object(payload: str) -> dict:
@@ -53,7 +54,7 @@ class MqttBridge:
         self._timer: asyncio.Task | None = None
         self._state: str | None = None  # the state word last sent
         self._devices: dict[tuple[str, str], str] = {}  # what was last sent
-        self._under_way: dict[str, str] = {}  # device -> the run whose end is news
+        self._under_way: dict[str, str] = {}  # the runs whose end is news -> device
 
     # -- intake ---------------------------------------------------------------
     async def handle_message(self, topic: str, payload: str) -> None:
@@ -134,6 +135,9 @@ class MqttBridge:
         data = _json_object(given) if given.startswith("{") else {"start": given}
         self._actions.set_start(device, **SetStart(**data).model_dump())
 
+    async def _first(self, source: str, need: str, payload: str) -> None:
+        self._actions.go_first(need)
+
     async def _running(self, source: str, device: str, payload: str) -> None:
         body = Running(**(_json_object(payload or "{}") | {"source": source}))
         self._actions.running(device, **body.model_dump())
@@ -157,6 +161,7 @@ class MqttBridge:
         ("devices", "announce"): _announce,
         ("devices", "set"): _set_start,
         ("devices", "running"): _running,
+        ("devices", "first"): _first,
         ("devices", "done"): _done,
         ("devices", "cancel"): _cancel,
     }
@@ -268,13 +273,22 @@ class MqttBridge:
             leaves = {"phase": need["phase"] if need else "none"}
             leaves |= {k: need and need[k] for k in DEVICE_LEAVES}
             leaves["need"] = need and json.dumps(need)
+            leaves["queue"] = json.dumps(
+                [{k: n[k] for k in QUEUED} for n in device["queue"]]
+            )
             values |= {(device["id"], leaf): v or "" for leaf, v in leaves.items()}
             if need and need["phase"] in UNDER_WAY:
-                self._under_way[device["id"]] = need["id"]
-            elif need and need["phase"] == "done":
-                # its time may have been up before somebody said so
-                if self._under_way.pop(device["id"], None) == need["id"]:
-                    await self._say_done(device["id"], need)
+                self._under_way[need["id"]] = device["id"]
+        for run, device in list(self._under_way.items()):
+            try:
+                need = self._actions.need(run)
+            except Unknown:
+                need = None
+            if need and need["state"] == "done":
+                await self._say_done(device, need)
+            # its time may be up before somebody says so, and the next one has its turn
+            if not need or need["state"] in ("done", "cancelled"):
+                del self._under_way[run]
         gone = dict.fromkeys(self._devices.keys() - values.keys(), "")
         for (name, leaf), value in (values | gone).items():
             if self._devices.get((name, leaf)) != value:
@@ -291,7 +305,7 @@ class MqttBridge:
 
     async def _clear_unknown(self, name: str) -> None:
         if name not in {d["id"] for d in self._actions.list_devices()}:
-            for leaf in ("phase", *DEVICE_LEAVES, "need"):
+            for leaf in ("phase", *DEVICE_LEAVES, "need", "queue"):
                 topic = f"{self._base}/plan/devices/{name}/{leaf}"
                 await self._client.publish(topic, "", retain=True)
 

@@ -118,6 +118,7 @@ class Flexd:
                 for g in cfg.power_groups
             ),
             min_saving=cfg.min_saving,
+            worth_waiting=cfg.worth_waiting,
             schedule=Schedule.from_json(view.schedule),
         )
         provider = cfg.runtime_params_provider and RuntimeParamsProvider(
@@ -161,6 +162,7 @@ class Flexd:
                 reserved={d.id for d in (*cfg.standing_demands, *cfg.templates)},
                 default_ttl_s=cfg.default_ttl_s,
                 deadline_rules=cfg.deadline_rules,
+                at_home=cfg.at_home,
                 planner=planner,
                 on_change=self.scheduler.notify_change,
                 learned=Learned(cfg.data_dir / "learned.json"),

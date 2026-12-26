@@ -129,7 +129,7 @@ def test_a_run_reported_late_is_confirmed_with_a_full_history(tmp_path, monkeypa
         house.at(7, 0, second=10 * k)
         house.report("running", "c", source="home")
         house.report("done", "c")
-    house.report("running", "a", source="home", started_at=local(5).isoformat())
+    house.report("running", "a", source="home", started_at=local(5))
     assert house.view_of("a")["state"] == "probably-done"
 
 

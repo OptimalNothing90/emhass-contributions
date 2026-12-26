@@ -69,6 +69,8 @@ class Announce(BaseModel):
     # the device or need whose load it takes over, for example the washing machine
     after: str | None = None
     transfer_min: float | None = None  # 15 when left out
+    load: str | None = None  # what is in it: "sports kit"
+    another: bool = False  # one more load, which waits until the machine is free
 
 
 class AnnounceAndWait(Announce):
@@ -287,6 +289,11 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     @app.post("/api/v1/needs/{need}/running")
     def running(need: str, body: Running):
         return actions.running(need, **body.model_dump())
+
+    @app.post("/api/v1/needs/{need}/first")
+    def go_first(need: str):
+        """This load before the others that wait for the machine."""
+        return actions.go_first(need)
 
     @app.post("/api/v1/needs/{need}/done")
     def done(need: str):

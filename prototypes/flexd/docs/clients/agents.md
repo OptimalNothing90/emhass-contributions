@@ -16,13 +16,16 @@ the machines. flexd and you switch nothing.** Never cut the power of a dishwashe
 Some machines are only watched: people start them by hand, never announce them. For any machine with a power
 meter, `overview` says while it runs which program it probably is, when it is ready, and what else is possible.
 
-States of a need: `open` (waits for a decision), `set` (a time was taken), `running`, `done`, `cancelled`, `missed`
+States of a need: `queued` (another load comes first), `open` (waits for a decision), `set` (a time was taken), `running`, `done`, `cancelled`, `missed`
 (the last moment has passed). `probably-done`: its time is up and nobody has said more. `unconfirmed`: a time was taken and
 nobody has said that the machine was started. Say it like that, never "done".
 
 - A suggested time can still move until it is taken. Read it again before you act on it.
 - A dryer that takes over a washing machine's load is announced `after` it, at any time, also before the washing is
   done. Its start then holds only if the washing is done by then and somebody has moved it over.
+- Several loads for one machine: announce each, the later ones with `another` and a short `load` name. They are `queued` and get their
+  time when the machine is free; what they say before is an estimate. "The sports kit first": `go_first` with its `need`.
+- flexd says "now" when waiting saves next to nothing, or when another load waits. Pass that on; do not talk people into waiting.
 - Announcing a machine that still waits once more changes its program and times to what you say this time. Once somebody
   has taken a time or it runs, nothing changes, and the answer says so. Ask for the program when the person did not name one and the device has several.
 - Does it not matter which program? Announce with the program `any`: flexd picks one for a full load, together with the
@@ -66,6 +69,7 @@ A client that only starts programs gets `flexd-mcp`, which passes everything on:
 |---|---|
 | `overview` | devices, needs with times, cars with goal and plan, the house at this moment, whether planning works |
 | `announce` | the machine is loaded; waits for the plan and answers with program and time. `"program": "any"` lets flexd pick both |
+| `go_first` | one of the loads that wait for a machine comes before the others |
 | `take_time` | the person has decided on a start; answers with the other machines' times too |
 | `report` | it runs, or it has finished |
 | `cancel` | not today |

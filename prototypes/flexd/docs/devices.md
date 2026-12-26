@@ -158,7 +158,7 @@ knows the end.
 
 | What happens | Call |
 |---|---|
-| The machine is loaded | `POST /api/v1/devices/dishwasher/announce` with `{"source": "agent"}`. Optional: `program` ([`any`](#any-program) for flexd's choice), `ready_by`, `not_before`, [`after`](#one-after-the-other) |
+| The machine is loaded | `POST /api/v1/devices/dishwasher/announce` with `{"source": "agent"}`. Optional: `program` ([`any`](#any-program) for flexd's choice), `ready_by`, `not_before`, [`after`](#one-after-the-other), [`another` and `load`](#several-loads) |
 | Somebody has taken a time, for example as the machine's own delay | `POST /api/v1/needs/dishwasher/set` with `{"start": "02:15"}`, `"suggested"` or `"now"`. `program` when it is another one than suggested |
 | It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at`, and `program` when it is another one |
 | It has finished | `POST /api/v1/needs/dishwasher/done` |
@@ -186,6 +186,7 @@ are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer alwa
 
 | State | Meaning |
 |---|---|
+| `queued` | another load is before it, see [Several loads](#several-loads) |
 | `open` | waits for somebody to take a time |
 | `set` | a time was taken. When it has come and nobody reported, `execution_unknown` is true: the machine probably runs, flexd does not know |
 | `running` | reported. For the plan it ends by itself after the program's duration |
@@ -208,6 +209,50 @@ is the same run, also up to half an hour after its time was up; after `done` it 
 /api/v1/needs/dishwasher?delay_step_min=60` adds `delay_min`, the delay to set on a machine whose button counts in
 hours: the nearest step that is not too late and leaves everything else where it is planned, `null` when there is none.
 `set` takes it as `{"in_min": 180}`.
+
+## Several loads
+
+Three loads on a Saturday and one machine: announce each one, the later ones with `another`.
+
+```json
+{"source": "agent", "another": true, "load": "sports kit", "program": "quick"}
+```
+
+- A load that has to wait is `queued`. `expected_start` is an estimate, and `start_at` stays empty so that nothing starts by it: after the loads before it, with a quarter of an hour to change them. It gets
+  its real time when the machine is free, and its "ready by" from the rule for that hour, unless you have said one.
+- **The machine does not wait for a cheap hour while another load waits for it.** Its suggestion is as soon as possible. When its timer is
+  set already, the need says `better_now`: whoever adds the load stands beside the machine.
+- `POST /api/v1/needs/<id>/first` puts a load before the others, also before one that is suggested and that nobody has decided on.
+- Starting or setting one that waits means that it is in the machine. A load that ran before it is then done; one that had not begun goes back.
+- Nobody has to say that a load is done for the next one to get its turn; the time of the program is enough. A late "done" by the name of
+  the machine is about the load that ran. A load whose turn comes at night
+  is still there in the morning, with a new time. Cancel it when it was washed elsewhere.
+- For the dryer, `after` can name a load that is not washed yet, by the id of its need. With the name of the machine it means its last load that
+  no other one waits for.
+- `need` of a machine is the load in it, or the first one that waits when it is empty: a dryer whose washing is not washed yet. The others
+  are in `queue`, at most ten. Pressing "one more load" twice within five seconds is one load.
+
+## Somebody has to take it out
+
+Washing that ends at noon in an empty house lies wet until the evening. So it ends when somebody is there and awake, or up to three quarters of an hour before:
+
+```yaml
+at_home: ["mon-fri 06:30-08:00", "mon-fri 16:00-22:00", "sat,sun 08:00-22:00"]
+```
+
+- Without `at_home` washing ends between 05:15 and 22:00, and is not left for the night when it can be done today, however cheap the night is.
+  A dryer keeps to its quiet times.
+- With `at_home` a dryer runs only while somebody is there. That comes on top of its quiet times.
+- The dishwasher may use the night and the empty house.
+- A `ready_by` that you say yourself counts more: washing for 23:00 is ready at 23:00. When only the rule of the house leaves no time, the next hour
+  counts at which somebody is there, up to a week ahead.
+- `attended` at a device says otherwise: `end`, `run` or `no`. A machine without a `type` has `no`.
+
+## Waiting has to be worth it
+
+flexd suggests to start at once unless waiting saves the house more than `worth_waiting` (default 0.05, in the currency of your prices).
+`waiting_saves` in the need says how much it is. A machine that takes over a load (`after`) starts as soon as the load is ready, whatever that costs. With `worth_waiting: 0` every
+cent counts, and only another load that waits makes a machine hurry.
 
 ## Any program
 
@@ -309,12 +354,14 @@ Of these machines only one runs at a time, from its start to its end, to the min
 
 | Topic | Payload |
 |---|---|
-| `flexd/devices/<source>/dishwasher/announce` | empty, or JSON with `program`, `ready_by`, `not_before`, `after`, `transfer_min` |
+| `flexd/devices/<source>/dishwasher/announce` | empty, or JSON with `program`, `ready_by`, `not_before`, `after`, `transfer_min`, `load`, `another` |
 | `flexd/devices/<source>/dishwasher/set` | the time: `02:15`, ISO 8601 or `now`; or `{"start": "02:15", "program": "eco"}` |
 | `flexd/devices/<source>/dishwasher/running` | empty, or JSON with `started_at`, `program` |
 | `flexd/devices/<source>/dishwasher/done`, `.../cancel` | empty |
 | `flexd/devices/<source>/dishwasher/error` | from flexd: why it refused |
 | `flexd/plan/devices/dishwasher/phase`, `.../program`, `.../start_at`, `.../latest_start`, `.../waits_for` | from flexd, retained. `phase` is `none` without a need |
+| `flexd/plan/devices/washer/queue` | from flexd, retained: the loads that wait, as a JSON list |
+| `flexd/devices/<source>/<need>/first` | empty: this load before the others that wait, by the id of its need |
 | `flexd/plan/devices/dishwasher/event` | from flexd, not retained: `{"event": "done", ...}` once, when it is known that a run has finished |
 | `flexd/plan/devices/dishwasher/need` | from flexd, retained: the newest need as JSON, as in REST |
 
@@ -327,7 +374,8 @@ For clients such as Loxone, always about the newest need of the device:
 
 | Call | Answer |
 |---|---|
-| `POST /simple/devices/dishwasher/announce?source=loxone`, for the dryer with `&after=washer` | `1` |
+| `POST /simple/devices/dishwasher/announce?source=loxone`, for the dryer with `&after=washer`, for one more load with `&another=true&load=towels` | `1` |
+| `POST /simple/needs/<need>/first`: this load before the others that wait | `1` |
 | `POST .../set?start=02:15` or `?start=suggested`, `POST .../done`, `POST .../cancel` | `1` |
 | `POST .../running?source=loxone` | `1`, or `late` when it will not be ready in time |
 | `GET .../state` | a state from above, or `none` |

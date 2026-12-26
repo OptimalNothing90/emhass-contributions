@@ -52,6 +52,10 @@ TYPE_TIMES: dict[str, dict] = {
     }
 }
 
+# What somebody has to be there for, awake: a dryer's whole "run", or the "end" of a program
+# whose load does not keep. DeviceDefinition.attended is the device's own.
+ATTENDED = {"dryer": "run", "washing-machine": "end"}
+
 # Quiet times that are there for safety, and what to tell somebody who removes them.
 SAFETY = {
     "dryer": "Dryers can catch fire, and at night nobody notices: insurers and fire "

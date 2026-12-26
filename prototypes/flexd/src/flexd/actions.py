@@ -262,7 +262,7 @@ class Actions:
 
         def planning() -> bool:
             now = self.clock()
-            house = self.registry.program_needs(now)
+            house = self.registry.snapshot(now).live
             needs = self.devices.describe_all(house, now)
             return any(
                 n["phase"] == PLANNING and need in (None, n["id"]) for n in needs
@@ -560,6 +560,10 @@ class Actions:
             started_at=since,
             program=program,
         )
+
+    def go_first(self, need: str) -> dict:
+        """Before the other loads that wait for its machine."""
+        return self._report(self.devices.go_first, need)
 
     def done(self, need: str) -> dict:
         return self._report(self.devices.done, need)

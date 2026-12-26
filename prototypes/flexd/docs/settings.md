@@ -29,6 +29,8 @@ your time zone. Put them into `flexd.yaml` or into the environment, which wins.
 | `mqtt.protocol` | `3.1.1` | `5` lets the broker drop a retained setpoint when its time is over; needs Mosquitto 1.6 or later | `FLEXD_MQTT_PROTOCOL` |
 | `deadline_rules` | 05:00-14:00 by 18:00; 14:00-05:00 by 06:30 | Ready by when, for machines without rules of their own | - |
 | `min_saving` | `0.02` currency of the prices | Shown start times stay until others save the house more than this | `FLEXD_MIN_SAVING` |
+| `worth_waiting` | `0.05` currency of the prices | A machine is suggested to start at once unless waiting saves the house this much | `FLEXD_WORTH_WAITING` |
+| `at_home` | - | When somebody is usually at home and awake, like `06:30-22:00` or `mon-fri 16:00-22:00`: washing ends then, a dryer runs only then. When empty, washing ends between 05:15 and 22:00, and a dryer keeps to its quiet times | - |
 | `cycle_offset_s` | `5.0` s | flexd plans this long after each step begins | `FLEXD_CYCLE_OFFSET_S` |
 | `planning_budget_s` | `300.0` s | What one cycle may take, all its calculations | `FLEXD_PLANNING_BUDGET_S` |
 | `stale_after_cycles` | `2` steps | A plan may be used for this long when no newer one comes | `FLEXD_STALE_AFTER_CYCLES` |

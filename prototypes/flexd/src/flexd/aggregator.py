@@ -106,12 +106,26 @@ class Sequence:
     def end(self) -> int:
         return self.starts[-1] + len(self.powers)
 
+    @property
+    def _free(self) -> set[int]:
+        """The steps it may run in."""
+        return {k + i for k in self.starts for i in range(len(self.powers))}
+
     def mask(self, steps: int) -> list[int] | None:
         """1 where it may run. None when nothing in its window is forbidden."""
-        free = {k + i for k in self.starts for i in range(len(self.powers))}
+        free = self._free
         if len(free) == self.end - self.starts[0]:
             return None
         return [int(k in free) for k in range(steps)]
+
+    @property
+    def as_sent(self) -> "Sequence":
+        """With every start that its window and mask let through: they know where it may
+        run, and not where it may end."""
+        free = self._free
+        span = range(self.starts[0], self.starts[-1] + 1)
+        runs = (range(k, k + len(self.powers)) for k in span)
+        return replace(self, starts=tuple(r[0] for r in runs if free.issuperset(r)))
 
 
 @dataclass(frozen=True)

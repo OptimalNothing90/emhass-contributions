@@ -1069,3 +1069,64 @@ def test_an_old_card_does_not_call_off_the_next_load(browser, tmp_path):
         page.locator("#washer-did_not_run").click()
         page.locator("#washer-not_today").wait_for()
         assert house.view_of("washer")["state"] == "open"
+
+
+# -- a washing day -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("language, width", [("en", 1200), ("de", 320)])
+def test_a_washing_day(browser, tmp_path, language, width):
+    washer = {"type": "washing-machine", "id": "washer", "name": "Washer"}
+    dryer = {"type": "dryer", "id": "dryer", "name": "Dryer"}
+    house = House(tmp_path, [washer, dryer], worth_waiting=0.10)
+    german = language == "de"
+
+    def said(en, de):
+        return de if german else en
+
+    more = said("One more load", "Noch eine Ladung")
+    add = said("Add this load", "Diese Ladung dazu")
+    what = said("What is it", "Was ist es")
+    with visit(browser, house, language=language, width=width) as page:
+        first = card(page, "Washer")
+        first.get_by_role("button", name=said("It is loaded", "Ist beladen")).click()
+        for load in (MARKUP, "sports kit"):
+            if not first.get_by_label(what).is_visible():
+                first.get_by_text(more).click()
+            first.get_by_label(what).fill(load)
+            first.get_by_role("button", name=add).click()
+            first.get_by_text(re.compile(re.escape(load))).wait_for()
+        queue = first.locator("ol.queue li")
+        assert queue.count() == 2
+        kit = queue.filter(has_text="sports kit")
+        kit.get_by_role("button", name=said("This one first", "Diese zuerst")).click()
+        first.get_by_role("heading", name=re.compile("sports kit")).wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        # the dryer takes over a load that is not washed yet
+        second = card(page, "Dryer")
+        after = second.get_by_label(
+            said("Takes over the load of", "Übernimmt die Ladung")
+        )
+        after.select_option(label=f"Washer: {MARKUP}")
+        second.get_by_role("button", name=said("It is loaded", "Ist beladen")).click()
+        second.get_by_text(said("waits its turn", "kommt noch dran")).wait_for()
+
+
+def test_a_timer_is_cut_short_for_the_next_load(browser, tmp_path):
+    house = House(tmp_path, [{"type": "washing-machine", "id": "washer"}])
+    house.announce("washer", program="cotton")
+    house.report("set", "washer", start="11:00")
+    with visit(browser, house) as page:
+        washer = card(page, "washer")
+        assert washer.get_by_text("Better start this one now").count() == 0
+        washer.get_by_text("One more load").click()
+        washer.get_by_role("button", name="Add this load").click()
+        washer.get_by_text("Better start this one now").wait_for()
+
+
+def test_what_waiting_saves(browser, tmp_path):
+    house = House(tmp_path, [{"type": "dishwasher"}], worth_waiting=0.05)
+    with visit(browser, house) as page:
+        dishwasher = card(page, "dishwasher")
+        dishwasher.get_by_role("button", name="It is loaded").click()
+        dishwasher.get_by_text(re.compile("Waiting saves about 0")).wait_for()

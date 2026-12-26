@@ -6,6 +6,22 @@ soon as 0.1.0 writes its files. Going back from 0.3.0 to 0.2.0 loses demands wit
 the page or by an agent; enter them again. The same goes for machines that wait
 or run; announce them again. Remove `any_programs` from saved devices first: 0.2.0 skips such a device, and forgets it as soon as it saves
 another one.
+Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
+`worth_waiting` out of `flexd.yaml`.
+
+## 0.4.0
+
+First the washing gets done, then flexd saves. In a simulated week with 55 loads, following flexd 0.2.0 left 13 to 17 of them unwashed; now
+all of them run.
+
+- **Several loads per machine** ([guide](docs/devices.md#several-loads)): "one more load" on the page, `another` and `load` over REST, MQTT,
+  the simple API and for agents. New state `queued`, `queue` at every device, `POST /api/v1/needs/<id>/first`.
+- **What behaves differently without any new setting:**
+  - Waiting has to save 0.05, else the suggestion is "now". `worth_waiting: 0` brings back the cheapest hour at any price.
+  - Washing machines (`type: washing-machine`) end between 05:15 and 22:00, and not in the night when today is possible. `attended: "no"` at the
+    device brings the night back.
+  - A machine that takes over a load (`after`) starts as soon as that is ready, and not hours later.
+- `at_home`: when somebody is there to take the washing out.
 
 ## 0.3.0 (2026-12-26)
 

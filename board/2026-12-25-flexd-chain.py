@@ -119,6 +119,11 @@ NOTES = {
         "`program: any` gets the cheaper of the programs its device allows, and when it "
         "is too late for one, the answer names those that still fit."
     ),
+    "W1": (
+        "The washing gets done, then flexd saves. Several loads per machine, no waiting "
+        "for a few cents, and washing ends when somebody can take it out. In the "
+        "simulated week all 55 loads run now, 38 to 42 with 0.2.0. For flexd 0.4.0."
+    ),
 }
 
 

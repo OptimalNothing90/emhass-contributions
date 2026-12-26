@@ -86,22 +86,27 @@ def parse_when(value: str, now: datetime, tz: ZoneInfo) -> datetime:
     return next_local(value, now, tz)
 
 
+def _occurrences(first: str, last: str, tz: ZoneInfo, since: datetime, until: datetime):
+    """(day, readings of its begin, readings of its end) of a daily window, around
+    [since, until)."""
+    day = since.astimezone(tz).date() - timedelta(days=1)
+    while day <= until.astimezone(tz).date():
+        ends = day + timedelta(days=last <= first)
+        yield day, _readings(day, first, tz), _readings(ends, last, tz)
+        day += timedelta(days=1)
+
+
 def quiet_blocks(
     windows: list[str], tz: ZoneInfo, since: datetime, until: datetime
 ) -> list[tuple[datetime, datetime]]:
     """Every occurrence of the daily windows that touches [since, until). Where the clock
     change moves an edge, the window takes the longer reading: quiet stays quiet."""
     blocks = []
-    for window in windows:
-        first, last = parse_window(window)
-        wraps = last < first
-        day = since.astimezone(tz).date() - timedelta(days=1)
-        while day <= until.astimezone(tz).date():
-            a = min(_readings(day, first, tz))
-            b = max(_readings(day + timedelta(days=wraps), last, tz))
+    for first, last in map(parse_window, windows):
+        for _, begins, ends in _occurrences(first, last, tz, since, until):
+            a, b = min(begins), max(ends)
             if a < until and b > since:
                 blocks.append((a, b))
-            day += timedelta(days=1)
     return blocks
 
 
@@ -109,22 +114,74 @@ def is_quiet(blocks, start: datetime, end: datetime) -> bool:
     return any(start < b and a < end for a, b in blocks)
 
 
-def latest_start(ready_by: datetime, duration: timedelta, blocks) -> datetime:
-    """`ready_by` minus the length, moved before every quiet window it would touch."""
-    start = ready_by - duration
-    for a, b in sorted(blocks, reverse=True):
-        if start < b and a < start + duration:
-            start = a - duration
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def parse_presence(value: str) -> tuple[set[int], str, str]:
+    """({0, 1, 2, 3, 4}, "06:30", "08:00") from "mon-fri 06:30-08:00"; every day when none
+    is named."""
+    days, _, window = value.strip().rpartition(" ")
+    found: set[int] = set()
+    for part in filter(None, days.lower().split(",")):
+        first, _, last = part.strip().partition("-")
+        if not {first, last or first} <= {*DAYS}:
+            raise Invalid(f"days must look like 'mon-fri' or 'sat,sun', got {days!r}")
+        a, b = DAYS.index(first), DAYS.index(last or first)
+        found |= {*range(a, b + 1)} if a <= b else {*range(a, 7), *range(b + 1)}
+    return found or {*range(7)}, *parse_window(window, whole_day=True)
+
+
+def absences(
+    present: list[str], tz: ZoneInfo, since: datetime, until: datetime
+) -> list[tuple[datetime, datetime]]:
+    """The times that touch [since, until) in which nobody is there or awake, each from its
+    real begin to its real end."""
+    there = []
+    # a weekly window comes back within two weeks, also when the clock change skips it once
+    far = timedelta(days=15)
+    for days, first, last in map(parse_presence, present):
+        for day, begins, ends in _occurrences(
+            first, last, tz, since - far, until + far
+        ):
+            a, b = max(begins), min(ends)
+            if day.weekday() in days and a < b:  # the clock change can skip it
+                there.append((a, b))
+    away, left = [], None
+    for a, b in sorted(there):
+        if left and left < a and left < until and a > since:
+            away.append((left, a))
+        left = max(left or b, b)
+    return away
+
+
+def _barred(duration: timedelta, blocks, unattended) -> list[tuple[datetime, datetime]]:
+    """Between which moments nothing of this length may start: it would touch a window in
+    `blocks`, or end in one of `unattended`."""
+    touching = [(a - duration, b) for a, b in blocks]
+    return touching + [(a - duration, b - duration) for a, b in unattended]
+
+
+def latest_start(
+    ready_by: datetime, duration: timedelta, blocks, unattended=()
+) -> datetime:
+    """`ready_by` minus the length, moved before every quiet window it would touch and out
+    of those in which it must not end."""
+    start, barred = ready_by - duration, _barred(duration, blocks, unattended)
+    for a, b in sorted(barred, key=lambda span: span[1], reverse=True):
+        if a < start < b:
+            start = a
     return start
 
 
-def earliest_start(opens: datetime, duration: timedelta, blocks) -> datetime:
-    """`opens`, moved behind every quiet window that it would touch."""
-    start = opens
-    for a, b in sorted(blocks):
-        if start < b and a < start + duration:
-            start = b
-    return start
+def earliest_start(
+    opens: datetime, duration: timedelta, blocks, unattended=()
+) -> datetime:
+    """`opens`, moved behind every quiet window it would touch and out of those in which it
+    must not end."""
+    for a, b in sorted(_barred(duration, blocks, unattended)):
+        if a < opens < b:
+            opens = b
+    return opens
 
 
 # -- the household's rules: announced in this part of the day, ready by that hour

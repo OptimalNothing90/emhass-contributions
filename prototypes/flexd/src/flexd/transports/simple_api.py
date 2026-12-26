@@ -100,6 +100,8 @@ def create_simple_router(actions: Actions) -> APIRouter:
         not_before: str | None = None,
         after: str | None = None,
         transfer_min: float | None = None,
+        load: str | None = None,
+        another: bool = False,
     ):
         _, new = actions.announce(
             device,
@@ -109,8 +111,16 @@ def create_simple_router(actions: Actions) -> APIRouter:
             not_before=not_before,
             after=after,
             transfer_min=transfer_min,
+            load=load,
+            another=another,
         )
         return PlainTextResponse("1", 201 if new else 200)
+
+    @router.post("/needs/{need}/first")
+    def go_first(need: str):
+        """A load that waits, by the id of its need: before the others."""
+        actions.go_first(need)
+        return "1"
 
     @router.post("/devices/{device}/set")
     def set_start(device: str, start: str, program: str | None = None):

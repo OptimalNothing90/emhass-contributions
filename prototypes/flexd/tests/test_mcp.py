@@ -25,7 +25,8 @@ from tests.test_joint import local
 
 DOCS = Path(__file__).parents[1] / "docs"
 TOKEN = "unit-test-token-of-a-house"
-WRITES = {"name_program", "plan_car", "announce", "take_time", "report", "save_device"}
+WRITES = {"name_program", "plan_car", "announce", "go_first", "take_time", "report"}
+WRITES |= {"save_device"}
 REMOVES = {"cancel", "remove_device"}
 READS = {"overview", "explain", "what_if", "choices"}
 
@@ -74,7 +75,7 @@ async def test_few_tools_and_each_says_whether_it_changes_something(tmp_path):
             t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tools
         ]
         # characters keep the test free of a tokenizer; 7,000 were 1,890 of o200k_base
-        assert len(json.dumps(listed)) < 8900
+        assert len(json.dumps(listed)) < 9600
         assert "switch nothing" in ask.client.instructions
 
 

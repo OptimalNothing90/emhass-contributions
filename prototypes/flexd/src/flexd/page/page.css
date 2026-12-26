@@ -54,11 +54,13 @@ button { cursor: pointer; }
 button.main { background: var(--button); border-color: var(--button); color: var(--on-button); font-weight: 600; }
 input[type=checkbox] { min-height: 0; width: 1.3rem; height: 1.3rem; }
 input[type=number] { width: 7rem; }
-label { display: inline-flex; flex-direction: column; gap: .15rem; font-size: .9rem; }
+label { display: inline-flex; flex-direction: column; gap: .15rem; font-size: .9rem; max-width: 100%; }
 label.check { flex-direction: row; align-items: center; gap: .5rem; margin-top: .5rem; }
 fieldset { border: 1px solid var(--line); border-radius: .5rem; margin: 1rem 0; padding: .3rem 1rem 1rem; min-width: 0; }
 :focus-visible { outline: 3px solid var(--button); outline-offset: 2px; }
 summary { cursor: pointer; padding: .5rem 0; }
+.queue { margin: 0; padding-left: 1.2rem; }
+.queue p { margin: .4rem 0 0; overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th { white-space: nowrap; }

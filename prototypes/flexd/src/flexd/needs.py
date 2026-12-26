@@ -22,7 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from flexd.localtime import is_quiet, latest_start, quiet_blocks
+from flexd.localtime import earliest_start, latest_start, quiet_blocks
 from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, on_grid
 
 MAX_DURATION_MIN = 24 * 60
@@ -107,6 +107,9 @@ class Program(BaseModel):
 
 
 class State(StrEnum):
+    QUEUED = (
+        "queued"  # another load is in the machine, or its washing is not washed yet
+    )
     OPEN = "open"  # waits for a choice
     SET = "set"  # the household has taken a time; reserved
     RUNNING = "running"  # an actual start was reported
@@ -128,6 +131,9 @@ class ProgramNeed(BaseModel):
     id: str = Field(pattern=ID_PATTERN)
     device: str = Field(pattern=ID_PATTERN)
     source: str = Field(pattern=ID_PATTERN)
+    load: str | None = Field(default=None, max_length=60)  # "sports kit"
+    has_waited: bool = False  # in the queue: nobody may be there when its turn comes
+    turn: int = 0  # in the queue of its device the lowest comes first, then the oldest
     program: Program
     chosen: bool = False  # somebody named the program, it is not just the usual one
     # the programs that will do, until the household has decided. While the need is open,
@@ -142,6 +148,8 @@ class ProgramNeed(BaseModel):
     transfer_min: float = Field(default=TRANSFER_MIN, ge=0, le=MAX_DURATION_MIN)
     # dated windows in which it must not run
     quiet: list[tuple[AwareDatetime, AwareDatetime]] = []
+    # and in which it must not end, because nobody would take the load out
+    unattended: list[tuple[AwareDatetime, AwareDatetime]] = []
     state: State = State.OPEN
     chosen_start: AwareDatetime | None = None
     actual_start: AwareDatetime | None = None
@@ -163,6 +171,8 @@ class ProgramNeed(BaseModel):
     # the device it waits for, until somebody has said that it is done
     waits_for: str | None = Field(default=None, exclude=True)
     blocked: str | None = Field(default=None, exclude=True)  # why it can never start
+    # another load waits for the machine: no hour is cheap enough to wait for
+    is_awaited: bool = Field(default=False, exclude=True)
     # when the next one in the chain needs it done; a wish, not a limit
     due: AwareDatetime | None = Field(default=None, exclude=True)
 
@@ -184,7 +194,7 @@ class ProgramNeed(BaseModel):
         missing = (
             (self.state is State.SET and self.chosen_start is None)
             or (self.state is State.RUNNING and self.actual_start is None)
-            or (not self.is_live and self.ended_at is None)
+            or (self.is_over and self.ended_at is None)
         )
         if missing:
             raise ValueError(f"need {self.id} is {self.state} without its time")
@@ -193,6 +203,15 @@ class ProgramNeed(BaseModel):
     @property
     def is_live(self) -> bool:
         return self.state in LIVE
+
+    @property
+    def is_over(self) -> bool:
+        return not self.is_live and self.state is not State.QUEUED
+
+    @property
+    def has_just_turned(self) -> bool:
+        """It is the next one, and nobody has said that it is in the machine."""
+        return self.has_waited and self.state is State.OPEN
 
     @property
     def is_fixed(self) -> bool:
@@ -226,6 +245,8 @@ class ProgramNeed(BaseModel):
             self.transfer,
             self.blocked,
             tuple(self.quiet),
+            tuple(self.unattended),
+            self.is_awaited,
             *(v.program.model_dump_json() for v in self.variants),
         )
 
@@ -248,7 +269,7 @@ class ProgramNeed(BaseModel):
     @property
     def latest_with_program(self) -> datetime | None:
         """latest_start with `program` and no other."""
-        latest = latest_start(self.ready_by, self.program.duration, self.quiet)
+        latest = self._latest_until(self.ready_by)
         if self.earliest is not None and latest < self.earliest:
             return None
         return latest
@@ -259,7 +280,17 @@ class ProgramNeed(BaseModel):
         if self.options:
             return max(v.latest_useful for v in self.variants)
         ready = min(self.ready_by, self.due or self.ready_by)
-        return latest_start(ready, self.program.duration, self.quiet)
+        return self._latest_until(ready)
+
+    def _latest_until(self, ready: datetime) -> datetime:
+        length = self.program.duration
+        return latest_start(ready, length, self.quiet, self.unattended)
+
+    def earliest_from(self, opens: datetime) -> datetime:
+        """The first moment at or after `opens` at which `program` may start."""
+        opens = max(opens, self.earliest or opens)
+        length = self.program.duration
+        return earliest_start(opens, length, self.quiet, self.unattended)
 
     def may_start(self, at: datetime) -> bool:
         """Would a run of `program` from `at` on be in time and outside every quiet
@@ -269,7 +300,7 @@ class ProgramNeed(BaseModel):
             self.blocked is None
             and latest is not None
             and earliest <= at <= latest
-            and not is_quiet(self.quiet, at, at + self.program.duration)
+            and self.earliest_from(at) == at
         )
 
     @property
@@ -326,6 +357,55 @@ def settle(need: ProgramNeed, now: datetime) -> ProgramNeed:
     return need
 
 
+def queue_of(needs: list[ProgramNeed]) -> list[ProgramNeed]:
+    """Those that wait for their machine, the next one first."""
+    waiting = [n for n in needs if n.state is State.QUEUED]
+    return sorted(waiting, key=lambda n: (n.turn, n.revision))
+
+
+def in_machine(needs: list[ProgramNeed], device: str) -> ProgramNeed | None:
+    """The load that is in it, or was the last one; none that waits for its turn."""
+    own = [n for n in needs if n.device == device and n.state is not State.QUEUED]
+    when = lambda n: (n.is_live, n.announced_at, n.revision)  # noqa: E731
+    return max(own, key=when, default=None)
+
+
+def is_taken(last: ProgramNeed | None) -> bool:
+    """A load that nobody has started in time is still in there."""
+    return last is not None and (last.is_live or last.state is State.MISSED)
+
+
+def turns(
+    needs: list[ProgramNeed], starts: dict[str, datetime | None], now: datetime
+) -> dict[str, datetime]:
+    """When the loads that wait can begin, one after the other. An estimate: `starts` has
+    the times shown for those in the machines, and power limits do not count."""
+    change = timedelta(minutes=TRANSFER_MIN)  # between two loads of a machine
+    ends: dict[str, datetime] = {}  # by need
+    free: dict[str, datetime] = {}  # by device
+    for need in needs:
+        if is_taken(need) and need is in_machine(needs, need.device):
+            begins = need.start or starts.get(need.id) or now
+            over = need.latest_end or begins + need.program.duration
+            ends[need.id] = max(over, now)
+            free[need.device] = ends[need.id] + change
+    found: dict[str, datetime] = {}
+    left = queue_of(needs)
+    while left:
+        ids = {n.id for n in left}
+        need = next((n for n in left if n.after not in ids), left[0])
+        left.remove(need)
+        opens = max(now, free.get(need.device, now))
+        if need.after in ends:
+            opens = max(opens, ends[need.after] + need.transfer)
+        if need.blocked:
+            continue  # it holds up nobody
+        found[need.id] = need.earliest_from(opens)
+        ends[need.id] = found[need.id] + need.program.duration
+        free[need.device] = ends[need.id] + change
+    return found
+
+
 def suggested(
     need: ProgramNeed, programs: dict[str, str], now: datetime
 ) -> ProgramNeed:
@@ -350,7 +430,7 @@ def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
         left = [n for n in left if n.id not in by_id]
     for need in list(by_id.values()):
         first = by_id.get(need.after) if need.after else None
-        if first is None or need.state is not State.OPEN:
+        if first is None or need.state not in (State.QUEUED, State.OPEN):
             continue  # it ended days ago, or the household has decided
         said_done = first.state is State.DONE and not first.ended_by_clock
         known: dict = {"waits_for": None if said_done else first.device}
@@ -359,6 +439,10 @@ def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
         elif end := first.ended_at or first.latest_end:
             known["opens"] = end + need.transfer
         by_id[need.id] = need.model_copy(update=known)
+    queued = {n.device for n in needs if n.state is State.QUEUED}
+    for need in list(by_id.values()):
+        if need.state in (State.OPEN, State.SET) and need.device in queued:
+            by_id[need.id] = need.model_copy(update={"is_awaited": True})
     for need in reversed(list(by_id.values())):
         first = by_id.get(need.after) if need.after else None
         if first and first.state is State.OPEN and need.state is State.OPEN:

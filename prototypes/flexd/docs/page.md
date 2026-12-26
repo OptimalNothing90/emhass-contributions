@@ -21,6 +21,11 @@ The page only uses flexd's [REST API](clients/agents.md), so everything on it is
    other machines around it.
 4. **It runs** and **It is finished** are optional. They make the plan for the other machines better.
 
+**One more load** adds the next one while the machine is taken, with a name if you like ("sports kit"). The loads that wait stand
+below, each with about when it can start. **This one first** moves it to the front. While another load waits, flexd does not wait for a
+cheap hour, and says so when the machine's timer is set already. Else the card says what waiting saves
+([when it is worth it](devices.md#waiting-has-to-be-worth-it)).
+
 A dryer that waits for the washing says so when it is announced: "Takes over the load of". Its card then shows that the
 time holds only when the washing machine is done and its load has been moved over.
 

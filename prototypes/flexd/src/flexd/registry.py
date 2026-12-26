@@ -14,7 +14,16 @@ from pathlib import Path
 
 from flexd.errors import Conflict, Unknown
 from flexd.models import Demand, utcnow
-from flexd.needs import ProgramNeed, State, linked, settle, suggested
+from flexd.needs import (
+    ProgramNeed,
+    State,
+    in_machine,
+    is_taken,
+    linked,
+    queue_of,
+    settle,
+    suggested,
+)
 from flexd.storage import read_json, write_json
 
 log = logging.getLogger(__name__)
@@ -91,6 +100,9 @@ class Registry:
         self._max_demands = max_demands
         # need id -> program, as suggested at that time; the scheduler knows it
         self.suggested_programs: Callable[[datetime], dict[str, str]] = lambda at: {}
+        # (need, the one it waits for, now) -> the need with the times for its turn;
+        # flexd.devices knows the rules
+        self.at_its_turn: Callable[..., ProgramNeed] = lambda need, first, now: need
         # Refresh bursts (a client re-arming every few seconds) must not rewrite the
         # whole file each time on an SD-card host: a refresh inside the
         # debounce window only marks the state dirty and arms one timer that flushes it.
@@ -331,22 +343,28 @@ class Registry:
             return expired
 
     # -- program needs --------------------------------------------------------
-    def _check_room(self, now: datetime) -> None:
-        """max_demands bounds what is planned, not how many devices there are."""
-        active = sum(1 for d in self._demands.values() if d.expires_at > now)
-        active += sum(1 for n in self._programs.values() if settle(n, now).is_live)
+    def _check_room(self, now: datetime, active: int | None = None) -> None:
+        """max_demands bounds what is planned, not how many devices there are. `active`:
+        without the one that is to come."""
+        if active is None:
+            active = self._count(self._settled(now), now)
         if active >= self._max_demands:
             raise RegistryFull(
                 f"registry holds {active} active needs; max_demands is "
                 f"{self._max_demands}"
             )
 
+    def _count(self, needs: list[ProgramNeed], now: datetime) -> int:
+        """What has to be planned."""
+        demands = sum(1 for d in self._demands.values() if d.expires_at > now)
+        return demands + sum(1 for n in needs if n.is_live)
+
     def _settle_all(self, now: datetime) -> bool:
         """Write down what time has changed and forget what ended long ago. The caller
         holds the lock and saves."""
         needs = self._settled(now)
-        ended = sorted((n for n in needs if not n.is_live), key=lambda n: n.ended_at)
-        awaited = {n.after for n in needs if n.is_live}
+        ended = sorted((n for n in needs if n.is_over), key=lambda n: n.ended_at)
+        awaited = {n.after for n in needs if not n.is_over}
         gone = {n.id for n in ended[:-MAX_ENDED]} - awaited
         after = {n.id: n for n in needs if n.id not in gone}
         changed = after != self._programs
@@ -354,8 +372,60 @@ class Registry:
         return changed
 
     def _settled(self, now: datetime) -> list[ProgramNeed]:
-        needs = [settle(n, now) for n in self._programs.values()]
-        return [n for n in needs if n.is_live or now - n.ended_at < KEEP_ENDED]
+        needs = [self._settle(n, now) for n in self._programs.values()]
+        # what others wait for stays: nobody may take it for done because it is forgotten
+        awaited = {n.after for n in needs if not n.is_over}
+        needs = [
+            n
+            for n in needs
+            if not n.is_over or n.id in awaited or now - n.ended_at < KEEP_ENDED
+        ]
+        by_id = {n.id: n for n in needs}
+        changed = True
+        while changed:  # down the chains
+            changed = False
+            for need in by_id.values():
+                if need.state is State.OPEN and self._goes_back(need, by_id):
+                    turns = [n.turn for n in needs if n.device == need.device]
+                    back = {"state": State.QUEUED, "turn": min(turns) - 1}
+                    by_id[need.id] = need.model_copy(update=back)
+                    changed = True
+        needs = [*by_id.values()]
+        queue, room = queue_of(needs), self._max_demands - self._count(needs, now)
+        last = {n.device: in_machine(needs, n.device) for n in queue}
+        for need in queue:
+            first, before = by_id.get(need.after), last[need.device]
+            comes = first is None or first.is_live or first.state is State.DONE
+            if is_taken(before) or not comes or room <= 0:
+                continue
+            room -= 1
+            # since the machine is free, whoever looks when
+            since = max(before.ended_at if before else now, need.announced_at)
+            opened = {"announced_at": since, "has_waited": True, "state": State.OPEN}
+            need = need.model_copy(update=opened)
+            by_id[need.id] = last[need.device] = self.at_its_turn(need, first, now)
+        return list(by_id.values())
+
+    @staticmethod
+    def _goes_back(need: ProgramNeed, by_id: dict[str, ProgramNeed]) -> bool:
+        """An open need whose turn has not come after all: what it waits for has to wait
+        itself, the load before it still runs, or others wait for the machine and its
+        washing never came."""
+        first = by_id.get(need.after)
+        others = [n for n in by_id.values() if n.device == need.device and n != need]
+        if first and first.state is State.QUEUED:
+            return True
+        if need.has_waited and any(n.is_fixed for n in others):
+            return True
+        lost = first and first.state in (State.CANCELLED, State.MISSED)
+        return bool(lost) and any(n.state is State.QUEUED for n in others)
+
+    def _settle(self, need: ProgramNeed, now: datetime) -> ProgramNeed:
+        after = settle(need, now)
+        if after.state is State.MISSED and need.is_live and need.has_waited:
+            first = self._programs.get(need.after)
+            return self.at_its_turn(need, first, now)  # it still has to be washed
+        return after
 
     def snapshot(self, now: datetime | None = None) -> Snapshot:
         """Everything as it stands at one moment, with the generation it belongs to.
@@ -409,16 +479,27 @@ class Registry:
             return self._program_at(need.id, now)
 
     def update_program_need(
-        self, need_id: str, now: datetime, **changes
+        self,
+        need_id: str,
+        now: datetime,
+        others: dict[str, dict] | None = None,
+        **changes,
     ) -> ProgramNeed:
-        """Change one need as the household reported it. KeyError when it is unknown or
-        ended too long ago."""
+        """Change one need as the household reported it, and with it the ones that give way
+        to it (`others`: id -> changes). KeyError when it is unknown or ended too long
+        ago."""
         with self._lock:
             self._settle_all(now)
-            need = self._programs[need_id]
-            updated = ProgramNeed.model_validate(need.model_dump() | changes)
-            if updated != need:
-                self._programs[need_id] = updated
+            updated = {
+                i: ProgramNeed.model_validate(self._programs[i].model_dump() | change)
+                for i, change in ((others or {}) | {need_id: changes}).items()
+            }
+            if self._programs[need_id].state is State.QUEUED:
+                if updated[need_id].state is State.SET:
+                    after = (self._programs | updated).values()
+                    self._check_room(now, self._count([*after], now) - 1)
+            if any(self._programs[i] != need for i, need in updated.items()):
+                self._programs |= updated
                 self._save()
             return self._program_at(need_id, now)
 

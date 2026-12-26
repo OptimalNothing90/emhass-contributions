@@ -13,9 +13,13 @@ What this module sees to:
 - Calm. The starts shown before are kept, all of them, unless a new schedule saves the
   household more than a threshold. Starts from two solutions are never mixed: what is
   kept is solved again together with what is new.
+- No waiting for a few cents. The best answer is asked again with each machine as soon as
+  it can run, and that counts unless waiting saves the household more than a threshold;
+  always when somebody waits for the machine, or the load is wet (_prompt).
 - Order. EMHASS knows no predecessor. When the dryer of a solution begins before the
   washer is done, two narrower questions follow that both exclude it, until the best
-  answer keeps the order (_Round.solve).
+  answer keeps the order (_Round.solve). The same goes for a program that would end when
+  nobody can take the load out.
 - When not everything fits, a solve in which every open need may be left out finds a set
   that does. The need with the least room is not the culprit by itself.
 - Programs. EMHASS cannot choose between two. Where the household leaves that to flexd,
@@ -71,6 +75,8 @@ class Schedule:
     # need id -> program -> (start, what the house pays more)
     programs: dict[str, str] = field(default_factory=dict)
     tried: dict[str, dict[str, tuple[datetime, float]]] = field(default_factory=dict)
+    # need id -> what the house pays less than if it started as soon as it can
+    saves: dict[str, float] = field(default_factory=dict)
 
     def start_of(self, need_id: str) -> datetime | None:
         return self.commitments.get(need_id) or self.starts.get(need_id)
@@ -91,6 +97,7 @@ class Schedule:
                 i: {p: (at.isoformat(), more) for p, (at, more) in tried.items()}
                 for i, tried in self.tried.items()
             },
+            "saves": self.saves,
         }
 
     @classmethod
@@ -115,6 +122,7 @@ class Schedule:
                     }
                     for i, tried in raw.get("tried", {}).items()
                 },
+                {i: float(saved) for i, saved in raw.get("saves", {}).items()},
             )
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             log.warning("stored start times unusable: %r", exc)
@@ -169,6 +177,7 @@ class Choice:
     cost: float | None = None  # what the house pays; None when it is not known
     reasons: dict[str, str] = field(default_factory=dict)  # of the needs without one
     confirmed: bool = True  # EMHASS has seen these starts together
+    saves: dict[str, float] = field(default_factory=dict)  # see Schedule
 
     @property
     def key(self) -> frozenset:
@@ -186,6 +195,8 @@ class Shown(NamedTuple):
     reason: str | None = None  # without a start
     # program -> (its best start, what the house would pay more): where flexd may choose
     others: dict[str, tuple[datetime, float]] = {}
+    saves: float | None = None  # by waiting until then
+    better_now: bool = False  # see DeviceManager.describe
 
 
 class JointPlanner:
@@ -197,6 +208,7 @@ class JointPlanner:
         horizon_steps: int,
         groups: tuple[PowerGroup, ...] = (),
         min_saving: float = 0.02,
+        worth_waiting: float = 0.0,
         schedule: Schedule | None = None,
     ):
         self._driver = driver
@@ -204,6 +216,7 @@ class JointPlanner:
         self.groups = groups
         # a new schedule has to save more than this, in the currency of the prices
         self._min_saving = min_saving
+        self._worth_waiting = worth_waiting
         self.schedule = schedule or Schedule()
         # the last programs that were replaced: (when, need id -> program)
         self._replaced: deque[tuple[datetime, dict[str, str]]] = deque(maxlen=20)
@@ -323,7 +336,8 @@ class JointPlanner:
                 and need.may_start(real)
                 and self._has_room(need, real, taken)
             ):
-                out[need.id] = Shown(at)
+                saves = schedule.saves.get(need.id) if at > now else None
+                out[need.id] = Shown(at, saves=saves)
                 taken.append((need, real))
             else:
                 out[need.id] = Shown(None, need.blocked or waiting)
@@ -438,6 +452,7 @@ class JointPlanner:
             now,
             build,
             until,
+            fixed,
             committed,
             groups,
             max(GOOD_ENOUGH, self._min_saving),
@@ -461,6 +476,7 @@ class JointPlanner:
                 | {places[i].need.program.id: (round_.when(places[i], chosen[i]), 0.0)}
                 for i in open_ones
             },
+            choice.saves,
         )
         held = [places[i].at(k).program for i, k in chosen.items()]
         answer = round_.answers.get(choice.key)
@@ -634,7 +650,20 @@ class JointPlanner:
     ) -> Choice:
         """All of `todo` placed: as before where that costs hardly more, and where nobody
         could work out what it costs. NoSolution when they do not fit together."""
-        best = await round_.search(todo)
+        by_day = [round_.by_day(p) for p in todo]
+        try:
+            best = await round_.search(by_day)
+        except NoSolution:
+            if by_day == todo:
+                raise
+            best = await round_.search(todo)
+        best = await self._prompt(round_, best)
+        kept = {
+            p.need.id: kept[p.need.id]
+            for p in best.places
+            if p.need.id in kept
+            and not (self._hurries(p.need) and kept[p.need.id] > best.starts[p.need.id])
+        }
         # what was shown stays as it was, the others may take any program beside it
         as_before = [
             replace(
@@ -644,7 +673,6 @@ class JointPlanner:
             else p
             for p in best.places
         ]
-        kept = {i: k for i, k in kept.items() if i in best.starts}
         if Choice(as_before, best.starts | kept).key == best.key:
             return best
         try:
@@ -658,7 +686,72 @@ class JointPlanner:
             if len(kept) == len(todo):
                 raise
             return best  # else a new machine would get no time at all
+        calm = replace(calm, saves=best.saves)
         return calm if calm.cost <= best.cost + self._min_saving else best
+
+    def _hurries(self, need: ProgramNeed) -> bool:
+        """No hour is cheap enough to wait for: another load needs the machine, or this one
+        is wet. With a threshold of 0 every cent counts, also for wet washing."""
+        return need.is_awaited or bool(need.after and self._worth_waiting)
+
+    async def _prompt(self, round_: "_Round", best: Choice) -> Choice:
+        """Each machine as soon as it can run, unless waiting saves the house more than
+        `worth_waiting`."""
+        if not (self._worth_waiting or any(p.need.is_awaited for p in best.places)):
+            return best
+        placed, saves = [(n, n.start) for n in round_.fixed], {}
+
+        def held(i: int, k: int) -> list[Placeable]:
+            places = [*best.places]
+            places[i] = replace(places[i], variants=()).at(k)
+            return places
+
+        for i, place in enumerate(best.places):
+            need = place.need
+            now_at = best.starts[need.id]
+            limit = math.inf if self._hurries(need) else self._worth_waiting
+            others = [(p.need, round_.begins(p, best)) for p in best.places]
+            others = [*placed, *(o for o in others if o[0].id != need.id)]
+            # beside what cannot give way, else beside all the others as they are now
+            soon = [
+                self._soonest(round_, best, i, beside) for beside in (placed, others)
+            ]
+            for k in dict.fromkeys(k for k in soon if limit and k is not None):
+                if k >= now_at or round_.is_late():
+                    break
+                try:
+                    found = await round_.look(held(i, k))
+                except PlanStartMoved:
+                    raise
+                except NoSolution:
+                    continue
+                except NO_ANSWER as exc:
+                    log.info("the cheapest starts stay: %s", exc)
+                    return replace(best, saves=saves)
+                more = found.cost - best.cost
+                if more <= limit:
+                    best = found
+                else:
+                    saves[need.id] = round(more, 3)
+                break
+            if (k := best.starts[need.id]) in soon:  # nobody pushes it back again
+                best = replace(best, places=held(i, k))
+            placed.append((need, round_.begins(best.places[i], best)))
+        return replace(best, saves=saves)
+
+    def _soonest(
+        self, round_: "_Round", best: Choice, i: int, beside: list
+    ) -> int | None:
+        """The first step for the machine at `i` that keeps the order and the limits."""
+        need, opens = best.places[i].need, None
+        for first in best.places:
+            if first.need.id == need.after:
+                opens = round_.ready(first, best.starts[first.need.id], need)
+        for k in best.places[i].program.starts:
+            at = round_.when_begins(best.places[i], k)
+            if (opens is None or at >= opens) and self._has_room(need, at, beside):
+                return k
+        return None
 
     async def _diagnose(self, round_: "_Round", todo: list[Placeable]) -> Choice:
         """A solve in which every open need may be left out, and one more with gentler
@@ -697,11 +790,22 @@ class _Round:
     """The dry runs of one round: same demands, same forecasts, one budget."""
 
     def __init__(
-        self, driver, step, anchor, now, build, until, committed, groups, good_enough
+        self,
+        driver,
+        step,
+        anchor,
+        now,
+        build,
+        until,
+        fixed,
+        committed,
+        groups,
+        good_enough,
     ):
         self._driver, self._step, self.anchor = driver, step, anchor
         self._now, self._good_enough = now, good_enough
         self._build, self._until = build, until
+        self.fixed = fixed  # the needs that nothing moves, and as sequences:
         self.committed, self.groups = committed, groups
         self.answers: dict[frozenset, tuple[list[dict], dict]] = {}
         # (need id, program) -> (what the house pays at best, start)
@@ -714,6 +818,22 @@ class _Round:
 
     def when(self, place: Placeable, k: int) -> datetime:
         return place.exact or self.anchor + k * self._step
+
+    def by_day(self, place: Placeable) -> Placeable:
+        """What can end before everybody goes to bed or out does not wait until they are
+        back, however cheap the night is."""
+
+        def sooner(p: Placeable) -> Placeable:
+            length = p.need.program.duration
+            ends = {k: self.when_begins(p, k) + length for k in p.program.starts}
+            for leave, _ in sorted(p.need.unattended):
+                if starts := tuple(k for k, end in ends.items() if end <= leave):
+                    return p.within(starts)
+            return p
+
+        if not place.need.unattended:
+            return place
+        return replace(sooner(place), variants=tuple(map(sooner, place.variants)))
 
     # -- programs: one after the other ------------------------------------------------
     async def look(
@@ -800,13 +920,16 @@ class _Round:
         return best
 
     # -- order: branch and bound over what EMHASS cannot be told ----------------------
-    def _begins(self, place: Placeable, k: int) -> datetime:
+    def when_begins(self, place: Placeable, k: int) -> datetime:
         step = self.anchor + k * self._step
         return place.exact or _start_at(step, self._now)
 
-    def _ready(self, first: Placeable, k: int, need: ProgramNeed) -> datetime:
+    def begins(self, place: Placeable, choice: Choice) -> datetime:
+        return self.when_begins(place, choice.starts[place.need.id])
+
+    def ready(self, first: Placeable, k: int, need: ProgramNeed) -> datetime:
         """When `need` can begin if `first` begins at step k."""
-        return self._begins(first, k) + first.need.program.duration + need.transfer
+        return self.when_begins(first, k) + first.need.program.duration + need.transfer
 
     def too_soon(
         self, places: list[Placeable], starts: dict[str, int]
@@ -818,8 +941,8 @@ class _Round:
             first = known.get(p.need.after)
             if first is None or not {p.need.id, first.need.id} <= starts.keys():
                 continue
-            opens = self._ready(first, starts[first.need.id], p.need)
-            if first in found or self._begins(p, starts[p.need.id]) < opens:
+            opens = self.ready(first, starts[first.need.id], p.need)
+            if first in found or self.when_begins(p, starts[p.need.id]) < opens:
                 found.append(p)
         return found
 
@@ -832,11 +955,9 @@ class _Round:
             starts = place.program.starts
             if place.need.after in asked:
                 first = left.get(place.need.after)
-                opens = first and self._ready(
-                    first, first.program.starts[0], place.need
-                )
+                opens = first and self.ready(first, first.program.starts[0], place.need)
                 starts = opens and tuple(
-                    k for k in starts if self._begins(place, k) >= opens
+                    k for k in starts if self.when_begins(place, k) >= opens
                 )
             if starts:
                 left[place.need.id] = place.within(starts)
@@ -847,11 +968,11 @@ class _Round:
             first = left.get(place.need.after)
             if first is None or place.program.reward:
                 continue
-            closes = self._begins(place, place.program.starts[-1])
+            closes = self.when_begins(place, place.program.starts[-1])
             starts = tuple(
                 k
                 for k in first.program.starts
-                if self._ready(first, k, place.need) <= closes
+                if self.ready(first, k, place.need) <= closes
             )
             left[first.need.id] = first.within(starts).worth(0)
         return list(left.values())
@@ -860,12 +981,18 @@ class _Round:
         self, places: list[Placeable], chosen: dict[str, int]
     ) -> list[list[Placeable]]:
         """Narrower questions that all exclude this solution and together no other one
-        that keeps the order. Empty when it keeps it."""
+        that keeps the rules. Empty when it keeps them."""
         known = {p.need.id: p for p in places}
 
         def but(place: Placeable) -> list[Placeable]:
             return [place if p.need.id == place.need.id else p for p in places]
 
+        for place in places:
+            k, starts = chosen.get(place.need.id), place.program.starts
+            if k is not None and k not in starts:  # nobody would take it out
+                sooner = tuple(i for i in starts if i < k)
+                later = tuple(i for i in starts if i > k)
+                return [but(place.within(s)) for s in (sooner, later) if s]
         for place in places:
             need, k = place.need, chosen.get(place.need.id)
             first = known.get(need.after)
@@ -875,10 +1002,10 @@ class _Round:
                 gone = [place, *_stranded(places, {need.id})]
                 rest = [p for p in places if p not in gone]
                 return [rest, but(first.worth(0))]
-            begins, at = self._begins(place, k), chosen[need.after]
+            begins, at = self.when_begins(place, k), chosen[need.after]
             starts = first.program.starts
             too_late = [
-                i for i in starts if i <= at and self._ready(first, i, need) > begins
+                i for i in starts if i <= at and self.ready(first, i, need) > begins
             ]
             if too_late:
                 cut = too_late[(len(too_late) - 1) // 2]
@@ -897,7 +1024,10 @@ class _Round:
         def held(starts: Callable[[Placeable], int]) -> list[Placeable] | None:
             return self._narrowed(
                 [
-                    p.at(starts(p)) if p.need.id in waited_for & chosen.keys() else p
+                    p.at(starts(p))
+                    if p.need.id in waited_for & chosen.keys()
+                    and starts(p) in p.program.starts
+                    else p
                     for p in places
                 ]
             )
@@ -907,10 +1037,14 @@ class _Round:
     async def solve(
         self, places: list[Placeable], at_most: float | None = None
     ) -> tuple[dict[str, int], float]:
-        """_ask(), with every machine after the one it waits for. With `at_most` the first
+        """_ask(), with every machine after the one it waits for, and ending when somebody
+        is there. With `at_most` the first
         answer that costs no more will do, and NoSolution means that there is none."""
         asked = {p.need.id for p in places}
-        if not any(p.need.after in asked for p in places):
+        if not any(
+            p.need.after in asked or p.program.as_sent.starts != p.program.starts
+            for p in places
+        ):
             return await self._ask(places)
         best, best_value = None, math.inf
         # what is forced in on the way is worth as much as before
@@ -949,6 +1083,7 @@ class _Round:
                 narrower
                 and tries == 0
                 and (one := self._one_that_works(question, chosen))
+                and one != question
             ):
                 entries.append((-math.inf, one))
             for bound, narrower_question in entries:
@@ -971,8 +1106,9 @@ class _Round:
         began = time.monotonic()
         records = await self._driver.dry_run(payload, timeout_s=left)
         self._longest = max(self._longest, time.monotonic() - began)
+        sent = [q.as_sent for q in programs]
         found = check_solution(
-            records, payload, mapping, programs, self.groups, self._step, self.anchor
+            records, payload, mapping, sent, self.groups, self._step, self.anchor
         )
         chosen = {
             p.need.id: found[p.need.device] for p in places if p.need.device in found

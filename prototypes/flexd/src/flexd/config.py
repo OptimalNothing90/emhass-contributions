@@ -30,9 +30,15 @@ from pydantic import (
 )
 
 from flexd.access import split_host
-from flexd.device_types import DEVICE_TYPES, SAFETY, TYPE_TIMES, DeviceType
+from flexd.device_types import (
+    ATTENDED,
+    DEVICE_TYPES,
+    SAFETY,
+    TYPE_TIMES,
+    DeviceType,
+)
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
-from flexd.localtime import minute_of_day, parse_window
+from flexd.localtime import minute_of_day, parse_presence, parse_window
 from flexd.models import ID_PATTERN, MAX_POWER_W
 from flexd.needs import Program
 
@@ -196,6 +202,8 @@ class DeviceDefinition(BaseModel):
     # when it has to be ready; the type's or the house's rules when not given, [] for none
     deadline_rules: Rules | None = None
     quiet: list[str] = []  # daily windows in which it must not run, "22:00-06:00"
+    # what somebody has to be at home for (`at_home`): the type's when not given
+    attended: Literal["no", "end", "run"] = "no"
 
     @model_validator(mode="before")
     @classmethod
@@ -205,7 +213,8 @@ class DeviceDefinition(BaseModel):
             return data
         # the time a watched one still runs is read from what it has really shown
         programs = {} if data.get("watch_only") else {"programs": DEVICE_TYPES[kind]}
-        return {"id": kind} | programs | TYPE_TIMES.get(kind, {}) | data
+        times = {"attended": ATTENDED.get(kind, "no")} | TYPE_TIMES.get(kind, {})
+        return {"id": kind} | programs | times | data
 
     @field_validator("quiet")
     @classmethod
@@ -349,6 +358,19 @@ class FlexdConfig(BaseModel):
         ge=0,
         allow_inf_nan=False,
     )
+    worth_waiting: float = setting(
+        0.05,
+        "A machine is suggested to start at once unless waiting saves the house this much",
+        "currency of the prices",
+        ge=0,
+        allow_inf_nan=False,
+    )
+    at_home: list[str] = setting(
+        [],
+        "When somebody is usually at home and awake, like `06:30-22:00` or `mon-fri "
+        "16:00-22:00`: washing ends then, a dryer runs only then. When empty, washing ends "
+        "between 05:15 and 22:00, and a dryer keeps to its quiet times",
+    )
     cycle_offset_s: float = setting(
         5.0, "flexd plans this long after each step begins", "s", ge=0
     )
@@ -398,6 +420,13 @@ class FlexdConfig(BaseModel):
     )
 
     _origins: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    @field_validator("at_home")
+    @classmethod
+    def _presence(cls, v: list[str]) -> list[str]:
+        for window in v:
+            parse_presence(window)
+        return v
 
     @field_validator("allowed_hosts", mode="before")
     @classmethod

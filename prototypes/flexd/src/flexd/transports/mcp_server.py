@@ -54,6 +54,8 @@ NEXT = {  # by phase, see flexd.devices
     "set": "When somebody has started it, report running.",
     "unconfirmed": "Nobody has said that it was started. Ask the person to look at the "
     "machine, then report running or done.",
+    "queued": "Nothing yet. Its turn comes when the load before it is done; expected_start "
+    "is an estimate. go_first puts it in front.",
     "running": "Nothing. It ends by itself; report done if it is ready earlier.",
     "missed": "Too late for ready_by with this program. Announce again with one under "
     "other_programs or a later ready_by, or start it now and report running.",
@@ -83,6 +85,7 @@ def _need(need: dict, now: datetime) -> dict:
     times = {
         "start": need["start_at"],
         "ready": need["ready_at"],
+        "expected_start": need["expected_start"],
         "latest_start": latest if waits else None,
         "ready_by": need["ready_by"],
     }
@@ -97,16 +100,21 @@ def _need(need: dict, now: datetime) -> dict:
         if p["program"] != need["program"]
     ]
     return {
+        "need": need["id"],
         "device": need["device"],
+        **({"load": need["load"]} if need["load"] else {}),
         "program": need["program"],
         "state": need["state"],
         **said,
+        **({"waiting_saves": need["waiting_saves"]} if need["waiting_saves"] else {}),
         **({"reason": need["reason"]} if need["reason"] else {}),
         **({"estimate": True} if need["estimate"] else {}),
         **({"other_programs": others} if others else {}),
         **({"only_after": f"{first} is done and it is loaded"} if first else {}),
         **(_run(need, now) if need["state"] == "running" else {}),
-        "next": NEXT[need["phase"]],
+        "next": "Another load waits for the machine: start this one now."
+        if need["better_now"]
+        else NEXT[need["phase"]],
     }
 
 
@@ -285,6 +293,7 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
                 and _need(d["need"], at)
                 # nobody has to do anything about it
                 | ({"next": "Nothing."} if d["watch_only"] else {}),
+                **({"queue": [_need(n, at) for n in d["queue"]]} if d["queue"] else {}),
             }
             for d in found
         ]
@@ -380,11 +389,19 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         transfer_min: Annotated[
             float | None, Field(description="minutes to move that load over; 15")
         ] = None,
+        load: Annotated[
+            str | None, Field(description="what is in it, e.g. sports kit")
+        ] = None,
+        another: Annotated[
+            bool,
+            Field(description="one more load: it waits until the machine is free"),
+        ] = False,
     ) -> dict:
         """The machine is loaded and shall run, or will be loaded with what comes out of
         `after`. Waits for the plan and answers with the time to start it."""
         times = {"ready_by": ready_by, "not_before": not_before}
         chain = {"after": after, "transfer_min": transfer_min}
+        chain |= {"load": load, "another": another}
         need, new = await asyncio.to_thread(
             actions.announce, device, source=SOURCE, program=program, **times, **chain
         )
@@ -408,6 +425,14 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             if others:
                 answer["program"] += f" (default; also: {', '.join(others)})"
         return answer
+
+    @tool(CHANGES)
+    async def go_first(
+        need: Annotated[str, Field(description="of a load that waits, from overview")],
+    ) -> dict:
+        """This load before the others that wait for the machine."""
+        run = await asyncio.to_thread(actions.go_first, need)
+        return await settled(run["id"])
 
     @tool(CHANGES)
     async def take_time(

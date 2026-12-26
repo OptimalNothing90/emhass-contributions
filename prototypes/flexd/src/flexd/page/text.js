@@ -7,7 +7,7 @@ export const TEXT = {
     minutes: "{0} min", hours: "{0} h {1} min", full_hours: "{0} h", days: "{0} days", kwh: "{0} kWh", watts: "{0} W", kw: "{0} kW",
     // states
     none: "not loaded", open: "waiting", set: "time taken", running: "running", done: "done",
-    cancelled: "not today", missed: "too late", "probably-done": "probably done", unconfirmed: "not confirmed",
+    cancelled: "not today", missed: "too late", queued: "waits its turn", "probably-done": "probably done", unconfirmed: "not confirmed",
     // today
     no_machines: "No machine yet.", add_first: "Add the first machine", ready_by: "Ready by",
     ready_by_rule: "Ready by (empty: as usual)", program: "Program", loaded: "It is loaded",
@@ -30,6 +30,8 @@ export const TEXT = {
     other_times: "Other times", calculating: "flexd is calculating. This takes some seconds.", costs_more: "Costs more", moves: "Moves", choose: "Choose",
     no_others: "There is no other time.",
     why: "Why then?", start: "Start", cost: "Costs about", sun: "Own sun", same_cost: "Every start from {0} to {1} costs the same.", start_planned: "At this time", start_now: "At once", start_latest: "As late as possible",
+    another: "One more load", add_load: "Add this load", load_name: "What is it (if you like)", queue: "Waiting for the machine", about: "about {0}", go_first: "This one first",
+    better_now: "Another load is waiting for the machine. Better start this one now.", waiting_saves: "Waiting saves about {0}.",
     // cars
     cars: "Cars", evcc_refused: "evcc gets no answer from flexd and charges by its own plan.", add_car: "Add a car", change_car: "Change the car", car_changed: "Somebody else has changed this car. Please look again.", withdraw: "Not needed any more",
     car_away: "not plugged in", car_silent: "no news", car_charging: "charging", car_due: "should charge", car_planned: "waiting",
@@ -84,7 +86,7 @@ export const TEXT = {
     at: "{0} Uhr", tomorrow: "morgen {0} Uhr", on_day: "{1}, {0} Uhr", now: "jetzt", in: "in {0}", ago: "vor {0}",
     minutes: "{0} min", hours: "{0} h {1} min", full_hours: "{0} h", days: "{0} Tagen", kwh: "{0} kWh", watts: "{0} W", kw: "{0} kW",
     none: "nicht beladen", open: "wartet", set: "Zeit eingestellt", running: "läuft", done: "fertig",
-    cancelled: "heute nicht", missed: "zu spät", "probably-done": "vermutlich fertig", unconfirmed: "nicht bestätigt",
+    cancelled: "heute nicht", missed: "zu spät", queued: "kommt noch dran", "probably-done": "vermutlich fertig", unconfirmed: "nicht bestätigt",
     no_machines: "Noch kein Gerät.", add_first: "Erstes Gerät anlegen", ready_by: "Fertig bis",
     ready_by_rule: "Fertig bis (leer: wie üblich)", program: "Programm", loaded: "Ist beladen",
     planning: "flexd sucht eine gute Zeit. Das dauert etwa zehn Sekunden, manchmal einige Minuten.",
@@ -106,6 +108,8 @@ export const TEXT = {
     other_times: "Andere Zeiten", calculating: "flexd rechnet. Das dauert einige Sekunden.", costs_more: "Mehrkosten", moves: "Verschiebt", choose: "Wählen",
     no_others: "Es gibt keine andere Zeit.",
     why: "Warum dann?", start: "Start", cost: "Kostet etwa", sun: "Eigene Sonne", same_cost: "Jeder Start von {0} bis {1} kostet gleich viel.", start_planned: "Zu dieser Zeit", start_now: "Sofort", start_latest: "So spät wie möglich",
+    another: "Noch eine Ladung", add_load: "Diese Ladung dazu", load_name: "Was ist es (wenn du magst)", queue: "Wartet auf die Maschine", about: "etwa {0}", go_first: "Diese zuerst",
+    better_now: "Eine weitere Ladung wartet auf die Maschine. Starte diese besser jetzt.", waiting_saves: "Warten spart etwa {0}.",
     cars: "Autos", evcc_refused: "evcc bekommt von flexd keine Antwort und lädt nach eigenem Plan.", add_car: "Auto eintragen", change_car: "Auto ändern", car_changed: "Jemand anderes hat dieses Auto geändert. Bitte sieh noch einmal nach.", withdraw: "Nicht mehr nötig",
     car_away: "nicht angesteckt", car_silent: "keine Nachricht", car_charging: "lädt", car_due: "soll laden", car_planned: "wartet",
     car_planning: "wird geplant", car_later: "später", car_no_plan: "kein Plan", car_no_goal: "kein Ziel",

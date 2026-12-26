@@ -253,6 +253,8 @@ class House:
         self.solver.anchor = self.anchor
         self.driver = LiveDriver(self.solver, self)
         text = {"timezone": str(TZ), "timestep_min": 15, "data_dir": str(path)}
+        # most tests are about the cheapest start
+        text["worth_waiting"] = 0
         file = path / "flexd.yaml"
         file.write_text(yaml.safe_dump(text | {"devices": devices} | config), "utf-8")
         self.cfg = load_config(file)
