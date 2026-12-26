@@ -16,11 +16,16 @@ whole page shows when nobody is at home.
 - **Undo** for a minute after every press.
 - Plain words, no technical reasons and no English texts in the German page.
 - Buttons big enough for a phone in one hand; nothing destructive next to something common.
+- **A device without a name of its own** has the translated name of its type on the page, not its id ("Geschirrspüler", not "dishwasher").
+- **A learned program that is probably a described one**: seen in the demo of 0.3.0. A washing machine with "eco" (210 min) and "short"
+  (90 min, 900 Wh) ran twice unannounced; the card then named "90min-900wh" and, as another possibility with the same end, "short". When exactly
+  one described program fits, the page asks "Is this short? Yes / No" instead of naming both.
 
 ## Done when
 
 - The 15 scenarios in the reviewer's list (`.tmp/2026-12-25-astra-familie.md`, part 5) are in the repo as a checklist, each with a test or, where only
   people can tell, with a sentence how to try it.
 - Browser tests: every control of the wall view pressed once changes nothing that runs; a revoked link; undo.
+- Tests for the two findings from the demo: names of types in both languages; one question instead of two names, and what yes and no do.
 - The review with `gpt-6.3-astra` repeats its walk through the week and compares its verdict with the first one.
 - Version 0.4.0, changelog, tag, CI green.
