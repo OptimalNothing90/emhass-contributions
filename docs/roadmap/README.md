@@ -49,6 +49,8 @@ person), `parked`, `done`.
 | [W2](W2-fewer-presses.md) | flexd asks for less and says only what matters | this | W1 | none | done (2026-12-26, `9b70251`) |
 | [W3](W3-family-view.md) | A page for everybody in the house (0.4.0) | this | W2 | none | done (2026-12-26, `c1e599b`) |
 | [W4](W4-german-messages.md) | Messages in the household's language (0.4.1) | this | W3 | none | done (2026-12-26, `270431e`) |
+| [C1](C1-home-assistant-by-itself.md) | A machine created in flexd is there in Home Assistant (0.5.0) | this | W4 | none | ready |
+| [C2](C2-loxone-files.md) | A machine created in flexd is quick to have in Loxone (0.5.0) | this | C1 | owner | blocked |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 F4, F6 and F5 are conditions for E2 on real hardware. Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can
