@@ -2,19 +2,11 @@
 
 from flexd import config
 from flexd.actions import Actions
-from flexd.devices import DeviceManager
 from flexd.transports import evcc_optimizer, mqtt_bridge, rest_api
 
 
-class TemplateManager(DeviceManager):
-    def __init__(self, templates, **kw):
-        super().__init__([], templates=templates, **kw)
-
-    start = DeviceManager.start_template
-
-
-def actions(*, registry, view, scheduler, templates=None, **kw):
-    kw.setdefault("devices", templates)
+def actions(*, registry, view, scheduler, **kw):
+    kw.setdefault("devices", None)
     if not hasattr(kw.get("driver"), "healthy"):
         kw["driver"] = None
     return Actions(registry=registry, view=view, scheduler=scheduler, **kw)

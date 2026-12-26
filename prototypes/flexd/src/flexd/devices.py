@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 from pydantic import TypeAdapter, ValidationError
 
 from flexd import journal
-from flexd.config import DeadlineRule, DeviceDefinition, TemplateDefinition
+from flexd.config import DeadlineRule, DeviceDefinition
 from flexd.device_types import ATTENDED, SMALL_LOADS
 from flexd.errors import ChangedSince, Conflict, Invalid, Refused, Unknown
 from flexd.household import (
@@ -34,16 +34,14 @@ from flexd.household import (
 from flexd.joint import Shown
 from flexd.learned import Group, Learned, SeenRun, choose, is_like, recognise
 from flexd.localtime import (
-    RuleConflict,
     absences,
     at_local,
     match_rule,
-    next_local,
     parse_when,
     rule_times,
 )
 from flexd.metering import BIN, MAX_BINS, QUIET, Run
-from flexd.models import Demand, parse_generated_at
+from flexd.models import parse_generated_at
 from flexd.needs import (
     ANY,
     JUST_NOW,
@@ -100,10 +98,6 @@ RUN_FIELDS = {  # of a need: what became of it
     "announced_as",
 }
 LIES_AT_MOST = timedelta(days=1)  # a drum that nobody has emptied since is no news
-
-
-class TemplateRunWithdrawn(Conflict):
-    """The run was withdrawn while it was being triggered again. Trigger once more."""
 
 
 _FILE = TypeAdapter(dict[str, str])
@@ -238,10 +232,8 @@ class DeviceManager:
         *,
         tz: str,
         registry,
-        templates: list[TemplateDefinition] = [],  # noqa: B006 - only read
         path: Path | None = None,
         reserved: Container[str] = (),
-        default_ttl_s: int = 3600,
         deadline_rules: list[DeadlineRule] = [],  # noqa: B006 - only read
         at_home: list[str] = [],  # noqa: B006 - only read
         planner=None,
@@ -280,11 +272,10 @@ class DeviceManager:
         self.learned = learned or Learned(None)
         self._from_file = {d.id: d for d in definitions}
         self._path = path  # None: nothing can be saved
-        self._reserved = reserved  # ids of templates and standing demands
+        self._reserved = reserved  # ids of standing demands
         self._saved = self._load()
         self._tz = ZoneInfo(tz)
         self._registry = registry
-        self._templates, self._ttl_s = {t.id: t for t in templates}, default_ttl_s
         self._rules, self._at_home = deadline_rules, at_home
         registry.at_its_turn = self._at_its_turn
         self._planner = planner  # flexd.joint; None: no times are suggested
@@ -408,9 +399,7 @@ class DeviceManager:
                 or device_id in runs
                 or self._registry.get(device_id)
             ):
-                raise Conflict(
-                    f"{device_id!r} is the id of a demand, a template or a run"
-                )
+                raise Conflict(f"{device_id!r} is the id of a demand or a run")
             if device_id not in self._saved and len(self._defs) >= MAX_DEVICES:
                 raise Conflict(f"flexd keeps at most {MAX_DEVICES} devices")
             if self._planner is not None:
@@ -1236,46 +1225,6 @@ class DeviceManager:
             **self._windows(defn, now, ready_by),
             **state,
         )
-
-    # -- templates, the way before devices --------------------------------------------
-    def start_template(self, template_id: str, *, source: str, now: datetime) -> Demand:
-        """A demand with the times its rules give. While its run is still pending, a
-        trigger only keeps it alive: a flapping signal must not move the deadline."""
-        try:
-            defn = self._templates[template_id]
-        except KeyError:
-            raise Unknown(f"unknown template {template_id!r}") from None
-        run = self._registry.get(template_id)
-        if run is not None and min(run.deadline, run.expires_at) > now:
-            try:
-                return self._registry.refresh(template_id, source=source, now=now)
-            except Unknown as exc:
-                raise TemplateRunWithdrawn(
-                    f"template run {template_id!r} was withdrawn while being "
-                    "re-triggered; trigger again to start a new run"
-                ) from exc
-        rule = match_rule(defn.deadline_rules, now, self._tz)
-        opens, deadline = None, now + timedelta(hours=defn.default_finish_in_h)
-        if rule is not None:
-            try:
-                opens, deadline = rule_times(rule, now, self._tz)
-            except RuleConflict as exc:
-                log.warning("template %s: %s; ignored", defn.id, exc)
-                deadline = next_local(rule.finish_by, now, self._tz)
-        demand = Demand(
-            id=template_id,
-            source=source,
-            type=defn.type,
-            energy_target_wh=defn.energy_wh,
-            nominal_power_w=defn.nominal_power_w,
-            interruptible=defn.interruptible,
-            modulating=defn.modulating,
-            window_start=opens,
-            deadline=deadline,
-            expires_at=deadline + timedelta(seconds=self._ttl_s),
-            ttl_s=self._ttl_s,  # what a refresh adds, not the time to the deadline
-        )
-        return self._registry.upsert(demand, now=now)
 
     # -- reports -----------------------------------------------------------------------
     def _newest(

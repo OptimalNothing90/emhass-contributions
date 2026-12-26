@@ -102,31 +102,6 @@ def test_refresh_bumps_expiry(client):
     assert client.post("/api/v1/demands/ghost/refresh?source=loxone").status_code == 404
 
 
-def test_template_start_rest(client_with_templates):
-    r = client_with_templates.post(
-        "/api/v1/templates/dishwasher/start", json={"source": "ha"}
-    )
-    assert r.status_code == 201
-    assert r.json()["id"] == "dishwasher"
-    assert (
-        client_with_templates.post(
-            "/api/v1/templates/ghost/start", json={"source": "ha"}
-        ).status_code
-        == 404
-    )
-
-
-def test_template_retrigger_foreign_source_409(client_with_templates):
-    r = client_with_templates.post(
-        "/api/v1/templates/dishwasher/start", json={"source": "ha"}
-    )
-    assert r.status_code == 201
-    r = client_with_templates.post(
-        "/api/v1/templates/dishwasher/start", json={"source": "loxone"}
-    )
-    assert r.status_code == 409
-
-
 def test_standing_delete_routes_to_mark_done(client, standing_fake):
     r = client.delete("/api/v1/demands/waterheater?source=config")
     assert r.status_code == 204
@@ -300,50 +275,6 @@ def test_chunked_body_without_length_is_411(client, registry):
     )
     assert r.status_code == 411
     assert registry.get("dishwasher") is None
-
-
-# -- #1 Lows: withdraw racing a template re-trigger ---------------------------------
-def _client_with_templates_over(registry):
-    from fastapi.testclient import TestClient
-
-    from tests.parts import TemplateManager
-    from tests.parts import create_app
-    from tests.conftest import FakeStandingRegistry
-    from tests.test_scheduler import PLAN, FakeDriver, FakeView, make_scheduler
-    from tests.test_templates import TPL
-
-    view = FakeView()
-    scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
-    templates = TemplateManager([TPL], tz="UTC", registry=registry, default_ttl_s=3600)
-    app = create_app(
-        registry=registry,
-        view=view,
-        scheduler=scheduler,
-        driver=FakeDriver(result=PLAN),
-        standing=FakeStandingRegistry(),
-        templates=templates,
-    )
-    return TestClient(app)
-
-
-def test_template_retrigger_racing_withdraw_is_409_not_404(tmp_path):
-    from tests.test_templates import WithdrawnMidRefresh
-
-    client = _client_with_templates_over(WithdrawnMidRefresh(tmp_path / "d.json"))
-    assert (
-        client.post(
-            "/api/v1/templates/dishwasher/start", json={"source": "ha"}
-        ).status_code
-        == 201
-    )
-    r = client.post("/api/v1/templates/dishwasher/start", json={"source": "ha"})
-    assert r.status_code == 409
-    assert "withdrawn" in r.json()["detail"]
-    # a truly unknown template stays 404
-    assert (
-        client.post("/api/v1/templates/ghost/start", json={"source": "ha"}).status_code
-        == 404
-    )
 
 
 # -- #1 Lows: corrections mis-scaled when the client's nominal_power_w differs ------

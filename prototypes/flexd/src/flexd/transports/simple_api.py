@@ -87,11 +87,6 @@ def create_simple_router(actions: Actions) -> APIRouter:
         actions.withdraw(demand_id, source)
         return "1"
 
-    @router.post("/templates/{template_id}/start", status_code=201)
-    def template_start(template_id: str, source: str = Query(...)):
-        actions.start_template(template_id, source)
-        return "1"
-
     # -- machines --------------------------------------------------------------------
     @router.post("/devices/{device}/announce", status_code=201)
     def announce(

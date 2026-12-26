@@ -262,12 +262,6 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         actions.withdraw(demand_id, source)
         return Response(status_code=204)
 
-    @app.post("/api/v1/templates/{template_id}/start", status_code=201)
-    def template_start(template_id: str, body: dict):
-        if not body.get("source"):
-            raise HTTPException(status_code=422, detail="source required")
-        return actions.start_template(template_id, body["source"])
-
     # -- machines --------------------------------------------------------------------
     @app.get("/api/v1/devices")
     def list_devices():

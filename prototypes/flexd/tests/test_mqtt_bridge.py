@@ -54,27 +54,6 @@ def bridge(registry):
     return b, pub, registry
 
 
-@pytest.fixture
-def bridge_with_templates(registry):
-    from tests.test_templates import TPL
-    from tests.parts import TemplateManager
-
-    view = FakeView()
-    scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
-    pub = FakePublisher()
-    templates = TemplateManager([TPL], tz="UTC", registry=registry, default_ttl_s=3600)
-    b = MqttBridge(
-        client=pub,
-        base_topic="flexd",
-        registry=registry,
-        view=view,
-        scheduler=scheduler,
-        standing=FakeStandingRegistryLocal(),
-        templates=templates,
-    )
-    return b, pub, registry
-
-
 def demand_json(**kw):
     d = dict(
         energy_target_wh=1200,
@@ -233,19 +212,6 @@ async def test_foreign_topic_ignored(bridge):
     assert pub.published == []
 
 
-async def test_template_start_via_mqtt(bridge_with_templates):
-    b, pub, registry = bridge_with_templates
-    await b.handle_message("flexd/templates/ha/dishwasher/start", "")
-    assert registry.get("dishwasher") is not None
-
-
-async def test_template_unknown_error_event(bridge_with_templates):
-    b, pub, registry = bridge_with_templates
-    await b.handle_message("flexd/templates/ha/ghost/start", "")
-    errors = [t for t, _, _ in pub.published if t.endswith("/error")]
-    assert "flexd/templates/ha/ghost/error" in errors
-
-
 async def test_standing_set_config_source_is_correction(bridge):
     b, pub, registry = bridge
     await b.handle_message(
@@ -360,13 +326,9 @@ async def test_publish_plan_sends_zero_for_a_demand_re_registered_after_the_solv
 # -- #1 Medium 10: a multi-segment base_topic silently dropped every message --
 @pytest.fixture
 def nested_bridge(registry):
-    from tests.parts import TemplateManager
-    from tests.test_templates import TPL
-
     view = FakeView()
     scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
     pub = FakePublisher()
-    templates = TemplateManager([TPL], tz="UTC", registry=registry, default_ttl_s=3600)
     b = MqttBridge(
         client=pub,
         base_topic="home/flexd",
@@ -374,7 +336,6 @@ def nested_bridge(registry):
         view=view,
         scheduler=scheduler,
         standing=FakeStandingRegistryLocal(),
-        templates=templates,
     )
     return b, pub, registry
 
@@ -388,13 +349,10 @@ async def test_nested_base_demand_set_delete(nested_bridge):
     assert ("home/flexd/plan/demands/dishwasher/on", "0", True) in pub.published
 
 
-async def test_nested_base_template_start_and_error(nested_bridge):
-    b, pub, registry = nested_bridge
-    await b.handle_message("home/flexd/templates/ha/dishwasher/start", "")
-    assert registry.get("dishwasher") is not None
-    await b.handle_message("home/flexd/templates/ha/ghost/start", "")
-    errors = [t for t, _, _ in pub.published if t.endswith("/error")]
-    assert "home/flexd/templates/ha/ghost/error" in errors
+async def test_nested_base_error(nested_bridge):
+    b, pub, _ = nested_bridge
+    await b.handle_message("home/flexd/demands/ha/ghost/set", "{")
+    assert "home/flexd/demands/ha/ghost/error" in [t for t, _, _ in pub.published]
 
 
 async def test_nested_base_ignores_partial_prefix_and_own_topics(nested_bridge):
@@ -438,37 +396,6 @@ async def test_set_with_unknown_key_publishes_error(bridge):
     assert registry.get("dishwasher") is None
     errors = [(t, p) for t, p, _ in pub.published if t.endswith("/error")]
     assert errors and "p_min_watt" in errors[0][1]
-
-
-# -- #1 Lows: withdraw racing a template re-trigger ---------------------------------
-async def test_template_retrigger_racing_withdraw_publishes_error_event(tmp_path):
-    from tests.parts import TemplateManager
-    from tests.test_templates import TPL, WithdrawnMidRefresh
-
-    registry = WithdrawnMidRefresh(tmp_path / "d.json")
-    view = FakeView()
-    scheduler = make_scheduler(registry, FakeDriver(result=PLAN), view)
-    pub = FakePublisher()
-    b = MqttBridge(
-        client=pub,
-        base_topic="flexd",
-        registry=registry,
-        view=view,
-        scheduler=scheduler,
-        standing=FakeStandingRegistryLocal(),
-        templates=TemplateManager(
-            [TPL], tz="UTC", registry=registry, default_ttl_s=3600
-        ),
-    )
-    await b.handle_message("flexd/templates/loxone/dishwasher/start", "")
-    await b.handle_message("flexd/templates/loxone/dishwasher/start", "")
-    errors = [
-        json.loads(p)
-        for t, p, r in pub.published
-        if t == "flexd/templates/loxone/dishwasher/error"
-    ]
-    assert len(errors) == 1
-    assert "withdrawn" in errors[0]["error"]
 
 
 # -- #1 Lows: corrections mis-scaled when the client's nominal_power_w differs ------

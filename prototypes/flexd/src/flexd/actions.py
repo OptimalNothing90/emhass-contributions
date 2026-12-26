@@ -393,11 +393,6 @@ class Actions:
             self.scheduler.notify_off(demand_id)
         self.scheduler.notify_change()
 
-    def start_template(self, template_id: str, source: str) -> Demand:
-        before = self.registry.get(template_id)
-        run = self.devices.start_template(template_id, source=source, now=self.clock())
-        return self._saved(before, run)
-
     # -- machines --------------------------------------------------------------------
     def save_device(
         self, device: str, definition: dict, **how: bool | str | None

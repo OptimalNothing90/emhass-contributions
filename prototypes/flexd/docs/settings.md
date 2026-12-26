@@ -52,7 +52,6 @@ your time zone. Put them into `flexd.yaml` or into the environment, which wins.
 | `devices` | - | Machines with a program | - |
 | `power_groups` | - | Loads that together stay below a power | - |
 | `standing_demands` | - | Needs that return daily | - |
-| `templates` | - | Deprecated: demands started by name; use devices | - |
 
 Device types with programs of their own: `dishwasher`, `washing-machine`, `dryer`. What goes into the lists is in
 [devices](devices.md) and in `flexd.yaml.example`.

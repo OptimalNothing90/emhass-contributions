@@ -33,7 +33,6 @@ More about: [machines with a program](docs/devices.md), [forecasts from outside]
 | **plan** | EMHASS's answer for all needs together, with a setpoint per demand and a start time per device |
 | standing demand | a demand that `flexd.yaml` repeats every day |
 | fixed load | a load EMHASS plans without flexd |
-| template | the way before devices: a demand started by its name |
 
 ## State of things
 

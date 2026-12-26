@@ -264,7 +264,7 @@ class Registry:
         """Register or re-declare; `known`: refused when it is there already (False), or
         not any more (True). `now` is injectable like refresh/list_active/sweep:
         expiry of the existing entry is judged against it, so pinned-time callers
-        (materialize, templates) never see wall-clock expiry."""
+        (materialize) never see wall-clock expiry."""
         with self._lock:
             demand = demand.model_copy()
             now = now or utcnow()

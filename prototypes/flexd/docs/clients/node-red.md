@@ -316,5 +316,5 @@ equivalent under `/api/v1/...` — see the [agent guide](agents.md) for the JSON
   proof. Never open flexd, EMHASS or the broker to the internet.
   [Who can reach what](../exposure.md) has the settings.
 - Simple-API poll endpoints (`setpoint`, `on`, `status`) never return a 404 or other HTTP error —
-  they always return a value. Mutating endpoints (`register`, `done`, `refresh`,
-  `templates/.../start`) fail loudly with a non-2xx status instead of failing silently.
+  they always return a value. Mutating endpoints (`register`, `done`, `refresh`)
+  fail loudly with a non-2xx status instead of failing silently.

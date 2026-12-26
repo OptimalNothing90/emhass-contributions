@@ -109,29 +109,6 @@ def test_duplicate_standing_ids_rejected(tmp_path):
         load_config(p)
 
 
-def test_duplicate_template_ids_rejected(tmp_path):
-    dup = YAML + (
-        "templates:\n"
-        "  - id: dishwasher\n    nominal_power_w: 2000\n    energy_wh: 1400\n"
-        "  - id: dishwasher\n    nominal_power_w: 1000\n    energy_wh: 700\n"
-    )
-    p = tmp_path / "flexd.yaml"
-    p.write_text(dup, encoding="utf-8")
-    with pytest.raises(ValueError, match="duplicate template"):
-        load_config(p)
-
-
-def test_template_id_collides_with_standing_rejected(tmp_path):
-    collide = YAML + (
-        "templates:\n"
-        "  - id: waterheater\n    nominal_power_w: 2000\n    energy_wh: 1400\n"
-    )
-    p = tmp_path / "flexd.yaml"
-    p.write_text(collide, encoding="utf-8")
-    with pytest.raises(ValueError, match="collide"):
-        load_config(p)
-
-
 def test_ts_round_default_and_validation(tmp_path):
     p = tmp_path / "flexd.yaml"
     p.write_text(YAML, encoding="utf-8")
@@ -363,3 +340,11 @@ def test_emhass_token_of_the_wrong_yaml_type_fails_without_showing_it(tmp_path):
     with pytest.raises(ValueError, match="emhass_token") as exc:
         load_config(_write(tmp_path, "emhass_token: 1234567890123456\n"))
     assert "1234567890123456" not in str(exc.value)
+
+
+def test_templates_are_gone_and_flexd_says_what_to_use(tmp_path, caplog):
+    path = tmp_path / "flexd.yaml"
+    path.write_text("templates:\n  - {id: a, nominal_power_w: 1, energy_wh: 1}\n")
+    load_config(path)
+    assert "templates is gone since 0.7.0" in caplog.text
+    assert "do you mean" not in caplog.text

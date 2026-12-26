@@ -231,20 +231,6 @@ After `rejected`, `down` or `stale_inputs` the plan before it stays in force for
 
 ![TODO screenshot: watchdog logic block]
 
-### 5. Trigger a template — one button, deadline computed for you
-
-If you've configured a [trigger template](../devices.md#templates) (e.g. `water-heater`) in
-`flexd.yaml`, wire a Loxone start button to:
-
-```
-POST /simple/templates/water-heater/start?source=loxone
-```
-
-flexd works out the deadline from the template's `deadline_rules` and the current time — you
-don't need to compute `deadline_in_h` yourself. Pressing the button again while the instance is
-still active is a harmless refresh (the deadline is not recomputed); to restart with a fresh
-deadline, call `done` first, then `start` again.
-
 ## Fail-safe contract
 
 - **Follow `on` (or `setpoint`), and only until its `valid_until`.** flexd puts every rule into this one
@@ -261,5 +247,5 @@ deadline, call `done` first, then `start` again.
   proof. Never open flexd, EMHASS or the broker to the internet.
   [Who can reach what](../exposure.md) has the settings.
 - Simple-API poll endpoints (`setpoint`, `on`, `status`) never return a 404 or other HTTP error —
-  they always return a value. Mutating endpoints (`register`, `done`, `refresh`,
-  `templates/.../start`) fail loudly with a non-2xx status instead of failing silently.
+  they always return a value. Mutating endpoints (`register`, `done`, `refresh`)
+  fail loudly with a non-2xx status instead of failing silently.

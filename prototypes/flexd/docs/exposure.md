@@ -86,7 +86,7 @@ that topic can switch it. The bundled broker knows two users and no anonymous on
 | User | Password in `.env` | May |
 |---|---|---|
 | `flexd` | `FLEXD_MQTT_PASSWORD` | everything under `flexd/` |
-| `client` | `FLEXD_MQTT_CLIENT_PASSWORD` | read `flexd/#`; demands (`flexd/demands/+/+/set`, `delete`, `refresh`), templates (`start`) and machines (`flexd/devices/+/+/announce`, `set`, `running`, `done`, `cancel`, `power`) |
+| `client` | `FLEXD_MQTT_CLIENT_PASSWORD` | read `flexd/#`; demands (`flexd/demands/+/+/set`, `delete`, `refresh`), and machines (`flexd/devices/+/+/announce`, `set`, `running`, `done`, `cancel`, `power`) |
 
 **Every client can speak for every machine**: report the washing machine as done, or send readings its programs are learned
 from. A client that shall only read gets a user of its own without the `write` lines.

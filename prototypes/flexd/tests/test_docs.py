@@ -157,7 +157,7 @@ def test_every_topic_is_sent_or_heard():
         "flexd/plan/demands/[^/]+/(on|setpoint|valid_until)",
         f"flexd/plan/devices/[^/]+/(phase|event|{'|'.join(DEVICE_LEAVES + OTHER_LEAVES)})",
         "flexd/plan/news/[^/]+",
-        "flexd/(demands|templates|devices|messages)/[^/]+/[^/]+/error",
+        "flexd/(demands|devices|messages)/[^/]+/[^/]+/error",
     ]
     pattern = r"(?<![\w/.-])flexd/(?:plan|demands|templates|devices|messages|availability)[^\s`\"'|)]*"
     for doc, topic in named(pattern):

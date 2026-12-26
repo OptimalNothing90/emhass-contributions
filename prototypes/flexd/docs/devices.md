@@ -461,21 +461,3 @@ For clients such as Loxone, always about the newest need of the device:
 | `POST .../program?number=2` or `?program=eco`: the program of the load that waits and of the next one | `1` |
 | `POST .../power?watts=1500` or `?kw=1.5` | `1` |
 | `GET .../reason`, `GET .../waits_for` | text, `-` for none |
-
-## Templates
-
-`templates` are the way before devices, still supported and not developed further. A template registers a
-demand with a deadline from rules like those above; flexd may split it, and does not know that it runs.
-
-```yaml
-templates:
-  - id: dishwasher
-    nominal_power_w: 2000
-    energy_wh: 1400
-    interruptible: false
-    default_finish_in_h: 8     # when no rule matches
-    deadline_rules: [{if_started_between: "06:00-12:00", finish_by: "15:00"}]
-```
-
-`POST /simple/templates/dishwasher/start?source=loxone`, `POST /api/v1/templates/dishwasher/start` or the topic
-`flexd/templates/ha/dishwasher/start` start it. While it is pending, starting again only keeps it alive.

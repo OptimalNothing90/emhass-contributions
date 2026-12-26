@@ -85,7 +85,7 @@ class MqttBridge:
 
     # -- intake ---------------------------------------------------------------
     async def handle_message(self, topic: str, payload: str) -> None:
-        """{base}/{demands|templates|devices|messages}/{source}/{id}/{action}. A refusal is
+        """{base}/{demands|devices|messages}/{source}/{id}/{action}. A refusal is
         answered on .../error."""
         prefix = self._base + "/"  # may have segments of its own
         parts = topic.removeprefix(prefix).split("/")
@@ -147,9 +147,6 @@ class MqttBridge:
         with contextlib.suppress(Unknown):  # the broker may deliver it twice
             self._actions.withdraw(demand_id, source, tell_mqtt=False)
         await self.clear_expired([demand_id])
-
-    async def _start(self, source: str, template_id: str, payload: str) -> None:
-        self._actions.start_template(template_id, source)
 
     # -- machines: the bodies are REST's, `source` comes from the topic
     async def _announce(self, source: str, device: str, payload: str) -> None:
@@ -215,7 +212,6 @@ class MqttBridge:
         ("demands", "set"): _set,
         ("demands", "refresh"): _refresh,
         ("demands", "delete"): _delete,
-        ("templates", "start"): _start,
         ("devices", "announce"): _announce,
         ("devices", "set"): _set_start,
         ("devices", "running"): _running,

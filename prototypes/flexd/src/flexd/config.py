@@ -108,8 +108,8 @@ class MqttConfig(BaseModel):
         return v
 
 
-class _Load(BaseModel):
-    """What standing demands and templates have in common; see models.Demand."""
+class StandingDefinition(BaseModel):
+    """A need that returns daily; see models.Demand."""
 
     id: str = Field(pattern=ID_PATTERN)
     type: str = "generic"
@@ -123,8 +123,6 @@ class _Load(BaseModel):
             raise ValueError(f"{self.id}: interruptible: false needs modulating: false")
         return self
 
-
-class StandingDefinition(_Load):
     daily_hours: float | None = Field(default=None, gt=0)
     daily_energy_wh: float | None = Field(default=None, gt=0)
     window: tuple[str, str]
@@ -182,12 +180,6 @@ def _no_bracket_overlap(rules: list[DeadlineRule]) -> list[DeadlineRule]:
 
 
 Rules = Annotated[list[DeadlineRule], AfterValidator(_no_bracket_overlap)]
-
-
-class TemplateDefinition(_Load):
-    energy_wh: float = Field(gt=0)
-    default_finish_in_h: float = Field(default=8, gt=0)
-    deadline_rules: Rules = []
 
 
 class DeviceDefinition(BaseModel):
@@ -441,9 +433,6 @@ class FlexdConfig(BaseModel):
         [], "Loads that together stay below a power", max_length=16
     )
     standing_demands: list[StandingDefinition] = setting([], "Needs that return daily")
-    templates: list[TemplateDefinition] = setting(
-        [], "Deprecated: demands started by name; use devices"
-    )
 
     _origins: dict[str, str] = PrivateAttr(default_factory=dict)
 
@@ -636,15 +625,14 @@ def _check_power_groups(cfg: FlexdConfig) -> None:
     step = timedelta(minutes=cfg.timestep_min)
     needs = {d.id: d.least_peak_w(step) for d in cfg.devices}
     needs |= {
-        d.id: 0 if d.modulating else d.nominal_power_w
-        for d in (*cfg.standing_demands, *cfg.templates)
+        d.id: 0 if d.modulating else d.nominal_power_w for d in cfg.standing_demands
     }
     seen = set()
     for group in cfg.power_groups:
         if group.id in seen:
             raise ValueError(f"duplicate power group id {group.id!r}")
         seen.add(group.id)
-        others = {d.id for d in (*cfg.standing_demands, *cfg.templates)}
+        others = {d.id for d in cfg.standing_demands}
         if group.one_at_a_time and (wrong := others & {*group.members}):
             raise ValueError(
                 f"power group {group.id}: one_at_a_time is for devices, not for "
@@ -653,7 +641,7 @@ def _check_power_groups(cfg: FlexdConfig) -> None:
         for member in group.members:
             if member not in needs:
                 log.warning(
-                    "power group %s: %r is no device, template or standing demand; it "
+                    "power group %s: %r is no device or standing demand; it "
                     "counts only while a demand has this id",
                     group.id,
                     member,
@@ -741,6 +729,12 @@ def load_config(path: Path | str | None) -> FlexdConfig:
     return cfg
 
 
+REMOVED = {
+    "templates": "0.7.0 and does nothing: make a device of each (docs/devices.md), or register a "
+    "demand with its deadline (docs/clients)",
+}
+
+
 def _warn_of_unknown(raw: dict) -> None:
     """A mistyped api_token would leave the door open without a word."""
     known: dict[str, set[str]] = {}
@@ -750,7 +744,9 @@ def _warn_of_unknown(raw: dict) -> None:
     for block, names in known.items():
         given = raw.get(block) if block else raw
         for key in given if isinstance(given, dict) else ():
-            if key not in names:
+            if not block and key in REMOVED:
+                log.warning("flexd.yaml: %s is gone since %s", key, REMOVED[key])
+            elif key not in names:
                 near = difflib.get_close_matches(str(key), names, 1)
                 hint = f"; do you mean {near[0]}?" if near else ""
                 where = f"{block}." if block else ""
@@ -758,11 +754,10 @@ def _warn_of_unknown(raw: dict) -> None:
 
 
 def _check_names(cfg: FlexdConfig) -> None:
-    """One id, one thing: a machine that is also a template would be planned twice."""
+    """One id, one thing: a machine that is also a standing demand would be planned twice."""
     owner: dict[str, str] = {}
     for kind, entries in (
         ("standing demand", cfg.standing_demands),
-        ("template", cfg.templates),
         ("device", cfg.devices),
     ):
         for entry in entries:
@@ -814,7 +809,7 @@ def agree_with_emhass(cfg: FlexdConfig, emhass: dict | None) -> None:
             )
     if cfg.horizon_steps is None:
         cfg.horizon_steps = 24 * 60 // cfg.timestep_min
-    uses_clock = cfg.devices or cfg.standing_demands or cfg.templates
+    uses_clock = cfg.devices or cfg.standing_demands
     if uses_clock and "timezone" not in cfg._origins:
         log.warning("timezone is not set: times of day are read as UTC")
     _check_power_groups(cfg)

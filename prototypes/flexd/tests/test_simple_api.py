@@ -126,36 +126,6 @@ def test_simple_setpoint_never_404(client):
     assert client.get("/simple/demands/ghost/on").text == "0"
 
 
-def test_template_start_simple(client_with_templates):
-    assert (
-        client_with_templates.post(
-            "/simple/templates/dishwasher/start?source=loxone"
-        ).text
-        == "1"
-    )
-    assert (
-        client_with_templates.post(
-            "/simple/templates/ghost/start?source=loxone"
-        ).status_code
-        == 404
-    )
-
-
-def test_simple_template_retrigger_foreign_source_409(client_with_templates):
-    assert (
-        client_with_templates.post(
-            "/simple/templates/dishwasher/start?source=loxone"
-        ).status_code
-        == 201
-    )
-    assert (
-        client_with_templates.post(
-            "/simple/templates/dishwasher/start?source=ha"
-        ).status_code
-        == 409
-    )
-
-
 def test_simple_standing_done_routes_to_mark_done(client, standing_fake):
     assert (
         client.post(
@@ -340,22 +310,6 @@ def test_simple_register_modulating_query(client, registry):
     )
     assert r.status_code == 201
     assert registry.get("pump").modulating is False
-
-
-# -- #1 Lows: withdraw racing a template re-trigger ---------------------------------
-def test_simple_template_retrigger_racing_withdraw_is_409_not_404(tmp_path):
-    from tests.test_rest_api import _client_with_templates_over
-    from tests.test_templates import WithdrawnMidRefresh
-
-    client = _client_with_templates_over(WithdrawnMidRefresh(tmp_path / "d.json"))
-    assert (
-        client.post("/simple/templates/dishwasher/start?source=loxone").status_code
-        == 201
-    )
-    r = client.post("/simple/templates/dishwasher/start?source=loxone")
-    assert r.status_code == 409
-    assert "withdrawn" in r.text
-    assert client.post("/simple/templates/ghost/start?source=loxone").status_code == 404
 
 
 def test_simple_status_stale_inputs(registry):

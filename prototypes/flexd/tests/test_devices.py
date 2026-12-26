@@ -697,7 +697,10 @@ def test_device_mistakes_stop_flexd_at_start(change, words):
 
 
 def test_one_machine_is_not_configured_twice(tmp_path):
-    twice = YAML + "templates:\n  - {id: dryer, nominal_power_w: 1, energy_wh: 1}\n"
+    twice = (
+        YAML + "standing_demands:\n"
+        "  - {id: dryer, nominal_power_w: 1, daily_hours: 1, window: 10:00-12:00}\n"
+    )
     with pytest.raises(ValueError, match="planned twice"):
         Home(tmp_path, text=twice)
 
