@@ -340,7 +340,7 @@ export function draw(always = true) {
   typeAgain();
   for (const [id, about] of open) {
     const section = document.getElementById(id);
-    // one about another time comes back closed, or it would ask EMHASS again by itself
+    // one about another time comes back closed: what it says is not about this one
     if (section?.dataset.about === about) section?.setAttribute("open", "");
   }
   if (focus) document.getElementById(focus)?.focus();

@@ -11,7 +11,7 @@ import pytest
 
 from flexd.errors import Invalid, NoAnswer, Unknown
 from tests.house import HORIZON, SEVEN, House, device, served
-from tests.test_joint import local
+from tests.test_joint import local, pump
 
 DISHWASHER = {"type": "dishwasher"}
 ONE = {"programs": [{"energy_wh": 900, "duration_min": 60}]}
@@ -244,6 +244,17 @@ def test_a_question_and_a_cycle_take_turns(tmp_path):
 
     said, _ = asyncio.run(both())
     assert said["start_at"] and house.view.raw_plan == before
+
+
+def test_a_steady_pump_is_as_calm_as_in_the_live_plan(tmp_path):
+    house = House(tmp_path, [DISHWASHER])
+    pump(house, steady=True, modulating=True, window_start=SEVEN + timedelta(hours=1))
+    house.cycle()
+    house.now = SEVEN + timedelta(minutes=15)
+    pump(house, steady=True, modulating=True)
+    assert ask(house)["start_at"]
+    sent = house.solver.payloads[-1]
+    assert 1 in sent["start_timesteps_of_each_deferrable_load"]
 
 
 def test_waiting_for_a_cycle_counts(tmp_path, monkeypatch):

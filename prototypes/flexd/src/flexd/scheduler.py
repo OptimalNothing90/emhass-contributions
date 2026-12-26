@@ -40,7 +40,7 @@ CALLER_WAITS_S = 90  # in which the house's automation gets its answer
 SHARE_WITH_MACHINES = 0.7  # the rest is for its own request, when that brings no plan
 TOO_SHORT_S = 20
 LIVE_SHARE = 1 / 3  # of a cycle's time that dry runs must leave
-# for all plans one question needs, waiting for a cycle included
+# for the plan a question needs, waiting for a cycle included
 QUESTION_BUDGET_S = 60.0
 
 
@@ -419,7 +419,7 @@ class Scheduler:
                 (demands, house), inputs = ask(now), await self._inputs(now)
                 planner = self.planner.for_a_question()
 
-                async def solve(demands: list[Demand]) -> Schedule:
+                async def solve(demands: list[Demand]) -> Proposal:
                     best, *_ = await planner.plan(
                         house,
                         now=now,
@@ -430,9 +430,9 @@ class Scheduler:
                     )
                     if planner.unanswered is not None:
                         raise planner.unanswered
-                    return best.schedule
+                    return best
 
-                return await self._calmly(solve, demands, house, now)
+                return (await self._calmly(solve, demands, house, now)).schedule
 
     async def _solve(
         self, demands: list, house: list, now: datetime, until: float

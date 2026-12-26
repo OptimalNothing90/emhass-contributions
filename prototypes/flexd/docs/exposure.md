@@ -39,7 +39,7 @@ It is off by default. With it, every request that changes something needs one of
 MCP (`/mcp`, [agents](clients/agents.md)) goes through the same checks. Its requests are all `POST`, so with a token set
 every one of them needs it, reading too.
 
-Without it, whoever reaches flexd can also ask what another start would cost, which makes EMHASS calculate. At most four
+Without it, whoever reaches flexd can also ask when to start a machine, which makes EMHASS calculate. At most ten
 such questions wait at a time, and the plans of the house go in between.
 
 With `FLEXD_API_TOKEN_FOR_READS` the reading calls of every guide need it too. In evcc's `OPTIMIZER_URI` the

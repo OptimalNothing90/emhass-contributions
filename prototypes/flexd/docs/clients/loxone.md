@@ -191,7 +191,7 @@ GET /simple/demands/water-heater/on
 **These poll endpoints never return an HTTP error, even for an id flexd has never seen.** They
 always return a number, so a Virtual Input's error handling never has to special-case flexd:
 `0` covers "off", "unknown id", and "expired" alike. Mutating endpoints (register, done,
-refresh, template start) behave the opposite way — they fail loudly with a non-2xx status so a
+refresh) behave the opposite way — they fail loudly with a non-2xx status so a
 misconfigured Virtual Output is visible in the Miniserver's log.
 
 ![TODO screenshot: Virtual Input polling configuration]

@@ -4,8 +4,8 @@ theirs; checks, wording and side effects live here.
 
 Words: a **device** is a machine that runs programs. A **need** is what the house wants
 done by a time: one run of a device, or a **demand**, an amount of energy a client
-sends. The **plan** is EMHASS's answer for all of them. A template is an older way to
-send a demand, a standing demand one that flexd.yaml repeats every day.
+sends; a standing demand is one that flexd.yaml repeats every day. The **plan** is
+EMHASS's answer for all of them.
 """
 
 import asyncio

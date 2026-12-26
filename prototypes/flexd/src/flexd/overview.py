@@ -35,18 +35,15 @@ def problem(state: str, scheduler, evcc: dict | None = None) -> dict | None:
     return {"code": state, "text": text, "fix": fix, "details": reason}
 
 
-def blocks(
-    steps, start: datetime, end: datetime, *, same_power: bool = False
-) -> list[tuple]:
+def blocks(steps, start: datetime, end: datetime) -> list[tuple]:
     """The steps (start, end, watts) with power inside [start, end). Adjacent ones are
-    joined, with their mean power; with `same_power` only those of equal power."""
+    joined, with their mean power."""
     out: list[tuple] = []
     for a, b, watts in steps:
         a, b = max(a, start), min(b, end)
         if watts < OFF_BELOW_W or a >= b:
             continue
-        joins = bool(out) and out[-1][1] == a
-        if joins and not (same_power and abs(out[-1][2] - watts) >= 1):
+        if out and out[-1][1] == a:
             first, _, before = out.pop()
             watts = (before * (a - first) + watts * (b - a)) / (b - first)
             a = first
@@ -54,10 +51,10 @@ def blocks(
     return out
 
 
-def shown_blocks(steps, start: datetime, end: datetime, iso, **how) -> list[dict]:
+def shown_blocks(steps, start: datetime, end: datetime, iso) -> list[dict]:
     return [
         {"start": iso(a), "end": iso(b), "mean_w": round(watts)}
-        for a, b, watts in blocks(steps, start, end, **how)
+        for a, b, watts in blocks(steps, start, end)
     ]
 
 

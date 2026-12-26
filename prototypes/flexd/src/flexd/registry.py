@@ -233,23 +233,6 @@ class Registry:
                 f"{demand.id} is owned by {demand.source!r}, not {source!r}"
             )
 
-    def _admit(self, demand: Demand, now: datetime) -> Demand | None:
-        """The run this one goes on with, None for a new one. Refuses what may not be
-        registered."""
-        existing = self._demands.get(demand.id)
-        if existing is not None and existing.expires_at <= now:
-            # expired but not swept yet: gone as far as the API is concerned (same rule
-            # as refresh). It owns nothing and is not the same run, so another source may
-            # take the id now instead of after the next sweep.
-            existing = None
-        if existing is None:
-            self._check_room(now)
-        else:
-            self._check_source(existing, demand.source)
-        if any(n.id == demand.id for n in self._programs.values()):
-            raise OwnershipError(f"{demand.id} is the id of a machine's run")
-        return existing
-
     # -- API ----------------------------------------------------------------
     def upsert(
         self, demand: Demand, now: datetime | None = None, *, known: bool | None = None
@@ -261,7 +244,18 @@ class Registry:
         with self._lock:
             demand = demand.model_copy()
             now = now or utcnow()
-            existing = self._admit(demand, now)
+            existing = self._demands.get(demand.id)
+            if existing is not None and existing.expires_at <= now:
+                # expired but not swept yet: gone as far as the API is concerned (same rule
+                # as refresh). It owns nothing and is not the same run, so another source
+                # may take the id now instead of after the next sweep.
+                existing = None
+            if existing is None:
+                self._check_room(now)
+            else:
+                self._check_source(existing, demand.source)
+            if any(n.id == demand.id for n in self._programs.values()):
+                raise OwnershipError(f"{demand.id} is the id of a machine's run")
             if known is not None and known != (existing is not None):
                 there = "not there any more" if known else "there already"
                 raise Conflict(f"{demand.id} is {there}")
@@ -302,8 +296,8 @@ class Registry:
     def refresh(
         self, demand_id: str, source: str, now: datetime | None = None
     ) -> Demand:
-        """Keep a demand alive. Never shortens it: a template's demand ends some time
-        after its deadline. Never revives it, swept or not."""
+        """Keep a demand alive. Never shortens it, and never revives it, swept or
+        not."""
         with self._lock:
             now = now or utcnow()
             d = self._check_owner(demand_id, source)
