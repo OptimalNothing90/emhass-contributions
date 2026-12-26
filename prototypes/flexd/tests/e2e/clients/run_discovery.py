@@ -225,6 +225,8 @@ def scenarios(house: House, ha: Assistant) -> None:
     say("2. a machine of a free kind, made over REST")
     device("bread")
     wait_for("its entities", lambda: ha.of_flexd().keys() == ENTITIES, 60)
+    # each is there a moment before it hears that flexd is online
+    wait_for("its states", lambda: "unavailable" not in ha.of_flexd().values(), 30)
     say(f"  {sorted(ha.of_flexd().items())}")
     assert friendly().startswith("Bread maker")
     unknown = {k for k, v in ha.of_flexd().items() if v == "unknown"}

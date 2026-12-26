@@ -9,7 +9,7 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
-## 0.7.0
+## 0.7.0 (2026-12-26)
 
 Less to maintain, before anybody else begins with it. Addresses, topics and files of 0.6.0 work as before, except for what is removed.
 

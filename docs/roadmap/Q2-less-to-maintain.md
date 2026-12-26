@@ -35,14 +35,24 @@ The words of the page went into a package of their own, [B2](B2-page-says-what-i
 
 | Lines | 0.6.0 | 0.7.0 | |
 |---|---:|---:|---:|
-@TABLE@
+| Source, Python | 16,432 | 15,959 | −473 |
+| Page and texts | 2,467 | 2,439 | −28 |
+| Tests, Python | 29,075 | 27,382 | −1,693 |
+| Guides | 2,765 | 2,639 | −126 |
+| **All** | **50,739** | **48,419** | **−2,320** |
 
 - **The two features are gone**: `templates` and trying out other plans, with their addresses, topics, tools and texts. A file that still has `templates` gets one sentence at the start that says what to use, and flexd starts.
 - **Shorter with the same behaviour**: one field list for announcing over REST, MQTT and the plain addresses; one house per question instead of a list; wrappers with one caller; one contract for whoever switches something, where
   five guides had their own copy; one set-up for the tests of the doors, one table for refused plans and one for refused demands.
 - **Why not more.** `vulture` finds nothing unused. A second reading of the whole source by Astra found six places with 46 lines; four were taken, two would only have made the code denser. What is left does different things that
   look alike.
-@CHECKED@
+- **The cut had two defects, both found in review**: asking when to start a machine failed beside a demand with a minimum run time, and no longer asked EMHASS when no start could be found. Fixed. The tests that would have noticed had
+  gone with the feature; they are back, for the question that is left.
+
+**Checked**: coverage 97.2 % before and after, 256 lines not covered before, 252 now. Suite; compose run and the simulated day of C3 against EMHASS 0.21.0; the stands of
+Home Assistant (blueprints in German, discovery) and Node-RED. One round of review by Astra on the cut, two of its eight findings severe.
+
+**Known and left**: a saved machine with the same id as a template was hidden by it, and is there again now. As long as a demand of that template is registered, some hours at most, registering it again is refused.
 
 ### What costs more than it gives: for the owner to decide
 

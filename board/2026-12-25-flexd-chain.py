@@ -166,6 +166,11 @@ NOTES = {
         "answer back. A simulated day against EMHASS 0.21.0; the first real house is left to "
         "the owner. For flexd 0.6.0."
     ),
+    "Q2": (
+        "Less to maintain: the old templates and trying out other plans are gone, the rest does "
+        "the same with fewer lines (2,320 less, 473 of them source). A file that still has "
+        "templates gets a message. For flexd 0.7.0."
+    ),
 }
 
 
