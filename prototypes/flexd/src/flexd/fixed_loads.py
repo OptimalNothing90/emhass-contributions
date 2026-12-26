@@ -64,7 +64,7 @@ REQUIRED = (
 # def_current_power is runtime-only: absent means "not running", the same as 0
 PER_LOAD_KEYS = {*APPENDED, *CHECKED_ONLY, *REQUIRED, "def_current_power"}
 
-_TIMESTEPS = "operating_timesteps_of_each_deferrable_load"
+TIMESTEPS = "operating_timesteps_of_each_deferrable_load"
 LEGACY_NAMES = {
     "P_deferrable_nom": "nominal_power_of_deferrable_loads",
     "def_total_hours": "operating_hours_of_each_deferrable_load",
@@ -110,7 +110,7 @@ def check_lists(params: dict, count: int) -> None:
     for key, value in params.items():
         if key in LEGACY_NAMES:
             raise ValueError(f"{key}: use the name {LEGACY_NAMES[key]}")
-        if key == _TIMESTEPS:
+        if key == TIMESTEPS:
             # EMHASS zeroes the hours of every load once this key is present
             raise ValueError(f"{key}: use operating_hours_of_each_deferrable_load")
         if key not in PER_LOAD_KEYS:

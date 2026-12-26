@@ -11,7 +11,7 @@ from flexd.words import TEXT
 AHEAD = timedelta(hours=24)
 
 # code: what is wrong, what to do about it
-CODES = "down", "token", "rejected", "stale_inputs", "stale", "car"
+CODES = "down", "token", "rejected", "stale_inputs", "caller", "stale", "car"
 PROBLEMS = {c: (TEXT["en"][f"text_{c}"], TEXT["en"][f"fix_{c}"]) for c in CODES}
 
 
@@ -25,6 +25,8 @@ def problem(state: str, scheduler, evcc: dict | None = None) -> dict | None:
         state, reason = "rejected", str(error) or "EMHASS took too long"
     if state == "rejected" and isinstance(error, TokenProblem):
         state = "token"
+    if state == "stale_inputs" and scheduler.follows:
+        state = "caller"
     if state not in PROBLEMS and evcc and evcc["problem"]:
         state, reason = "car", evcc["problem"]
     if state not in PROBLEMS or (state == "rejected" and isinstance(error, Outdated)):

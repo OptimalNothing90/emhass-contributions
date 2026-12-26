@@ -213,7 +213,7 @@ class JointPlanner:
         schedule: Schedule | None = None,
     ):
         self._driver = driver
-        self._step, self._horizon = step, horizon_steps
+        self._step, self.steps = step, horizon_steps
         self.groups = groups
         # a new schedule has to save more than this, in the currency of the prices
         self._min_saving = min_saving
@@ -267,7 +267,7 @@ class JointPlanner:
                 return programs
         return self.schedule.programs
 
-    def failed(self, reason: str) -> None:
+    def failed(self, reason: str | None) -> None:
         """The cycle brought nothing; the times before stay as long as they can."""
         self.problem = reason
 
@@ -421,16 +421,19 @@ class JointPlanner:
         anchor: datetime,
         build: Callable[[list[Sequence], list[PowerGroup]], tuple[dict, dict]],
         until: float,
+        steps: int | None = None,
         solve_anyway: bool = False,
     ) -> list[Proposal]:
         """What to solve for the live needs in `house`, best first. A second proposal
         stands behind starts that were kept without a dry run to confirm them. `build`
         makes the payload with this round's demands and forecasts. `until` is the
         time.monotonic() at which the dry runs have to be over. `solve_anyway`: also when
-        there is no start to find, so that the first proposal has its answer.
+        there is no start to find, so that the first proposal has its answer. `steps`: how far
+        this plan goes.
 
         Raises NoSolution when the house has no plan whatever the open needs do,
         PlanStartMoved, and the httpx errors of an EMHASS that is not there."""
+        self.steps = steps or self.steps
         fixed = [n for n in house if n.is_fixed]
         committed = [q for n in fixed if (q := self._committed(n, n.start, anchor))]
         groups = self._limits(committed)
@@ -504,7 +507,7 @@ class JointPlanner:
         first = max(0, math.floor((start - anchor) / self._step))
         powers = need.program.on_grid(
             self._step, start - (anchor + first * self._step)
-        )[: max(0, self._horizon - first)]
+        )[: max(0, self.steps - first)]
         if not powers:
             return None
         return Sequence(need.device, tuple(powers), (first,))
@@ -523,7 +526,7 @@ class JointPlanner:
                 group = replace(group, one_at_a_time=False)
                 if group.max_power_w is None:
                     continue
-            drawn = [0.0] * self._horizon
+            drawn = [0.0] * self.steps
             for seq in committed:
                 if seq.id in group.members:
                     for k, watts in enumerate(seq.powers, start=seq.starts[0]):
@@ -561,7 +564,7 @@ class JointPlanner:
                 )
         quiet = frozenset(
             k
-            for k in range(self._horizon)
+            for k in range(self.steps)
             if is_quiet(
                 need.quiet, anchor + k * self._step, anchor + (k + 1) * self._step
             )
@@ -574,7 +577,7 @@ class JointPlanner:
             if seq.id in group.members
             for k in range(seq.starts[0], seq.end)
         }
-        last = self._horizon - len(powers)
+        last = self.steps - len(powers)
         starts = tuple(
             k
             for k in range(last + 1)
@@ -584,7 +587,7 @@ class JointPlanner:
         if starts:
             return Placeable(need, Sequence(need.device, powers, starts))
         latest = need.latest_start
-        if latest + need.program.duration <= anchor + self._horizon * self._step:
+        if latest + need.program.duration <= anchor + self.steps * self._step:
             seq = self._committed(need, latest, anchor)
             if seq is None:
                 return "it has to run before the next plan begins, by its latest start"
@@ -592,7 +595,7 @@ class JointPlanner:
             if taken:
                 return f"it may not run beside {', '.join(sorted(taken))}"
             return Placeable(need, seq, exact=latest)
-        hours = self._horizon * self._step / timedelta(hours=1)
+        hours = self.steps * self._step / timedelta(hours=1)
         return f"EMHASS plans {hours:g} h ahead and no start lies within them yet"
 
     async def _choose(

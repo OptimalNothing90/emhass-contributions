@@ -160,6 +160,12 @@ NOTES = {
         "of times per card and one end per run, and clear buttons in English and German. After "
         "the review of size and plausibility. For flexd 0.5.1."
     ),
+    "C3": (
+        "One plan for the whole house by changing one address: the automation that asks EMHASS "
+        "asks flexd instead, which puts machines and cars behind its loads and gives EMHASS's "
+        "answer back. A simulated day against EMHASS 0.21.0; the first real house is left to "
+        "the owner. For flexd 0.6.0."
+    ),
 }
 
 

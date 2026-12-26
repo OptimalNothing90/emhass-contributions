@@ -532,3 +532,14 @@ async def test_publish_plan_state_ok_has_no_reason(bridge):
     await b.publish_plan(state="ok")
     state = next(p for t, p, _ in pub.published if t == "flexd/plan/state")
     assert json.loads(state)["reason"] is None
+
+
+async def test_a_demand_withdrawn_while_emhass_plans_leaves_nothing_behind(bridge):
+    b, pub, registry = bridge
+    mapped = {"dishwasher": {"slot": 0, "clamped": False, "nominal_power_w": 2000}}
+    b._view.adopt(PLAN, mapped, now=datetime.now(timezone.utc))
+    await b.clear_expired(["dishwasher"])  # its end, and then the plan that has it
+    await b.publish_plan(state="ok")
+    last = {topic: payload for topic, payload, _ in pub.published}
+    assert last["flexd/plan/demands/dishwasher/on"] == ""
+    assert last["flexd/plan/demands/dishwasher/setpoint"] == ""

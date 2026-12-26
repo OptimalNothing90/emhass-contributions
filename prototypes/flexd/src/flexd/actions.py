@@ -445,6 +445,10 @@ class Actions:
                     while in_phase(PLANNING):
                         await asyncio.sleep(0.5)
                     return
+                while in_phase(PLANNING) and self.scheduler.waits_for_the_caller(
+                    self.clock()
+                ):
+                    await asyncio.sleep(1)
                 # a change by somebody else can cost a plan: a second and a third try
                 for attempt in range(3):
                     if not in_phase(PLANNING) and not (fresh and attempt == 0):
@@ -1269,7 +1273,18 @@ class Actions:
             "house": at_the_moment(self._timeline(cars), now),
             "cars": cars,
             "evcc": evcc,
+            # the house's own automation, when it asks EMHASS through flexd
+            "caller": self.scheduler.follows
+            and {"last": iso(cycle.caller.last)}
+            or None,
         }
+
+    def lead_again(self) -> None:
+        """The house's automation asks EMHASS itself again, or not at all: flexd asks by
+        itself from now on."""
+        if self.scheduler.caller is not None:
+            self.scheduler.caller.leave()
+        self.scheduler.notify_change()
 
     def timeline(self) -> dict:
         """The next 24 hours: when each machine, demand and fixed load draws power, sun,
@@ -1282,7 +1297,7 @@ class Actions:
             self.devices.names(),
             cars,
             self.view,
-            self._fixed_loads,
+            (self._fixed_loads + [""] * self.scheduler.loads)[: self.scheduler.loads],
             self.clock(),
             self.devices.iso,
         )

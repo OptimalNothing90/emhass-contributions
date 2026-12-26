@@ -17,6 +17,7 @@ from typing import NamedTuple
 import httpx
 
 from flexd.aggregator import build_runtimeparams, grid_anchor
+from flexd.caller import Caller, Inputs
 from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.fixed_loads import check_complete
 from flexd.joint import JointPlanner, Proposal, Schedule, grid_cost
@@ -34,6 +35,11 @@ from flexd.storage import write_json
 log = logging.getLogger(__name__)
 
 TOGETHER_S = 0.5  # two machines announced one after the other share a solve
+# no cycle: the plan before holds until the house's automation asks
+NOT_ASKED = "your automation has not asked in this step yet"
+CALLER_WAITS_S = 90  # in which the house's automation gets its answer
+SHARE_WITH_MACHINES = 0.7  # the rest is for its own request, when that brings no plan
+TOO_SHORT_S = 20
 LIVE_SHARE = 1 / 3  # of a cycle's time that dry runs must leave
 # for all plans one question needs, waiting for a cycle included
 QUESTION_BUDGET_S = 60.0
@@ -46,6 +52,7 @@ class Solved(NamedTuple):
     plan: dict | None
     mapping: dict
     schedule: Schedule
+    loads: int = 0  # EMHASS's own ones, before flexd's
 
 
 @dataclass(frozen=True)
@@ -97,7 +104,9 @@ class Scheduler:
         solve_without_demands: bool = False,
         joint: JointPlanner | None = None,
         planning_budget_s: float = 300.0,
+        caller: Caller | None = None,
     ):
+        self.caller = caller  # the house's own automation, when it asks through flexd
         self._registry = registry
         self._driver = driver
         self._view = view
@@ -115,6 +124,7 @@ class Scheduler:
         self._ts_round = ts_round  # grid anchor rule, must equal EMHASS method_ts_round
         self._fixed_loads = fixed_loads  # see flexd.fixed_loads
         self._solve_without_demands = solve_without_demands
+        self.loads = fixed_loads  # EMHASS's own ones in the plan that is in force
         registry.suggested_programs = lambda at: self.planner.programs_at(at)
         self.planner = joint or JointPlanner(
             driver=driver,
@@ -122,7 +132,7 @@ class Scheduler:
             horizon_steps=horizon_steps,
         )
         # a whole cycle: dry runs, retries and the live solve
-        self._budget_s = planning_budget_s
+        self._budget_s = self._has_s = planning_budget_s
         # run_forever fires this many seconds after each grid boundary
         self.cycle_offset_s = cycle_offset_s
         self.debounce_s = 10.0
@@ -146,53 +156,142 @@ class Scheduler:
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
-    async def run_once(self, now: datetime | None = None) -> str:
-        """One cycle. One at a time: EMHASS has a single place for its result."""
+    @property
+    def _solves_anyway(self) -> bool:
+        return self._solve_without_demands or self.follows
+
+    @property
+    def follows(self) -> bool:
+        """flexd plans when the house's automation asks, and never without it."""
+        return self.caller is not None and self.caller.last is not None
+
+    async def run_for(
+        self,
+        body: dict | None,
+        saved: dict | None,
+        first_step: datetime,
+        direct: Callable[[], Coroutine],
+    ) -> httpx.Response:
+        """For the house's automation, which waits: EMHASS's answer to its request with the
+        needs of the house, else to the request alone. `saved`: how EMHASS is configured.
+        `first_step`: where its lists begin; they are wrong for any other. `direct()` sends
+        the request as it came. All of it is one turn, or EMHASS would mix up two plans."""
         async with self._cycle_lock:
-            # this cycle sees every change so far
-            self._next = None
-            if self._change_timer is not None:
-                self._change_timer.cancel()
+            now = self._clock()
+            left = self._seconds_left(now, first_step)
+            until = time.monotonic() + left + CALLER_WAITS_S
+            try:
+                self.caller.called(body, saved, now, first_step)
+                self._begin(now)
+                self._has_s = min(CALLER_WAITS_S, SHARE_WITH_MACHINES * left)
+                if left >= TOO_SHORT_S and await self._run(now, live=True) == "ok":
+                    return self._driver.last_answer
+            except Exception:  # no fault of flexd costs the house its plan
+                log.exception("planning for the house's automation failed")
+            answer = await direct()
+            # one that took too long for flexd may still be under way there
+            while answer.status_code == 429 and time.monotonic() < until:
+                await asyncio.sleep(2)
+                answer = await direct()
+            if answer.is_success:
+                try:
+                    await self._is_without_the_machines(self._clock())
+                except Exception:
+                    log.exception("the plan before could not be put away")
+            return answer
+
+    async def _is_without_the_machines(self, now: datetime) -> None:
+        """The plan EMHASS has made now: nothing may act on the one before."""
+        try:
+            self._standing.accrue(now=now, elapsed_lookup=self._view.on_hours_elapsed)
+        finally:
+            self._view.void()
+        why = self.planner.problem
+        self.planner.adopted(Schedule(), now)
+        self.planner.failed(why)
+        await self._deliver(self.last_result, self.last_reason)
+
+    def _seconds_left(self, now: datetime, first_step: datetime) -> int:
+        """Until a plan that is asked for would begin at the next step."""
+        left = 0
+        while first_step == self.plan_begins(now + timedelta(seconds=left + 5)):
+            left += 5
+        return left
+
+    def first_step(self) -> datetime:
+        """Of a plan that is asked for at this moment."""
+        return self.plan_begins(self._clock())
+
+    def waits_for_the_caller(self, now: datetime) -> bool:
+        """It has not asked in this step yet, and will."""
+        first = self.plan_begins(now)
+        return self.follows and self.caller.is_quiet_for_now(first, self._step)
+
+    def _begin(self, now: datetime) -> None:
+        # this cycle sees every change so far
+        self._next = None
+        if self._change_timer is not None:
+            self._change_timer.cancel()
+        self._registry.sweep(now=now)
+
+    async def run_once(
+        self, now: datetime | None = None, *, by_the_clock: bool = False
+    ) -> str:
+        """One cycle. One at a time: EMHASS has a single place for its result.
+        `by_the_clock`: nothing is new, only the time; then the plan that the house's
+        automation has asked for in this step stays."""
+        async with self._cycle_lock:
             live = now is None or self._clock_injected
             now = now or self._clock()
-            self._registry.sweep(now=now)
-            if self._on_cycle_end is None:  # nobody to deliver to
-                self._registry.clear_delivered(self._registry.pending_clear_ids())
-            self._payload, self._solved_at = None, now
-            self.last_error = None
-            try:
-                result, reason = await self._cycle(now, live), None
-            except StaleInputs as exc:
-                result, reason = "stale_inputs", str(exc)
-            except PlanRejected as exc:
-                result, reason = "rejected", str(exc)
-                self.last_error = exc
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code
-                result, reason = "down", None
-                if 400 <= status < 500:
-                    # it answered and refused the request or its own configuration; the
-                    # body is the end of its log
-                    said = exc.response.text[:MAX_ERROR_BODY_CHARS]
-                    log.error("EMHASS answered HTTP %d: %s", status, said)
-                    result = "rejected"
-                    reason = (
-                        f"EMHASS refused the optim request (HTTP {status}); flexd's log "
-                        "has its answer"
-                    )
-            except httpx.HTTPError as exc:
-                log.error("EMHASS cannot be reached: %s", exc)
-                result, reason = "down", None
-            if result not in ("ok", "skipped"):
-                log.warning("cycle %s: %s", result, reason or "see above")
-                # after an outdated one its machines are simply still being planned
-                if not isinstance(self.last_error, Outdated):
-                    self.planner.failed(reason or "EMHASS cannot be reached")
-            self.last_result, self.last_reason = result, reason
-            self.last_at = self._solved_at
-            self._write_crumb(result, reason)
-            await self._deliver(result, reason)
-            return result
+            self._begin(now)
+            if self.waits_for_the_caller(now) or (
+                by_the_clock
+                and self.follows
+                and self.caller.has_asked_for(self.plan_begins(now))
+            ):
+                await self._deliver(self.last_result, self.last_reason)
+                return NOT_ASKED
+            self._has_s = self._budget_s
+            return await self._run(now, live)
+
+    async def _run(self, now: datetime, live: bool) -> str:
+        if self._on_cycle_end is None:  # nobody to deliver to
+            self._registry.clear_delivered(self._registry.pending_clear_ids())
+        self._payload, self._solved_at = None, now
+        self.last_error = None
+        try:
+            result, reason = await self._cycle(now, live), None
+        except StaleInputs as exc:
+            result, reason = "stale_inputs", str(exc)
+        except PlanRejected as exc:
+            result, reason = "rejected", str(exc)
+            self.last_error = exc
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            result, reason = "down", None
+            if 400 <= status < 500:
+                # it answered and refused the request or its own configuration; the
+                # body is the end of its log
+                said = exc.response.text[:MAX_ERROR_BODY_CHARS]
+                log.error("EMHASS answered HTTP %d: %s", status, said)
+                result = "rejected"
+                reason = (
+                    f"EMHASS refused the optim request (HTTP {status}); flexd's log "
+                    "has its answer"
+                )
+        except httpx.HTTPError as exc:
+            log.error("EMHASS cannot be reached: %s", exc)
+            result, reason = "down", None
+        if result not in ("ok", "skipped"):
+            log.warning("cycle %s: %s", result, reason or "see above")
+            # after an outdated one its machines are simply still being planned
+            if not isinstance(self.last_error, Outdated):
+                self.planner.failed(reason or "EMHASS cannot be reached")
+        self.last_result, self.last_reason = result, reason
+        self.last_at = self._solved_at
+        self._write_crumb(result, reason)
+        await self._deliver(result, reason)
+        return result
 
     async def _cycle(self, now: datetime, live: bool) -> str:
         """`live`: the clock goes on while EMHASS solves; a test may pin it."""
@@ -200,13 +299,13 @@ class Scheduler:
         def later() -> datetime:
             return max(now, self._clock()) if live else now
 
-        until = time.monotonic() + self._budget_s
+        until = time.monotonic() + self._has_s
         demands, house = self._demands_at(now), self._machines_at(now)
 
         async def solve(demands: list[Demand]) -> Solved:
             return await self._solve(demands, house, now, until)
 
-        if not demands and not house and not self._solve_without_demands:
+        if not demands and not house and not self._solves_anyway:
             return "skipped"
         try:
             solved = await self._calmly(solve, demands, house, now)
@@ -216,7 +315,7 @@ class Scheduler:
             self._solved_at = now = later()
             demands, house = self._demands_at(now), self._machines_at(now)
             solved = await self._calmly(solve, demands, house, now)
-        plan, mapping, schedule = solved
+        plan, mapping, schedule, loads = solved
         # the plan before was served until this moment, and is credited until then
         switch_at = later()
         self._check_still_asked(demands, house, switch_at)
@@ -225,6 +324,7 @@ class Scheduler:
                 now=switch_at, elapsed_lookup=self._view.on_hours_elapsed
             )
             self._view.adopt(plan, mapping, now=switch_at, schedule=schedule.to_json())
+            self.loads = loads
         self.planner.adopted(schedule, switch_at)
         self.on_adopted(switch_at)
         # without a plan nothing lies within the horizon yet
@@ -269,9 +369,9 @@ class Scheduler:
         that costs the house its plan or a machine its place."""
         held = [self._as_announced(d, now) for d in demands]
         if held != demands:
-            ahead = self.plan_begins(now) + self._horizon * self._step
             try:
                 solved = await solve(held)
+                ahead = self.plan_begins(now) + self.planner.steps * self._step
                 if not self._left_out(solved.schedule, house, ahead):
                     return solved
             except PlanStartMoved:
@@ -310,19 +410,21 @@ class Scheduler:
                 return d.model_copy(update={"window_start": opens})
         return d
 
-    def _builder(self, demands: list[Demand], now: datetime, extra: dict):
+    def _builder(self, demands: list[Demand], now: datetime, inputs: Inputs):
         """(sequences, groups) -> (payload, mapping) for these demands and forecasts."""
 
         def build(sequences, groups):
+            if inputs.body is not None and not demands and not sequences:
+                return dict(inputs.body), {}  # as if flexd were not there
             try:
                 return build_runtimeparams(
                     demands,
                     now=now,
-                    extra=extra,
+                    extra=inputs.extra,
                     timestep_min=self._timestep_min,
-                    horizon_steps=self._horizon,
+                    horizon_steps=inputs.steps,
                     ts_round=self._ts_round,
-                    fixed_loads=self._fixed_loads,
+                    fixed_loads=inputs.loads,
                     sequences=sequences,
                     groups=groups,
                 )
@@ -355,7 +457,7 @@ class Scheduler:
                 async with self._cycle_lock:
                     if houses is None:  # not before it is its turn
                         now = self._clock()
-                        houses, extra = ask(now), await self._fresh_extra(now)
+                        houses, inputs = ask(now), await self._inputs(now)
                         planner = self.planner.for_a_question()
                     demands, house = houses.pop(0)
 
@@ -364,7 +466,8 @@ class Scheduler:
                             house,
                             now=now,
                             anchor=self.plan_begins(now),
-                            build=self._builder(demands, now, extra),
+                            build=self._builder(demands, now, inputs),
+                            steps=inputs.steps,
                             until=until,
                             solve_anyway=True,
                         )
@@ -383,22 +486,23 @@ class Scheduler:
     ) -> Solved:
         """(plan, mapping, start times), checked against what was submitted. No plan when
         there is nothing to solve. Raises PlanRejected."""
-        extra = await self._fresh_extra(now)
-        anchor, build = self.plan_begins(now), self._builder(demands, now, extra)
+        inputs = await self._inputs(now)
+        anchor, build = self.plan_begins(now), self._builder(demands, now, inputs)
         proposals = await self.planner.plan(
             house,
             now=now,
             anchor=anchor,
             build=build,
+            steps=inputs.steps,
             # the live solve needs its share
-            until=until - self._budget_s * LIVE_SHARE,
+            until=until - self._has_s * LIVE_SHARE,
         )
         for number, proposal in enumerate(proposals, start=1):
-            if not (demands or proposal.sequences or self._solve_without_demands):
+            if not (demands or proposal.sequences or self._solves_anyway):
                 return Solved(None, {}, proposal.schedule)
             try:
                 plan, mapping = await self._solve_live(build, proposal, anchor, until)
-                return Solved(plan, mapping, proposal.schedule)
+                return Solved(plan, mapping, proposal.schedule, inputs.loads)
             except PlanStartMoved:
                 raise
             except PlanRejected as exc:
@@ -418,7 +522,7 @@ class Scheduler:
                 )
         except TimeoutError as exc:
             raise PlanRejected(
-                f"EMHASS needs longer than planning_budget_s ({self._budget_s:.0f} s)"
+                f"EMHASS needs longer than the {self._has_s:.0f} s there are for a plan"
             ) from exc
         verify_plan_structure(plan, mapping, self._step, anchor=anchor)
         if proposal.sequences:
@@ -446,14 +550,16 @@ class Scheduler:
         )
         return self._registry.list_active(now=now)
 
-    async def _fresh_extra(self, now: datetime) -> dict:
-        """Static extra_runtime_params under the provider document (provider wins);
-        raises StaleInputs. flexd's own keys are filtered by build_runtimeparams."""
-        if self._provider is None:
-            extra = self._extra
-        else:
-            # the same step 0 build_runtimeparams anchors on
-            first_step = self.plan_begins(now)
+    async def _inputs(self, now: datetime) -> Inputs:
+        """What the plan is made from: the request of the house's automation when flexd
+        follows, else the static extra_runtime_params under the provider document (provider
+        wins); raises StaleInputs. flexd's own keys are filtered by build_runtimeparams."""
+        # the same step 0 build_runtimeparams anchors on
+        first_step = self.plan_begins(now)
+        if self.follows:
+            return self.caller.inputs(first_step)
+        extra = self._extra
+        if self._provider is not None:
             fresh = await self._provider.fetch(now=now, first_step_start=first_step)
             extra = {**self._extra, **fresh}
         if self._fixed_loads:
@@ -461,7 +567,7 @@ class Scheduler:
                 check_complete(extra, self._fixed_loads)
             except ValueError as exc:
                 raise StaleInputs(str(exc)) from exc
-        return extra
+        return Inputs(self._horizon, self._fixed_loads, extra)
 
     def _write_crumb(self, result: str, reason: str | None) -> None:
         """last_cycle.json, for whoever looks for a fault."""
@@ -577,7 +683,7 @@ class Scheduler:
     async def run_forever(self) -> None:
         while True:
             try:
-                await self.run_once()
+                await self.run_once(by_the_clock=True)
             except Exception:
                 log.exception("cycle crashed; continuing")
             await asyncio.sleep(self.next_cycle_delay(self._clock()))

@@ -9,6 +9,14 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.6.0 (2026-12-26)
+
+- **One plan for the whole house, by changing one address** ([guide](docs/one-address.md)): the automation that asks EMHASS asks `http://<flexd>:8321/emhass` instead. flexd adds machines and cars behind its loads and gives it
+  EMHASS's answer. With nothing waiting the request goes on as it came. When there is no plan with the machines, the house gets its own.
+- From the first such call on flexd plans when the automation asks, and never by itself. `DELETE /api/v1/caller`, or a button under *Is it working?*, ends that. A flexd that nobody asks like this works as before.
+- `caller` in the status.
+- Fixed: a demand withdrawn while EMHASS was planning left its `0` at the MQTT broker for good.
+
 ## 0.5.1 (2026-12-26)
 
 **The page says what flexd knows, and no more** ([review](../../audits/2026-12-26-flexd-size-and-plausibility.md)). The states over REST and MQTT are unchanged. Import the files for Home Assistant and Node-RED again for the new

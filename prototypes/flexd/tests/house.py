@@ -282,8 +282,8 @@ class House:
     async def fetch(self, now, first_step_start):  # the runtime params provider
         return forecasts(first_step_start, self.noise) | self.extra
 
-    def cycle(self):
-        return asyncio.run(self.scheduler.run_once())
+    def cycle(self, **how):
+        return asyncio.run(self.scheduler.run_once(**how))
 
     def announce(self, *names, **kw):
         for name in names:

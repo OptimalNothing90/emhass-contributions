@@ -29,6 +29,8 @@ from flexd.links import PREFIX, Links
 
 log = logging.getLogger(__name__)
 
+# what goes on to EMHASS, with EMHASS's own token (transports/emhass_door.py)
+DOOR = "/emhass"
 READING = ("GET", "HEAD", "OPTIONS")
 # names public DNS does not hand out, as in EMHASS's browser_guard
 LOCAL_SUFFIXES = (
@@ -154,6 +156,8 @@ class AccessGuard:
                 )
             if changes and not self._own_origin(headers.get("origin", []), hosts):
                 return 403, "a web page of another origin must not change anything here"
+        if path.startswith(f"{DOOR}/"):
+            return None  # its token is EMHASS's, and EMHASS checks it (emhass_door)
         # the page itself says nothing about the house, and it is where the token is typed
         page = not changes and (path == "/" or path.startswith("/page/"))
         if page:

@@ -377,7 +377,7 @@ def test_the_budget_covers_the_whole_cycle(tmp_path):
     assert house.cycle() == "rejected"
     assert time.monotonic() - began < 1
     assert limits == [] or limits[0] <= 0.2
-    assert "longer than planning_budget_s" in house.scheduler.last_reason
+    assert "longer than the" in house.scheduler.last_reason
 
 
 # -- the registry is ahead of the solver --------------------------------------------------

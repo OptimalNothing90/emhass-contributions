@@ -1,0 +1,69 @@
+# One plan for the whole house: change one address
+
+Your automation asks EMHASS already, every few minutes, with prices, forecasts, the battery and your heat pump. Let it ask **flexd** instead. flexd puts washing machine, dishwasher and car behind your loads,
+asks EMHASS once, and gives you EMHASS's answer. Everything comes out of one plan.
+
+| | Before | After |
+|---|---|---|
+| Address | `http://<emhass-host>:5000` | `http://<flexd-host>:8321/emhass` |
+| Token | EMHASS's | the same, EMHASS's |
+| What you send | | the same |
+| What you read | `/api/v1/plan`, your sensors | the same, `/emhass/api/v1/plan` |
+
+Tried in simulation only, a day against EMHASS 0.21.0 with a heat pump, hot water, a battery, a car over evcc and two machines. No house has run it yet.
+
+## Before you begin
+
+- flexd knows [your EMHASS](emhass.md) (`FLEXD_EMHASS_URL`, `FLEXD_EMHASS_TOKEN`), and its page says that EMHASS answers.
+- `runtime_params_provider`, `fixed_loads` and `extra_runtime_params` are not set in `flexd.yaml`. They are for a house in which flexd does the asking; then this address answers `409`.
+- Your automation asks `naive-mpc-optim`, at least every two steps (`optimization_time_step`). `dayahead-optim` goes on to EMHASS as it is, without the machines.
+- It waits long enough. When a machine has no time yet, flexd tries some starts first, for a minute and a half at most. When that brings no plan, EMHASS's own time for your request comes on top. In Home Assistant take
+  `timeout: 180` at the `rest_command`.
+
+## Change the address
+
+Everywhere the automation names EMHASS, for example in Home Assistant:
+
+```yaml
+rest_command:
+  emhass_mpc:
+    url: http://<flexd-host>:8321/emhass/action/naive-mpc-optim   # was http://<emhass-host>:5000/action/naive-mpc-optim
+    method: post
+    timeout: 180
+    headers: {authorization: "Bearer <the token of EMHASS>"}
+    content_type: application/json
+    payload: "{{ payload }}"
+  emhass_publish:
+    url: http://<flexd-host>:8321/emhass/action/publish-data
+    method: post
+    headers: {authorization: "Bearer <the token of EMHASS>"}
+    content_type: application/json
+    payload: "{}"
+```
+
+`/emhass/action/...`, `/emhass/api/v1/...` and `/emhass/get-config` go on to EMHASS with your token. EMHASS's pages and its settings stay at EMHASS.
+
+## How to see that it works
+
+1. After the next call, **Is it working?** on flexd's page has the line "Your automation asks EMHASS through flexd, last 14:05".
+2. Your sensors are as before.
+3. Announce a machine. After the next call it has a start, and `/emhass/api/v1/plan` has one more column, `P_deferrable<n>`, behind yours.
+
+## What flexd promises
+
+- **Nothing waits: nothing changes.** The request goes on as it came.
+- **Your loads keep their numbers.** flexd's come behind. `publish-data` publishes as many loads as EMHASS's settings have, so your sensors never see flexd's.
+- **What you leave out** comes from EMHASS's settings, as always.
+- **The house never goes without a plan because of a machine.** When there is no plan with the machines, or flexd cannot add to your request (`heat_topology`, a shortened first step, another step length, numbers sent as text), your request
+  goes on as it came. The machines get the reason, and it stands on flexd's page. Until your next call nothing of flexd's starts by the plan before: what EMHASS has planned now does not count with it.
+- **flexd asks no longer by itself.** Between two calls it asks again only when something new is announced in the same step, because your lists begin at that step. Otherwise a machine gets its time with your next call. This
+  stays so after a restart.
+
+## When flexd is away
+
+The automation gets a connection error, as with EMHASS itself. To be safe, let it ask EMHASS directly then: the same request to the old address. The machines are missing in that plan, and nothing else.
+
+## How to go back
+
+Put the old address back. Then press **It does not ask any more: flexd shall ask by itself** under *Is it working?*, or `DELETE /api/v1/caller`. From then on flexd asks EMHASS for the machines by itself, as before; mind that
+EMHASS has [one caller](emhass.md#which-emhass-does-flexd-talk-to) at a time. If flexd shall not ask at all, stop it.

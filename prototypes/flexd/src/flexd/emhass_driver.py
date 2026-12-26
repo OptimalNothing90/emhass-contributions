@@ -88,6 +88,16 @@ class EmhassDriver:
         self._base = base_url.rstrip("/")
         self._has_token = token is not None
         self._headers = {} if token is None else {"Authorization": f"Bearer {token}"}
+        self.last_answer: httpx.Response | None = None  # to the last run_cycle()
+
+    async def pass_on(
+        self, method: str, path: str, *, query: str, headers: dict, body: bytes
+    ) -> httpx.Response:
+        """Somebody else's request, with their token and not flexd's."""
+        timeout = httpx.Timeout(OPTIM_TIMEOUT_S, connect=10.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            url = httpx.URL(f"{self._base}/{path}", query=query.encode() or None)
+            return await client.request(method, url, headers=headers, content=body)
 
     def _check_token_accepted(self, resp: httpx.Response) -> None:
         """Raise TokenProblem when the answer comes from EMHASS's token check."""
@@ -158,6 +168,7 @@ class EmhassDriver:
             for attempt in (1, 2):
                 url = f"{self._base}/action/{ACTION}"
                 resp = await _post(client, url, runtimeparams)
+                self.last_answer = resp
                 self._check_token_accepted(resp)
                 run = await self._get(client, "last-run")
                 if resp.status_code == 400 and run != run_before:

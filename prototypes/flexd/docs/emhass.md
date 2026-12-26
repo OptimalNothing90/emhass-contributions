@@ -45,9 +45,11 @@ extra_runtime_params:          # EMHASS's own names, one entry per fixed load
   demands included. flexd refuses one in its own inputs and switches a saved one off in its
   requests. Describe those loads with `def_load_config` instead.
 
+**Your automation keeps asking.** The easiest way: it asks through flexd, by [one changed address](one-address.md), and flexd adds the machines. The settings below are for a house in which flexd does the asking.
+
 **One caller per EMHASS instance.** EMHASS keeps one latest plan. If an automation of yours also
 calls `naive-mpc-optim`, each caller overwrites the plan of the other, and flexd may adopt a plan
-that was not solved for its demands. Whoever shares an instance lets flexd do the calling and moves
+that was not solved for its demands. Whoever shares an instance changes [one address](one-address.md), or lets flexd do the calling and moves
 the inputs of the old automation into the provider document. EMHASS's planned scheduler of its own
 (davidusb-geek/emhass#1493) would be such a second caller too.
 

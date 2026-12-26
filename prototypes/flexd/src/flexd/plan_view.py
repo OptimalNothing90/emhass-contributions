@@ -138,6 +138,11 @@ class PlanView:
                 }
         return old.lead  # the plan before had not begun either
 
+    def void(self) -> None:
+        """EMHASS has made another plan, without anything of flexd's."""
+        self._adopted = None
+        self._path.unlink(missing_ok=True)
+
     def _served_until(self, snap: _Adopted) -> datetime:
         """A plan may be used for `stale_after` from its adoption, whatever the cycles
         after it returned. It was checked as the answer for exactly the demands it maps

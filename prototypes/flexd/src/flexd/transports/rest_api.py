@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from flexd import __version__, journal
+from flexd.access import DOOR
 from flexd.actions import Actions
 from flexd.devices import Which
 from flexd.errors import Invalid, Refused
@@ -17,6 +18,7 @@ from flexd.household import REMIND_MIN
 from flexd.links import View
 from flexd.models import ID_PATTERN, MAX_POWER_W, Demand
 from flexd.needs import MAX_DURATION_MIN
+from flexd.runtime_params import MAX_DOC_BYTES
 from flexd.transports import loxone
 from flexd.transports.simple_api import create_simple_router
 
@@ -40,8 +42,12 @@ class BodyLimitMiddleware:
             if length is None:
                 if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
                     refusal = 411, "Content-Length required"
-            elif not length.isdigit() or int(length) > MAX_BODY_BYTES:
-                refusal = 413, f"request body exceeds {MAX_BODY_BYTES} bytes"
+            else:
+                # what EMHASS is asked has a value for every step in every list
+                goes_on = scope["path"].startswith(f"{DOOR}/")
+                most = MAX_DOC_BYTES if goes_on else MAX_BODY_BYTES
+                if not length.isdigit() or int(length) > most:
+                    refusal = 413, f"request body exceeds {most} bytes"
         if refusal is None:
             await self._app(scope, receive, send)
             return
@@ -518,6 +524,13 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     @app.post("/api/v1/cycle")
     async def trigger_cycle():
         return {"result": await actions.solve()}
+
+    @app.delete("/api/v1/caller", status_code=204)
+    async def lead_again():
+        """flexd has planned for the house's own automation; from now on it asks EMHASS by
+        itself again, until the automation asks through flexd once more."""
+        actions.lead_again()
+        return Response(status_code=204)
 
     @app.get("/api/v1/settings")
     def settings():

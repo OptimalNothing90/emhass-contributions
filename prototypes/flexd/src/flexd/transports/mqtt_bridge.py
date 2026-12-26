@@ -320,7 +320,7 @@ class MqttBridge:
         # ids the adopted plan still maps but the registry no longer holds as active
         # (expired during the solve, or withdrawn before this cycle's cleanup): OFF now
         for stale_id in self._view.mapped_ids() - {d.id for d in active}:
-            await self._send_off(stale_id)
+            await self._clear_demand(stale_id)
         if self._timer is not None and self._timer is not asyncio.current_task():
             self._timer.cancel()  # it can only be asleep: sending needs the lock
         self._timer = None
@@ -492,9 +492,12 @@ class MqttBridge:
         value must still stop."""
         async with self._sending:
             for demand_id in expired_ids:
-                await self._send_off(demand_id)
-                for leaf in ("valid_until", "setpoint", "on"):
-                    await self._publish_value(demand_id, leaf, "")
+                await self._clear_demand(demand_id)
+
+    async def _clear_demand(self, demand_id: str) -> None:
+        await self._send_off(demand_id)
+        for leaf in ("valid_until", "setpoint", "on"):
+            await self._publish_value(demand_id, leaf, "")
 
     async def restore(self) -> None:
         """After a (re)connect: what the broker retains may be from before the outage.

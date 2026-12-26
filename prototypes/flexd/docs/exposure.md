@@ -18,6 +18,11 @@ reach such ports as well; update it. All settings go into the `.env` file next t
 the passwords in clear text, and `docker compose config` prints them: do not paste its output anywhere. Never open any of these ports to the
 internet. For access from outside use a VPN.
 
+## EMHASS behind flexd
+
+Under `/emhass/` flexd passes requests on to EMHASS ([one address](one-address.md)), so whoever reaches flexd reaches these addresses of EMHASS, too. EMHASS asks for **its own** token there, and flexd's is not needed; without
+the right one it answers `401`. EMHASS's pages are not passed on, and nothing that changes its settings; `get-config`, with which its settings are read, is.
+
 ## The API token
 
 ```bash

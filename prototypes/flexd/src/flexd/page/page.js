@@ -850,7 +850,7 @@ function problem() {
 }
 
 function health() {
-  const { plan, cycle, emhass } = state.status;
+  const { plan, cycle, emhass, caller } = state.status;
   const settings = state.settings ?? [];
   const secured = settings.some((s) => s.name === "api_token" && s.value);
   const line = (name, ...value) => h("tr", {}, h("th", { scope: "row" }, name), h("td", {}, ...value));
@@ -865,9 +865,11 @@ function health() {
     settings.length > 0 && !secured && h("p.card", {}, t("open_to_all")),
     h("table", {}, h("tbody", {},
       line(t("emhass"), t(emhass === "down" ? "silent" : "answers")),
+      caller && line(t("asked_by"), t("asks_through", when(caller.last))),
       line(t("last_plan"), plan ? `${when(plan.made_at)} (${distance(plan.made_at)}), ${t("usable_until", when(plan.usable_until))}` : t("never")),
       line(t("last_try"), cycle.at ? `${when(cycle.at)} (${distance(cycle.at)}): ${t(`result_${cycle.result}`)}` : t("never")))),
     h("div.row", {}, h("button", { id: "solve", onclick: solve }, t("solve_now"))),
+    caller && h("div.row.apart", {}, h("button", { id: "lead-again", onclick: () => change(() => api("DELETE", "caller"), t("saved")) }, t("lead_again"))),
     h("details", { id: "settings" }, h("summary", {}, t("settings")),
       // what each one is for comes in English, and stands in docs/settings.md
       table(["setting", "value", "origin", ...(language === "en" ? ["what"] : [])], settings.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.name)),

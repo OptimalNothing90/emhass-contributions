@@ -22,6 +22,7 @@ from flexd.config import (
     secret,
     settings,
 )
+from flexd.caller import Caller
 from flexd.devices import DeviceManager
 from flexd.emhass_driver import EmhassDriver
 from flexd.household import Exceptions
@@ -37,6 +38,7 @@ from flexd.standing import StandingManager
 from flexd.storage import read_json, write_json
 from flexd.transports import mcp_server
 from flexd.transports.evcc_optimizer import EvccState, create_evcc_router
+from flexd.transports.emhass_door import create_door, leads_by
 from flexd.transports.mqtt_bridge import MqttLink
 from flexd.transports.page import add_page
 from flexd.transports.rest_api import create_app
@@ -93,7 +95,7 @@ class Flexd:
     """All parts of a running flexd, wired. `cfg` has been settled with EMHASS."""
 
     def __init__(self, cfg: FlexdConfig, driver: EmhassDriver):
-        self.cfg = cfg
+        self.cfg, self.driver = cfg, driver
         mqtt = cfg.mqtt.enabled
         step = timedelta(minutes=cfg.timestep_min)
         registry = Registry(
@@ -154,6 +156,7 @@ class Flexd:
             solve_without_demands=cfg.solve_without_demands,
             joint=planner,
             planning_budget_s=cfg.planning_budget_s,
+            caller=Caller(cfg.data_dir / "caller.json", cfg.timestep_min),
             # without MQTT there is nobody to deliver to, and nothing must queue up
             on_cycle_end=self._publish if mqtt else None,
             on_demand_off=self._publish_off if mqtt else None,
@@ -184,8 +187,7 @@ class Flexd:
             ),
             settings=settings(cfg),
             meters_path=cfg.data_dir / "meters.json",
-            fixed_loads=cfg.fixed_load_names
-            + [""] * (cfg.fixed_loads - len(cfg.fixed_load_names)),
+            fixed_loads=cfg.fixed_load_names,
             default_ttl_s=cfg.default_ttl_s,
             links=Links(cfg.data_dir / "links.json"),
             currency=cfg.currency,
@@ -204,6 +206,7 @@ class Flexd:
         cfg = self.cfg
         app = create_app(self.actions, **mcp_server.http_parts(self.actions))
         add_page(app)
+        app.include_router(create_door(self.scheduler, self.driver, leads_by(cfg)))
         if cfg.evcc_optimizer.enabled:
             log.info("evcc optimizer endpoint on: POST /optimize/charge-schedule")
             horizon = timedelta(minutes=cfg.timestep_min * cfg.horizon_steps)
