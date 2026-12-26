@@ -31,7 +31,7 @@ from flexd.household import (
     for_the_household,
     no_time_since,
 )
-from flexd.joint import Shown
+from flexd.joint import Placement, Shown
 from flexd.learned import Group, Learned, SeenRun, choose, is_like, recognise
 from flexd.localtime import (
     absences,
@@ -2254,22 +2254,19 @@ class DeviceManager:
         return out
 
     def _start_times(self, house: list[ProgramNeed], now: datetime) -> dict:
-        planner = self._planner
-        times = {} if planner is None else planner.times(house, now)
-        placed = planner and planner.places(house, now)  # once for all
+        placed = self.placement(house, now)
+        times = placed.shown if placed else {}
         for need in house:
             later = need.state is State.SET and need.start > now + JUST_NOW
             shown, defn = times.get(need.id), self._defs.get(need.device)
             if later:
                 shown = Shown(need.start)
                 if need.is_awaited and need.may_start(now):
-                    fits = planner is None or planner.fits_beside(
-                        need, now, house, now, placed=placed
-                    )
+                    fits = placed is None or placed.fits_beside(need, now)
                     shown = shown._replace(better_now=fits)
             if (later or need.state is State.OPEN) and shown and shown.start:
                 if defn is not None and defn.delay:
-                    told = self._to_set(need, defn, shown.start, now, house, placed)
+                    told = self._to_set(need, defn, shown.start, now, placed)
                     shown = shown._replace(to_set=told)
                 times[need.id] = shown
         starts = {name: shown.start for name, shown in times.items()}
@@ -2285,8 +2282,7 @@ class DeviceManager:
         defn: DeviceDefinition,
         start: datetime,
         now: datetime,
-        house: list[ProgramNeed],
-        placed: list | None,
+        placed: Placement | None,
     ) -> dict:
         """What to do at the machine. `minutes` None: its timer has no step that fits, or it
         has none."""
@@ -2303,8 +2299,9 @@ class DeviceManager:
                 if near and abs(near - exact) <= STILL_TRUE:
                     minutes = near / timedelta(minutes=1)
             else:
-                how = {"to_end": to_end, "loads": self.loads(now), "placed": placed}
-                minutes = self.delay(need, start, step, now, house, **how)
+                minutes = self.delay(
+                    need, start, step, now, placed, to_end=to_end, loads=self.loads(now)
+                )
             if minutes is not None and need.state is not State.SET:
                 start = now + timedelta(minutes=minutes)
                 start -= need.program.duration if to_end else timedelta(0)
@@ -2315,17 +2312,19 @@ class DeviceManager:
             "ready_at": start + need.program.duration,
         }
 
+    def placement(self, house: list[ProgramNeed], now: datetime) -> Placement | None:
+        return self._planner and self._planner.placement(house, now)
+
+    @staticmethod
     def delay(
-        self,
         need: ProgramNeed,
         start: datetime,
         step: timedelta,
         now: datetime,
-        house: list[ProgramNeed],
+        placed: Placement | None,
         *,
         to_end: bool = False,
         loads: Iterable[tuple] = (),
-        placed: list | None = None,
     ) -> float | None:
         """The minutes to set at a timer with such steps for the start nearest to `start` at
         which it may run; it counts to the start or `to_end`."""
@@ -2334,10 +2333,7 @@ class DeviceManager:
         below = exact // step
         for k in sorted((below, below + 1), key=lambda k: abs(k * step - exact)):
             at = now + k * step - length
-            if at >= now and (
-                self._planner is None
-                or self._planner.fits_beside(need, at, house, now, [*loads], placed)
-            ):
+            if at >= now and (placed is None or placed.fits_beside(need, at, loads)):
                 return k * (step / timedelta(minutes=1))
         return None
 

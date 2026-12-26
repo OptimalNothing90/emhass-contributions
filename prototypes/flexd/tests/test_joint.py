@@ -53,6 +53,31 @@ def drawn(house, names, day=SEVEN):
     return total
 
 
+def test_timer_keeps_the_other_machine_from_the_same_plan(tmp_path, monkeypatch):
+    machines = [
+        device("a", [1000] * 4),
+        device("b", [1000] * 4, delay="start-in", delay_step_min=60),
+    ]
+    group = {"id": "tap", "one_at_a_time": True, "members": ["a", "b"]}
+    house = House(tmp_path, machines, power_groups=[group])
+    house.at(7)
+    for name in ("a", "b"):
+        house.announce(name, ready_by="20:00")
+    a, b = house.registry.snapshot(house.now).live
+    planner = house.planner
+    planner.schedule = Schedule(starts={a.id: local(8, 15), b.id: local(9, 15)})
+    holds = planner._holds
+
+    def next_plan(schedule, needs):
+        planner.adopted(Schedule(), house.now)  # while answering
+        return holds(schedule, needs)
+
+    monkeypatch.setattr(planner, "_holds", next_plan)
+    _, second = house.actions.list_devices()
+    # 09:00 would be closer, but the first machine still has the tap.
+    assert second["need"]["to_set"]["minutes"] == 180
+
+
 # -- one machine ---------------------------------------------------------------------------
 
 
@@ -578,15 +603,15 @@ def test_times_of_two_plans_never_share_an_answer(tmp_path):
     one = house.planner.schedule
     (a, first), (b, second) = one.starts.items()
     other = Schedule({a: second, b: first}, {}, {})
-    seen, times = [], house.planner.times
+    seen, placement = [], house.planner.placement
 
     def once(*args):
         seen.append(args)
-        out = times(*args)
+        out = placement(*args)
         house.planner.schedule = other  # the cycle ends right now
         return out
 
-    house.planner.times = once
+    house.planner.placement = once
     for answer in (house.actions.list_needs, house.actions.list_devices):
         house.planner.schedule = one
         seen.clear()

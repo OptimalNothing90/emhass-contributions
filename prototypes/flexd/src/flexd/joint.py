@@ -33,7 +33,7 @@ import logging
 import math
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
@@ -198,6 +198,37 @@ class Shown(NamedTuple):
     to_set: dict | None = None  # what to set at the machine for it
 
 
+@dataclass
+class Placement:
+    """One reading of the schedule. Shown starts may say "now" for a step that
+    has begun. Power and transfers still count from the occupied time in taken."""
+
+    shown: dict[str, Shown]
+    taken: list[tuple[ProgramNeed, datetime]]
+    unplaced: set[str]  # unfinished predecessors without a place
+    has_room: Callable[[ProgramNeed, datetime, list[tuple[ProgramNeed, datetime]]], bool]
+
+    def fits_beside(
+        self,
+        need: ProgramNeed,
+        at: datetime,
+        loads: Iterable[tuple[str, datetime, datetime, float]] = (),
+    ) -> bool:
+        """May it move to this time while everything else keeps its place?"""
+        taken = [(n, begins) for n, begins in self.taken if n.id != need.id]
+        if need.after in self.unplaced:
+            return False  # the one it waits for has no time
+        for other, begins in taken:
+            if other.id == need.after:
+                if at < begins + other.program.duration + need.transfer:
+                    return False
+            elif other.after == need.id and not other.is_fixed:
+                if begins < at + need.program.duration + other.transfer:
+                    return False
+        beside = [(_run_of(*load), load[1]) for load in loads]
+        return need.may_start(at) and self.has_room(need, at, taken + beside)
+
+
 class JointPlanner:
     def __init__(
         self,
@@ -270,14 +301,14 @@ class JointPlanner:
         self.problem = reason
 
     # -- what clients see ------------------------------------------------------------
-    def times(self, house: list[ProgramNeed], now: datetime) -> dict[str, Shown]:
+    def placement(self, house: list[ProgramNeed], now: datetime) -> Placement:
         """By need id, for every open need. Checked against the clock and the registry when
         somebody asks: what has passed, or what the household has overruled since, is not
         repeated."""
         schedule = self.schedule
-        out, _ = self._placed(house, now)
+        placed = self._place(schedule, house, now)
         for need in house:
-            shown = out.get(need.id)
+            shown = placed.shown.get(need.id)
             if not (need.options and shown and shown.start):
                 continue
             tried = schedule.tried.get(need.id, {})
@@ -289,19 +320,21 @@ class JointPlanner:
                 for n in house
                 if n.is_fixed or (n.id in near and n.state is State.OPEN)
             ]
+            beside = self._place(schedule, decided, now)
             for variant in need.still_fitting(now):
                 at, more = tried.get(variant.program.id, (now - self._step, 0.0))
                 at = max(at, now) if at > now - self._step else at
                 if variant.program.id == need.program.id:
                     others[need.program.id] = shown.start, more
-                elif at >= now and self.fits_beside(variant, at, decided, now):
+                elif at >= now and beside.fits_beside(variant, at):
                     others[variant.program.id] = at, more
-            out[need.id] = shown._replace(others=others)
-        return out
+            placed.shown[need.id] = shown._replace(others=others)
+        return placed
 
-    def _placed(self, house: list[ProgramNeed], now: datetime) -> tuple[dict, list]:
-        """(what `times` says, the (need, start) of all that have a place)"""
-        schedule, waiting = self.schedule, self.problem or PLANNING
+    def _place(
+        self, schedule: Schedule, house: list[ProgramNeed], now: datetime
+    ) -> Placement:
+        waiting = self.problem or PLANNING
         holds = self._holds(schedule, house)
         # (need, start) of what is certain; the times shown are added one by one
         taken = [
@@ -342,39 +375,9 @@ class JointPlanner:
                 taken.append((need, real))
             else:
                 out[need.id] = Shown(None, need.blocked or waiting)
-        return out, taken
-
-    def places(self, house: list[ProgramNeed], now: datetime) -> list:
-        """(need, start) of all that have one."""
-        return self._placed(house, now)[1]
-
-    def fits_beside(
-        self,
-        need: ProgramNeed,
-        at: datetime,
-        house: list[ProgramNeed],
-        now: datetime,
-        loads: list[tuple[str, datetime, datetime, float]] = [],  # noqa: B006
-        placed: list[tuple[ProgramNeed, datetime]] | None = None,
-    ) -> bool:
-        """May it start at `at` while all others keep the times they are shown with?
-        `loads`: (id, begin, end, watts) of what else keeps its place. `placed`: from
-        places(), for whoever asks several times."""
-        placed = self.places(house, now) if placed is None else placed
-        taken = [(n, begins) for n, begins in placed if n.id != need.id]
-        if any(n.id == need.after and not n.is_over for n in house) and not any(
-            n.id == need.after for n, _ in taken
-        ):
-            return False  # the one it waits for has no time
-        for other, begins in taken:
-            if other.id == need.after:
-                if at < begins + other.program.duration + need.transfer:
-                    return False
-            elif other.after == need.id and not other.is_fixed:
-                if begins < at + need.program.duration + other.transfer:
-                    return False
-        beside = [(_run_of(*load), load[1]) for load in loads]
-        return need.may_start(at) and self._has_room(need, at, taken + beside)
+        unfinished = {n.id for n in house if not n.is_over}
+        unplaced = unfinished - {n.id for n, _ in taken}
+        return Placement(out, taken, unplaced, self._has_room)
 
     def _holds(self, schedule: Schedule, house: list[ProgramNeed]) -> bool:
         """Has every machine that is set or running about the start it was planned with?"""

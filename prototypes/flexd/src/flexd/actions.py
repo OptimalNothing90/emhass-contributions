@@ -468,7 +468,8 @@ class Actions:
         step = timedelta(minutes=step_min)
         house, loads = self.registry.snapshot(now), self.loads(now)
         start = datetime.fromisoformat(start)
-        minutes = self.devices.delay(need, start, step, now, house.live, loads=loads)
+        placed = self.devices.placement(house.live, now)
+        minutes = self.devices.delay(need, start, step, now, placed, loads=loads)
         return None if minutes is None else round(minutes)
 
     def loads(self, now: datetime) -> list[tuple]:
