@@ -331,3 +331,30 @@ async def test_unparseable_last_generated_at_is_ignored(driver):
     serve(fixture("plan_ok.json"))
     plan = await driver.run_cycle({}, last_generated_at="garbage")
     assert plan["status"] == "ok"
+
+
+@respx.mock
+async def test_a_busy_emhass_is_asked_once_more_by_the_live_cycle(monkeypatch):
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr("flexd.emhass_driver.asyncio.sleep", sleep)
+    base = "http://emhass:5000"
+    stamp = "2026-07-06T07:00:00+02:00"
+    plan = {"status": "ok", "generated_at": stamp, "emhass_schema_version": "1.2"}
+    ran = {"status": "ok", "action": "naive-mpc-optim", "timestamp": stamp}
+    respx.get(f"{base}/api/v1/last-run").side_effect = [
+        httpx.Response(200, json=body) for body in ({}, ran)
+    ]
+    respx.get(f"{base}/api/v1/plan").side_effect = [
+        httpx.Response(200, json=body) for body in ({}, plan)
+    ]
+    post = respx.post(f"{base}/action/naive-mpc-optim")
+    post.side_effect = [
+        httpx.Response(429, headers={"Retry-After": "2"}),
+        httpx.Response(201),
+    ]
+    assert await EmhassDriver(base).run_cycle({}) == plan
+    assert post.call_count == 2 and slept == [2.0]

@@ -172,7 +172,6 @@ The short way, with an answer for every example: [Any automation](clients/any-au
 | It has finished | `POST /api/v1/needs/dishwasher/done` |
 | The load shall not run after all | `POST /api/v1/needs/dishwasher/cancel` |
 | Why this time | `GET /api/v1/devices/dishwasher/explain`: what one run costs then, now, at the last moment and at each full hour, how much of it is your own sun, between which starts it makes no difference (`same_cost`), and the limits it is under |
-| Another time | `GET /api/v1/devices/dishwasher/choices`: up to three other starts, now, and the best one with up to three other programs flexd may choose, each with what it costs more and which other machines would move. EMHASS plans the house anew for each, which takes some seconds |
 | Overview | `GET /api/v1/devices`, `GET /api/v1/needs` (`?ended=true` adds the last seven days) |
 
 Under `needs/` you can use the id of the need or of the device; the device means its newest need. `set`, `running`, `done` and `cancel` are under `devices/`, too. Times

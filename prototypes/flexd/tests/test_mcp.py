@@ -28,7 +28,7 @@ TOKEN = "unit-test-token-of-a-house"
 WRITES = {"name_program", "plan_car", "announce", "go_first", "take_time", "report"}
 WRITES |= {"save_device", "exception", "undo"}
 REMOVES = {"cancel", "remove_device"}
-READS = {"recommend", "overview", "explain", "what_if", "choices"}
+READS = {"recommend", "overview", "explain"}
 
 
 class Agent:

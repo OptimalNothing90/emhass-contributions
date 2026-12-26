@@ -395,18 +395,12 @@ def test_how_far_from_trying_everything(tmp_path, seed):
 # -- questions -------------------------------------------------------------------------------
 
 
-async def test_choices_and_explain_know_the_other_programs(tmp_path):
+async def test_explain_knows_the_other_programs(tmp_path):
     house = house_at(tmp_path, EIGHT, prices=CHEAP_AT_ELEVEN)
     house.announce("dishwasher", ready_by="13:00", program="any")
     await house.scheduler.run_once()
     said = " ".join(house.actions.explain("dishwasher")["because"])
     assert "eco has to start by" in said and "more" in said
-    answer = await house.actions.choices("dishwasher")
-    assert answer["program"] == "classic"
-    assert all("program" in other for other in answer["others"])
-    eco = [o for o in answer["others"] if o["program"] == "eco"]
-    assert [o["start"] for o in eco] == [local(8).isoformat()]
-    assert eco[0]["fits"] and eco[0]["extra_cost"] > 0.05
 
 
 # -- every door ------------------------------------------------------------------------------

@@ -251,13 +251,6 @@ class Registry:
         return existing
 
     # -- API ----------------------------------------------------------------
-    def as_if_registered(self, demand: Demand, now: datetime) -> Demand:
-        """What upsert() would make of it, or its refusal. Stores nothing."""
-        with self._lock:
-            existing = self._admit(demand, now)
-        run = {} if existing is None else {"revision": existing.revision}
-        return demand.model_copy(update=run)
-
     def upsert(
         self, demand: Demand, now: datetime | None = None, *, known: bool | None = None
     ) -> Demand:

@@ -417,3 +417,11 @@ def test_payload_never_carries_operating_timesteps_mixed_loads():
     ):
         if semi:
             assert hours / step_h == int(hours / step_h)  # whole slots
+
+
+def test_a_mask_by_position_is_flexds_business():
+    masks = {"def_availability": [[0] * 48], "first_time_step_effective_time": "x"}
+    payload, _ = build_runtimeparams(
+        [make_demand()], now=NOW, extra=masks, timestep_min=15, horizon_steps=48
+    )
+    assert not masks.keys() & payload.keys()

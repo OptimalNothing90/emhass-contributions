@@ -9,7 +9,6 @@ import json
 import logging
 import time
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
@@ -18,9 +17,9 @@ import httpx
 
 from flexd.aggregator import build_runtimeparams, grid_anchor
 from flexd.caller import Caller, Inputs
-from flexd.emhass_driver import NoSolution, PlanRejected
+from flexd.emhass_driver import PlanRejected
 from flexd.fixed_loads import check_complete
-from flexd.joint import JointPlanner, Proposal, Schedule, grid_cost
+from flexd.joint import JointPlanner, Proposal, Schedule
 from flexd.models import Demand, utcnow
 from flexd.needs import ProgramNeed
 from flexd.plan_check import (
@@ -43,7 +42,6 @@ TOO_SHORT_S = 20
 LIVE_SHARE = 1 / 3  # of a cycle's time that dry runs must leave
 # for all plans one question needs, waiting for a cycle included
 QUESTION_BUDGET_S = 60.0
-MAX_QUESTIONS = 4
 
 
 class Solved(NamedTuple):
@@ -53,29 +51,6 @@ class Solved(NamedTuple):
     mapping: dict
     schedule: Schedule
     loads: int = 0  # EMHASS's own ones, before flexd's
-
-
-@dataclass(frozen=True)
-class Imagined:
-    """A plan nobody adopted."""
-
-    records: list[dict]
-    mapping: dict
-    schedule: Schedule
-    step: timedelta
-
-    @property
-    def cost(self) -> float:
-        return grid_cost(self.records, self.step)
-
-    def steps(self, demand_id: str) -> list[tuple[datetime, datetime, float]]:
-        """(start, end, watts) of a demand."""
-        column = f"P_deferrable{self.mapping[demand_id]['slot']}"
-        starts = [datetime.fromisoformat(r["timestamp"]) for r in self.records]
-        return [
-            (at, at + self.step, rec[column])
-            for at, rec in zip(starts, self.records, strict=True)
-        ]
 
 
 class Outdated(PlanRejected):
@@ -145,8 +120,6 @@ class Scheduler:
         self.last_at: datetime | None = None
         self.last_error: PlanRejected | None = None  # tells the kinds of rejected apart
         self._cycle_lock = asyncio.Lock()
-        self._question_lock = asyncio.Lock()
-        self._questions = 0  # being answered or waiting
         # for the REST handlers, which run in threads of their own
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -433,53 +406,33 @@ class Scheduler:
 
         return build
 
-    async def imagine(
-        self, ask: Callable[[datetime], list[tuple[list[Demand], list[ProgramNeed]]]]
-    ) -> list["Imagined | NoSolution"]:
-        """What EMHASS would plan for each of the houses `ask` names, all with the same
-        clock and forecasts. Nothing is adopted or written. One question at a time; a
-        cycle gets in between two of its houses, because EMHASS has room for one dry run.
-        TimeoutError when the answer, waiting included, takes too long."""
-        if self._questions >= MAX_QUESTIONS:
-            raise PlanRejected("too many questions at once; ask again")
-        self._questions += 1
-        try:
-            return await self._imagine(ask)
-        finally:
-            self._questions -= 1
+    async def what_fits(
+        self, ask: Callable[[datetime], tuple[list[Demand], list[ProgramNeed]]]
+    ) -> Schedule:
+        """The starts EMHASS would find for the house that `ask` names, by the clock and the
+        forecasts of the moment it is asked. Nothing is adopted or written. TimeoutError
+        when the answer, waiting for a cycle included, takes too long."""
+        async with asyncio.timeout(QUESTION_BUDGET_S):
+            until = time.monotonic() + QUESTION_BUDGET_S
+            async with self._cycle_lock:
+                now = self._clock()
+                (demands, house), inputs = ask(now), await self._inputs(now)
+                planner = self.planner.for_a_question()
 
-    async def _imagine(self, ask) -> list["Imagined | NoSolution"]:
-        async with asyncio.timeout(QUESTION_BUDGET_S), self._question_lock:
-            until, planner = time.monotonic() + QUESTION_BUDGET_S, None
-            found: list[Imagined | NoSolution] = []
-            houses: list | None = None
-            while houses is None or houses:
-                async with self._cycle_lock:
-                    if houses is None:  # not before it is its turn
-                        now = self._clock()
-                        houses, inputs = ask(now), await self._inputs(now)
-                        planner = self.planner.for_a_question()
-                    demands, house = houses.pop(0)
+                async def solve(demands: list[Demand]) -> Schedule:
+                    best, *_ = await planner.plan(
+                        house,
+                        now=now,
+                        anchor=self.plan_begins(now),
+                        build=self._builder(demands, now, inputs),
+                        steps=inputs.steps,
+                        until=until,
+                    )
+                    if planner.unanswered is not None:
+                        raise planner.unanswered
+                    return best.schedule
 
-                    async def solve(demands: list[Demand], house=house) -> Imagined:
-                        best, *_ = await planner.plan(
-                            house,
-                            now=now,
-                            anchor=self.plan_begins(now),
-                            build=self._builder(demands, now, inputs),
-                            steps=inputs.steps,
-                            until=until,
-                            solve_anyway=True,
-                        )
-                        if planner.unanswered is not None:
-                            raise planner.unanswered
-                        return Imagined(*best.answer, best.schedule, self._step)
-
-                    try:
-                        found.append(await self._calmly(solve, demands, house, now))
-                    except NoSolution as exc:
-                        found.append(exc)
-            return found
+                return await self._calmly(solve, demands, house, now)
 
     async def _solve(
         self, demands: list, house: list, now: datetime, until: float

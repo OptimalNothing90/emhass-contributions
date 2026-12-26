@@ -298,24 +298,6 @@ def test_a_mistyped_setting_is_named(tmp_path, caplog):
     assert "no setting mqtt.enabeld" in caplog.text
 
 
-async def test_only_a_few_questions_wait(tmp_path):
-    import asyncio
-
-    from flexd.errors import NoAnswer
-    from flexd.scheduler import MAX_QUESTIONS
-
-    house = House(tmp_path, HOUR_LONG)
-    demand = make_demand(deadline=SEVEN + 8 * HOUR, expires_at=SEVEN + 9 * HOUR)
-    async with house.scheduler._cycle_lock:  # EMHASS is at work
-        asked = [
-            asyncio.create_task(house.actions.what_if(demand))
-            for _ in range(MAX_QUESTIONS + 3)
-        ]
-        await asyncio.sleep(0.02)
-    answers = await asyncio.gather(*asked, return_exceptions=True)
-    assert sum(isinstance(a, NoAnswer) for a in answers) == 3
-
-
 # -- evcc ------------------------------------------------------------------------------------
 
 

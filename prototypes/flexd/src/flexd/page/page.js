@@ -602,7 +602,6 @@ function card(device) {
       h("p.quiet", {}, `${t("program")}: ${called(need.requirement.program)}, ${span(need.requirement.duration_min)}`,
         need.requirement.origin === "typical" && !need.seen && `. ${t("is_typical")}`),
       isHouse() && need.start_at && need.state !== "running" && why(device, need),
-      isHouse() && need.state === "open" && need.start_at && others(device, need, (start, name) => report("set", { start, program: name })),
     );
   } else if (device.watch_only) {
     lines.push(h("p", {}, need?.ended_at ? need.state === "done" ? t("was_ready", when(need.ended_at)) : ending({ ready_at: need.ended_at, is_typical: true }) : t("watching")));
@@ -685,23 +684,22 @@ function running(need, asks) {
   ];
 }
 
-// Answers that are asked for when somebody opens a section, for the need and time they are
-// about.
+// What the run costs at its time and at others: asked for when somebody opens it, for the need
+// and the time it is about.
 const asked = {};
-function onDemand(device, need, name, path, show) {
-  const id = `${device.id}-${name}`;
+function why(device, need) {
+  const id = `${device.id}-why`;
   // "now" is another second at every look
-  const key = `${name} ${need.id} ${need.program} ${need.phase === "now" ? "now" : need.start_at}`;
+  const key = `${need.id} ${need.program} ${need.phase === "now" ? "now" : need.start_at}`;
   const ask = async () => {
     asked[key] = null;
     try {
-      const answer = await api("GET", `devices/${need.id}/${path}`, undefined, { patience: PLANNING });
-      const about = "suggested" in answer ? answer.suggested : answer.start_at;
-      if (answer.program !== need.program || (need.phase !== "now" && about !== need.start_at)) {
+      const answer = await api("GET", `devices/${need.id}/explain`);
+      if (answer.program !== need.program || (need.phase !== "now" && answer.start_at !== need.start_at)) {
         delete asked[key]; // flexd has planned again; the card is older than the answer
         return load({ redraw: true });
       }
-      asked[key] = { ...answer, at: now() };
+      asked[key] = answer;
     } catch (error) {
       asked[key] = { failed: error };
     }
@@ -709,8 +707,15 @@ function onDemand(device, need, name, path, show) {
   };
   const opened = ({ target }) => target.open && !(key in asked) && ask();
   const retry = () => { ask(); draw(); };
+  const show = ({ costs, because }) => {
+    const same = costs.same_cost;
+    if (!costs.planned) return plain(`${device.id}-because`, t("no_costs"), because.join(" "));
+    return h("div", {}, costTable("start", costs, [["planned", "start_planned", when(need.start_at)], ["now", "start_now", t("now")],
+      ["latest", "start_latest", when((need.programs[0] ?? need).latest_start ?? need.start_at)]]),
+      same && h("p", {}, t("same_cost", when(same.from), when(same.until))));
+  };
   const answer = asked[key];
-  return h("details", { id, "data-about": key, ontoggle: opened }, h("summary", { id: `${id}-open` }, t(name)),
+  return h("details", { id, "data-about": key, ontoggle: opened }, h("summary", { id: `${id}-open` }, t("why")),
     !answer ? h("p", {}, t("calculating"))
       : answer.failed ? h("div", {}, ...refusal(answer.failed), " ", h("button", { id: `${id}-again`, onclick: retry }, t("again")))
         : show(answer));
@@ -726,27 +731,6 @@ export function costTable(head, costs, rows) {
       sun && h("td", {}, `${number(100 * (costs[name].sun_share ?? 0), 0)} %`))));
 }
 
-// what the run costs at its time and at others
-const why = (device, need) => onDemand(device, need, "why", "explain", ({ costs, because }) => {
-  const same = costs.same_cost;
-  return costs.planned
-    ? h("div", {}, costTable("start", costs, [["planned", "start_planned", when(need.start_at)], ["now", "start_now", t("now")],
-        ["latest", "start_latest", when((need.programs[0] ?? need).latest_start ?? need.start_at)]]),
-      same && h("p", {}, t("same_cost", when(same.from), when(same.until))))
-    : plain(`${device.id}-because`, t("no_costs"), because.join(" "));
-});
-
-// other starts, each planned with everything else in the house
-const others = (device, need, take) => onDemand(device, need, "other_times", "choices", (answer) =>
-  answer.others.length
-    ? table(["start", "costs_more", "moves", "choose"], answer.others.map((o, i) => [o, i, o.start && new Date(o.start) - answer.at < 60000]).map(([o, i, atOnce]) => h("tr", {},
-        h("td", {}, need.programs.length ? `${called(o.program)}: ` : "", atOnce ? t("now") : o.start ? when(o.start) : t("empty")),
-        h("td", {}, o.fits ? (o.extra_cost === null ? "?" : difference(o.extra_cost)) : language === "en" ? o.reason : t("does_not_fit")),
-        h("td", {}, (o.moved ?? []).map((m) => nameOf(m.device ?? m.id)).join(", ") || t("empty")),
-        // a price for "now" is one for the next minutes, and a time that has passed is none
-        h("td", {}, o.fits && (atOnce ? now() - answer.at < 15 * 60000 : !isDue(o.start))
-          && h("button", { id: `${device.id}-other-${i}`, onclick: take(atOnce ? "now" : o.start, o.program) }, t("take_time"))))))
-    : h("p", {}, t("no_others")));
 // What a machine or a car is called. Without a name of its own it is what it is, and has its id
 // only when there are several of the kind.
 export function nameOf(id, otherwise = id) {

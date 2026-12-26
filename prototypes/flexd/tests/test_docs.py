@@ -64,6 +64,8 @@ FOREIGN = {
     "/api/v1/dry-run",
     "/api/v1/dry-run/naive-mpc-optim",
 }
+# in the history of changes only
+GONE = {"/api/v1/devices/x-1/choices", "/api/v1/what-if"}
 
 
 @pytest.mark.parametrize(("doc", "method", "path"), paths())
@@ -75,6 +77,8 @@ def test_every_address_is_answered(app, doc, method, path):
         "/api/v1/needs/..",
         "/simple/devices",
     }:
+        return
+    if doc == "CHANGELOG.md" and path in GONE:
         return
     scope = {"type": "http", "path": path, "root_path": "", "headers": []}
     methods = [method] if method else ["GET", "POST", "PUT", "DELETE"]

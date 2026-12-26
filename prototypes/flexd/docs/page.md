@@ -25,8 +25,7 @@ Opened without a link, the page is the house. [Make a link](#a-link-for-each-vie
    With **flexd chooses the program** it picks that as well, among those that suit a full load, and says it first: "Best: classic
    11:00". Choose it at the machine. Which programs may be used is a setting of the machine.
 2. After some seconds there is a best start, and the delay to set on the machine. **Why then?** compares what a run
-   costs then, at once and at the last moment. **Other times** has a few more to choose from, with what each costs more or less
-   and which other machine it moves. When it is too late for a program, the card offers those that still fit.
+   costs then, at once and at the last moment. When it is too late for a program, the card offers those that still fit.
 3. Set the machine and press **I have set the timer**. With another time in the field, that one counts, and flexd plans the
    other machines around it.
 4. **It runs already, I started it** and **It is finished** are optional. They make the plan for the other machines better.

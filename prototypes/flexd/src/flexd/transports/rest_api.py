@@ -351,19 +351,6 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         """The newest need of the device, what its run costs at other times, and why."""
         return actions.explain(device)
 
-    @app.get("/api/v1/devices/{device}/choices")
-    async def choices(device: str):
-        """Up to three other starts for a machine that waits, now, and the best one of each
-        other program that will do, each with what it costs more than the suggested one.
-        Takes some seconds: EMHASS plans each."""
-        return await actions.choices(device)
-
-    @app.post("/api/v1/what-if")
-    async def what_if(demand: Demand):
-        """The body of a registration, tried out: the slots it would get, the extra cost,
-        and what would move. Changes nothing."""
-        return await actions.what_if(demand)
-
     @app.post("/api/v1/devices/{device}/power", status_code=204)
     def power(device: str, body: Power):
         """A reading of the machine's meter, whenever there is one. flexd knows from it when

@@ -9,6 +9,17 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.7.0
+
+Less to maintain, before anybody else begins with it. Addresses, topics and files of 0.6.0 work as before, except for what is removed.
+
+### Removed
+
+- **`templates`** in `flexd.yaml`, and `templates/<id>/start` over REST, the simple API and MQTT. Make a [device](docs/devices.md) of each, or register a demand with its deadline. A file that still has them gets a message at the
+  start, and flexd starts.
+- **Trying out other plans**: "Other times" on the page, `GET /api/v1/devices/<id>/choices`, `POST /api/v1/what-if` and the tools `choices` and `what_if` for agents. *Why then?* and `explain` compare what a run costs now, at the last
+  moment and at every full hour; another time goes into the field on the card, and `recommendation` answers for other wishes.
+
 ## 0.6.0 (2026-12-26)
 
 - **One plan for the whole house, by changing one address** ([guide](docs/one-address.md)): the automation that asks EMHASS asks `http://<flexd>:8321/emhass` instead. flexd adds machines and cars behind its loads and gives it

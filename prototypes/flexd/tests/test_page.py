@@ -243,37 +243,7 @@ def test_costs_with_and_without_own_sun(browser, tmp_path, sun):
         assert page.get_by_text("cost about the same").count() == same
 
 
-def test_another_time_with_its_price(browser, tmp_path):
-    house = House(tmp_path, [device("washer", ECO)])
-    with visit(browser, house) as page:
-        page.get_by_role("button", name="Loaded, I choose the time").click()
-        page.get_by_text("Other times").click()
-        rows = page.locator("#washer-other_times tbody tr")
-        rows.first.wait_for()
-        assert rows.first.locator("td").nth(1).inner_text() not in ("", "?")
-        rows.last.get_by_role("button", name="I have set the timer").click()
-        page.get_by_text("time noted").wait_for()
-        assert house.view_of("washer")["state"] == "set"
-
-
-def test_other_times_grow_old(browser, tmp_path):
-    house = House(tmp_path, [device("washer", ECO)])
-    with visit(browser, house) as page:
-        page.get_by_role("button", name="Loaded, I choose the time").click()
-        page.get_by_text("Best start").wait_for()
-        page.locator("#washer-other_times-open").focus()
-        page.keyboard.press("Enter")
-        rows = page.locator("#washer-other_times tbody tr")
-        rows.first.wait_for()
-        assert page.evaluate("document.activeElement.id") == "washer-other_times-open"
-        before = rows.get_by_role("button").count()
-        house.now += timedelta(minutes=16)  # the suggestion stays, "now" is over
-        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        page.wait_for_timeout(500)
-        assert rows.get_by_role("button").count() == before - 1
-
-
-def test_other_times_that_cannot_be_worked_out(browser, tmp_path):
+def test_costs_that_cannot_be_worked_out(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)])
     with visit(browser, house) as page:
         page.get_by_role("button", name="Loaded, I choose the time").click()
@@ -284,15 +254,15 @@ def test_other_times_that_cannot_be_worked_out(browser, tmp_path):
             tries.append(1)
             route.fulfill(status=503, json={"detail": "EMHASS is busy"})
 
-        page.route("**/choices", busy)
-        page.get_by_text("Other times").click()
+        page.route("**/explain", busy)
+        page.locator("#washer-why-open").click()
         page.get_by_text("EMHASS is busy").wait_for()
         page.get_by_role("button", name="Deutsch").click()  # draws everything again
         page.wait_for_timeout(300)
         assert len(tries) == 1
-        page.unroute("**/choices")
+        page.unroute("**/explain")
         page.get_by_role("button", name="Noch einmal").click()
-        page.locator("#washer-other_times tbody tr").first.wait_for()
+        page.locator("#washer-why tbody tr").first.wait_for()
 
 
 def test_a_dryer_that_waits_for_the_washing(browser, tmp_path):
@@ -881,13 +851,6 @@ def test_any_program(browser, tmp_path, language, any_program, best, other):
         page.get_by_text(best).wait_for()
         page.get_by_text(other).wait_for()
         assert page.evaluate("document.documentElement.scrollWidth") <= 320
-        # the other program is one of the other times
-        page.locator("#dishwasher-other_times-open").click()
-        row = page.locator("#dishwasher-other_times tbody tr").filter(has_text="eco")
-        row.get_by_role("button").click()
-        page.locator("#dishwasher-it_runs.main").wait_for()  # the time is taken
-        need = house.view_of("dishwasher")
-        assert (need["state"], need["program"]) == ("set", "eco")
 
 
 def test_it_runs_with_the_program_that_was_shown(browser, tmp_path):

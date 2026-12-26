@@ -10,7 +10,8 @@ import httpx
 import pytest
 
 from flexd.errors import Invalid, NoAnswer, Unknown
-from tests.house import SEVEN, House, served
+from tests.house import HORIZON, SEVEN, House, device, served
+from tests.test_joint import local
 
 DISHWASHER = {"type": "dishwasher"}
 ONE = {"programs": [{"energy_wh": 900, "duration_min": 60}]}
@@ -223,6 +224,42 @@ def test_too_many_questions(tmp_path):
     assert len(refused) == 10 and len(answers) == 20
 
 
+def test_a_question_and_a_cycle_take_turns(tmp_path):
+    house = house_at(tmp_path)
+    solve, running = house.solver.dry_run, []
+
+    async def one_at_a_time(payload, *, timeout_s):
+        assert not running
+        running.append(1)
+        await asyncio.sleep(0.01)
+        running.clear()
+        return await solve(payload, timeout_s=timeout_s)
+
+    house.solver.dry_run = one_at_a_time
+    before = house.view.raw_plan
+
+    async def both():
+        question = house.actions.recommend("dishwasher")
+        return await asyncio.gather(question, house.scheduler.run_once())
+
+    said, _ = asyncio.run(both())
+    assert said["start_at"] and house.view.raw_plan == before
+
+
+def test_waiting_for_a_cycle_counts(tmp_path, monkeypatch):
+    house = house_at(tmp_path)
+    monkeypatch.setattr("flexd.scheduler.QUESTION_BUDGET_S", 0.05)
+
+    async def while_it_plans():
+        async with house.scheduler._cycle_lock:
+            await house.actions.recommend("dishwasher")
+
+    with pytest.raises(NoAnswer, match="ask again"):
+        asyncio.run(while_it_plans())
+    monkeypatch.undo()
+    assert ask(house)["start_at"]
+
+
 def test_no_answer_is_not_kept(tmp_path):
     house = house_at(tmp_path)
     house.solver.errors = [OSError("away")] * 5
@@ -255,6 +292,18 @@ def test_asking_for_one_that_runs_or_is_not_there(tmp_path):
     # 0 would be "start it now"
     assert said["state"] == "running" and said["delay_min"] is None
     assert not said["start_now"]
+
+
+def test_starts_that_cost_the_same_are_said_to(tmp_path):
+    house = House(tmp_path, [device("washer", [2000] * 4)])
+    cheap = [0.30] * 12 + [0.10] * 16 + [0.30] * (HORIZON - 28)  # 10:00 to 14:00
+    house.extra = {"pv_power_forecast": [0.0] * HORIZON, "load_cost_forecast": cheap}
+    house.announce("washer", ready_by="20:00")
+    house.cycle()
+    answer = house.actions.explain("washer")
+    same = answer["costs"]["same_cost"]
+    assert same == {"from": local(10).isoformat(), "until": local(13).isoformat()}
+    assert any("costs the same" in line for line in answer["because"])
 
 
 def test_the_signal_is_that_of_the_announced_load(tmp_path):
