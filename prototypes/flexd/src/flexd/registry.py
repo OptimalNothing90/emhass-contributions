@@ -18,6 +18,7 @@ from flexd.models import Demand, utcnow
 from flexd.needs import (
     ProgramNeed,
     State,
+    chain_order,
     goes_on_as,
     in_machine,
     is_taken,
@@ -25,6 +26,7 @@ from flexd.needs import (
     queue_of,
     settle,
     suggested,
+    would_cycle,
 )
 from flexd.storage import read_json, write_json
 
@@ -354,22 +356,13 @@ class Registry:
                         raise Conflict("another load is in the machine by now")
             needs |= {n.id: n for n in back}
             for need in back:  # their order may have been turned round since
-                if need.id in self._before(need, needs):
+                if would_cycle(need.id, need.after, needs):
                     raise Conflict("another load waits for it by now, so it stays")
             # in the order of their announcement
             self._programs = {
                 n.id: n for n in sorted(needs.values(), key=lambda n: n.revision)
             }
             self._save()
-
-    @staticmethod
-    def _before(need: ProgramNeed, needs: dict[str, ProgramNeed]) -> list[str]:
-        """What has to be over before it, up the chain; itself when that is a circle."""
-        found: list[str] = []
-        while need and need.after and need.after not in found:
-            found.append(need.after)
-            need = needs.get(need.after)
-        return found
 
     # -- program needs --------------------------------------------------------
     def _check_room(self, now: datetime, active: int | None = None) -> None:
@@ -400,8 +393,26 @@ class Registry:
         self._programs = after
         return changed
 
+    def _advance_clock(self, now: datetime) -> Iterable[ProgramNeed]:
+        """Resolve each load once. Renew deadlines in dependency order, but keep
+        announcement order for storage and the queue."""
+        current = {i: settle(n, now) for i, n in self._programs.items()}
+        late = (
+            n
+            for n in self._programs.values()
+            if n.is_live and current[n.id].state is State.MISSED
+        )
+        for need in chain_order(late):
+            first = current.get(need.after)
+            # Its own turn was late, or its washing is still to come and
+            # nobody asked for a particular deadline.
+            coming = first is not None and not first.is_over
+            if need.has_waited or (coming and "ready_by" not in need.said):
+                current[need.id] = self.at_its_turn(need, first, now)
+        return current.values()
+
     def _settled(self, now: datetime) -> list[ProgramNeed]:
-        needs = [self._settle(n, now) for n in self._programs.values()]
+        needs = self._advance_clock(now)
         # what others wait for stays: nobody may take it for done because it is forgotten
         awaited = {n.after for n in needs if not n.is_over}
         needs = [
@@ -451,18 +462,6 @@ class Registry:
             return True
         lost = first and first.state in (State.CANCELLED, State.MISSED)
         return bool(lost) and any(n.state is State.QUEUED for n in others)
-
-    def _settle(self, need: ProgramNeed, now: datetime) -> ProgramNeed:
-        after = settle(need, now)
-        if after.state is State.MISSED and need.is_live:
-            first = self._programs.get(need.after)
-            if first and need.id not in self._before(need, self._programs):
-                first = self._settle(first, now)
-            to_come = first is not None and not first.is_over
-            # it still has to be washed, or the washing it takes over
-            if need.has_waited or to_come and "ready_by" not in need.said:
-                return self.at_its_turn(need, first, now)
-        return after
 
     def snapshot(self, now: datetime | None = None) -> Snapshot:
         """Everything as it stands at one moment, with the generation it belongs to.

@@ -8,6 +8,7 @@ flexd controls no machine. The household starts it and says so; what nobody repo
 flexd does not claim to know.
 """
 
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Literal
@@ -459,39 +460,63 @@ def goes_on_as(need: ProgramNeed, before: ProgramNeed) -> bool:
     return need.state is before.state or {need.state, before.state} == {*waits}
 
 
-def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
-    """The needs, in order of announcement but each behind the one it waits for, with what
-    the ones before and after them in a chain mean for them. While both ends are open the
-    planner places them together (flexd.joint)."""
-    known_ids, by_id = {n.id for n in needs}, {}
-    left = list(needs)
+def would_cycle(
+    need_id: str | None, after: str | None, by_id: dict[str, ProgramNeed]
+) -> bool:
+    """Would linking this load to that predecessor make it wait for itself?"""
+    seen = set()
+    while after and after not in seen:
+        if after == need_id:
+            return True
+        seen.add(after)
+        first = by_id.get(after)
+        after = first and first.after
+    return False
+
+
+def chain_order(needs: Iterable[ProgramNeed]) -> Iterator[ProgramNeed]:
+    """Predecessors first. Keep announcement order within each generation: the planner
+    uses it to break ties. Missing predecessors are history. A malformed file with a
+    cycle keeps the remaining entries in file order."""
+    left = {n.id: n for n in needs}
     while left:
-        free = [n for n in left if n.after not in known_ids - by_id.keys()] or left
-        by_id |= {n.id: n for n in free}
-        left = [n for n in left if n.id not in by_id]
-    for need in list(by_id.values()):
-        first = by_id.get(need.after) if need.after else None
+        ready = [n for n in left.values() if n.after not in left]
+        if not ready:
+            yield from left.values()
+            return
+        for need in ready:
+            yield left.pop(need.id)
+
+
+def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
+    """Each link gives the successor a constraint and the predecessor a wish.
+    Read both from the original loads: wishes apply only to immediate neighbours.
+    The planner deals with the whole chain together."""
+    queued = {n.device for n in needs if n.state is State.QUEUED}
+    by_id = {n.id: n for n in needs}
+    changes: dict[str, dict] = {n.id: {} for n in needs}
+    for need in needs:
+        known = changes[need.id]
+        hurry = need.urgent or need.device in queued
+        if need.state in (State.OPEN, State.SET) and hurry:
+            known["is_awaited"] = True
+        first = by_id.get(need.after)
         if first is None or need.state not in (State.QUEUED, State.OPEN):
             continue  # it ended days ago, or the household has decided
         said_done = first.state is State.DONE and not first.ended_by_clock
-        known: dict = {"waits_for": None if said_done else first.device}
+        known["waits_for"] = None if said_done else first.device
         if first.state in (State.CANCELLED, State.MISSED):
             known["blocked"] = f"it waits for {first.device}, which was {first.state}"
         elif end := first.ended_at or first.latest_end:
             known["opens"] = end + need.transfer
-        by_id[need.id] = need.model_copy(update=known)
-    queued = {n.device for n in needs if n.state is State.QUEUED}
-    for need in list(by_id.values()):
-        hurry = need.urgent or need.device in queued
-        if need.state in (State.OPEN, State.SET) and hurry:
-            by_id[need.id] = need.model_copy(update={"is_awaited": True})
-    for need in reversed(list(by_id.values())):
-        first = by_id.get(need.after) if need.after else None
-        if first and first.state is State.OPEN and need.state is State.OPEN:
+        if first.state is State.OPEN and need.state is State.OPEN:
             due = need.latest_useful - need.transfer
-            due = min(due, first.due or due)
-            by_id[first.id] = first.model_copy(update={"due": due})
-    return list(by_id.values())
+            before = changes[first.id]
+            before["due"] = min(due, before.get("due", first.due or due))
+    return [
+        n.model_copy(update=changes[n.id]) if changes[n.id] else n
+        for n in chain_order(needs)
+    ]
 
 
 def dated_quiet(

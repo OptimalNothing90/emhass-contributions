@@ -57,6 +57,7 @@ from flexd.needs import (
     settle,
     turns,
     suggested,
+    would_cycle,
 )
 from flexd.registry import KEEP_ENDED
 from flexd.storage import read_json, write_json
@@ -1054,11 +1055,7 @@ class DeviceManager:
             first = max(free, key=lambda n: n.revision, default=first)
         if first.state in (State.CANCELLED, State.MISSED):
             raise Invalid(f"{first.device} was {first.state}; announce it first")
-        chain, need = set(), first
-        while need is not None and need.id not in chain:
-            chain.add(need.id)
-            need = house.get(need.after)
-        if first.device == device_id or changed in chain:
+        if first.device == device_id or would_cycle(changed, first.id, house):
             raise Invalid(f"{device_id} would wait for itself")
         return first
 

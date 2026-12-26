@@ -249,6 +249,25 @@ def test_the_order_outlives_a_restart_and_nothing_derived_is_stored(laundry):
     assert dryer.opens == local(8, 15)
 
 
+def test_one_new_deadline_per_load_even_when_the_dryer_was_entered_first(laundry):
+    registry, now = laundry.registry, laundry.now
+    washer, dryer = registry.program_needs(now)
+    late = {"ready_by": now, "has_waited": True}
+    registry._programs = {n.id: n.model_copy(update=late) for n in (dryer, washer)}
+    seen = []
+
+    def next_turn(need, first, at):
+        seen.append((need.device, first and first.ready_by))
+        return need.model_copy(update={"ready_by": at + 8 * STEP})
+
+    registry.at_its_turn = next_turn
+    assert [n.id for n in registry.snapshot(now).live] == [washer.id, dryer.id]
+    assert seen == [("washer", None), ("dryer", now + 8 * STEP)]
+    # Reading a plan neither reorders nor redates the stored announcements.
+    assert list(registry._programs) == [dryer.id, washer.id]
+    assert registry._programs[washer.id].ready_by == now
+
+
 def test_linked_leaves_a_need_alone_whose_first_is_forgotten(laundry):
     (_, dryer) = laundry.registry.program_needs(laundry.now)
     (alone,) = linked([dryer.model_copy(update={"opens": None, "waits_for": None})])
