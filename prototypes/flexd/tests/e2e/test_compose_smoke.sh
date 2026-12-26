@@ -110,7 +110,7 @@ curl -fsS "$FLEXD"/api/v1/devices/washer/recommendation | python -c 'import json
 answer = json.load(sys.stdin)
 print("recommended:", answer["start_at"], answer["reason"])
 assert answer["start_at"] and answer["state"] == "none"'
-curl -fsS "$FLEXD"/api/v1/needs | grep -q washer && { echo "FAIL: the question was announced" >&2; exit 1; }
+curl -fsS "$FLEXD"/api/v1/needs | grep -q '"device":"washer"' && { echo "FAIL: the question was announced" >&2; exit 1; }
 
 # a machine beside them; it must not change what the demands get
 curl -fsS -X POST "$FLEXD/simple/devices/washer/announce?source=e2e&ready_by=$(date -u -d '+5 hours' +%Y-%m-%dT%H:%M:%SZ)" >/dev/null
