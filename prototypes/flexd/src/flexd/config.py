@@ -71,6 +71,11 @@ class MqttConfig(BaseModel):
     host: str = setting("localhost", "The broker")
     port: int = setting(1883, "Its port")
     base_topic: str = setting("flexd", "First part of every topic")
+    discovery_prefix: str = setting(
+        "homeassistant",
+        "Every machine appears in Home Assistant by itself, through MQTT discovery under "
+        "this topic; empty switches it off",
+    )
     username: str | None = setting(
         None, "User at the broker; `flexd` when only a password is given"
     )
@@ -86,17 +91,20 @@ class MqttConfig(BaseModel):
     def _unquoted_five(cls, v):
         return str(v) if isinstance(v, (int, float)) else v  # YAML reads 5 as a number
 
-    @field_validator("base_topic")
+    @field_validator("base_topic", "discovery_prefix")
     @classmethod
-    def _topic_prefix(cls, v: str) -> str:
+    def _topic_prefix(cls, v: str, info) -> str:
+        name = f"mqtt.{info.field_name}"
+        if not v and info.field_name == "discovery_prefix":
+            return v
         # a prefix the bridge strips verbatim: no empty segments, no wildcards
         if not v or v.startswith("/") or v.endswith("/") or "//" in v:
             raise ValueError(
-                f"mqtt.base_topic must be segments without leading, trailing or "
+                f"{name} must be segments without leading, trailing or "
                 f"empty parts, got {v!r}"
             )
         if "+" in v or "#" in v:
-            raise ValueError(f"mqtt.base_topic must not contain wildcards, got {v!r}")
+            raise ValueError(f"{name} must not contain wildcards, got {v!r}")
         return v
 
 

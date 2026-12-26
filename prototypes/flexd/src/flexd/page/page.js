@@ -478,10 +478,8 @@ function card(device) {
   // what is loaded, or will be; `another`: into a machine that somebody else needs first
   const form = (another) => {
     const part = (name) => id(another ? `next-${name}` : name);
-    const program = h("select", { id: part("program"), "data-of": of }, ...device.programs.map((p) =>
-      h("option", { value: p, selected: p === device.default_program }, called(p))),
-      // a program of the machine that has this name counts as itself
-      device.any_programs.length > 1 && !device.programs.includes("any") && h("option", { value: "any" }, t("any_program")));
+    const program = h("select", { id: part("program"), "data-of": of }, ...device.choices.map((p) =>
+      h("option", { value: p, selected: p === device.next_program }, device.programs.includes(p) ? called(p) : t("any_program"))));
     const by = h("input", { id: part("ready_by"), type: "time", "data-of": of });
     const what = h("input", { id: part("load"), maxlength: 60, "data-of": of });
     // the dryer waits for the washing

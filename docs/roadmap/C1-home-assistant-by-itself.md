@@ -47,3 +47,36 @@ house one machine took two REST commands, a helper button and an automation in Y
 - A start at the machine that nobody announced, once from a power sensor and once from a status entity.
 - From an empty Home Assistant to the first message in no more steps than: add the broker, import one blueprint, choose the phone. The guide has them in that order.
 - The rules of "Keep it small". The existing stands pass.
+
+## Outcome (2026-12-26)
+
+- **By itself**: one retained message per machine under `homeassistant/device/` (device discovery, Home Assistant 2024.11 or newer). Ids come from the machine's id in flexd, so a new name changes
+  no entity. Removed means that nothing is left on the broker, also when it was removed while flexd or the broker was away (`mqtt_devices.json`). `mqtt.discovery_prefix: ""` switches it off and
+  takes the machines away; it is the one new setting, because nobody can tell flexd what Home Assistant listens to.
+- **What a device has**: as listed above. *Taken out* only where the load must not lie in the drum. A machine that is only watched has its state and its end.
+- **The program can be chosen before "Loaded"**: `PUT /api/v1/devices/<id>/program`; it stays until somebody chooses another one. The page and Home Assistant show the same list (`choices`).
+- **Start now** (`start_now_until` at a need): computed in one place for MQTT, REST and C2. Off whenever something is not known. **It hangs on one stored statement, "this load
+  is in this machine" (`is_in`)**: an announcement says so, but a dryer behind a washer and the next load of a queue need a press of *Loaded* (`"loaded": true`). flexd first concluded it from
+  other things, such as "taken out of the washer"; three rounds of review each found a way in which that was wrong. It ends before the hour at which a run would reach into a quiet window,
+  by the rules of that moment, and Home Assistant switches it off by its own clock when the time is over.
+  **One difference to the text above:** it is not simply on until the latest start. When nobody has started the machine and a later hour has become better, it goes off until then, or it would
+  contradict the best start beside it.
+- **Off when flexd is offline**: "unavailable" in Home Assistant, and `0` on the broker when flexd is stopped in order.
+- **Started at the machine**: `flexd_started.yaml`, from a power sensor in W or kW or from any state, with the program where a sensor tells it.
+- **Messages**: `flexd_messages.yaml`, one automation for all machines without REST. The blueprint over REST stays for houses without a broker.
+- **Changes are sent at once**, whoever made them; before, a run reported over REST reached the broker with the next plan.
+
+**Found on the way and fixed**
+
+- `announce` with `wait_s` after a failed plan came back at once with the old reason. Reproduced first (`tests/test_waiting.py`); it waits for the next plan now.
+- The broker of the bundle did not come back after a restart of its container or of the machine: Mosquitto does not write over its password file.
+
+**Checked**
+
+- `tests/e2e/clients/run_discovery.py`, in English and German: a real Home Assistant, empty, the real broker of the bundle with its rules. Created in flexd, all entities there without YAML;
+  loaded by its button; signal on 0 s after the planned start; started, finished, the message on a stand-in phone and its answer; flexd, broker and Home Assistant restarted one after the other;
+  renamed; removed, and nothing left; started at the machine by power and by state; an `error` is no end.
+- The two stands that existed, the compose run against EMHASS 0.21.0, 2010 tests.
+- 845 lines changed in `src/` and the client files, one new module (`transports/ha_discovery.py`), one new setting.
+
+**Not checked**: a real phone, a real machine with a remote start, an installation of Home Assistant older than 2024.11 (it shows nothing).

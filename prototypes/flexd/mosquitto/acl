@@ -3,6 +3,8 @@
 # Every topic below starts with mqtt.base_topic; change both together.
 user flexd
 topic readwrite flexd/#
+# the machines in Home Assistant (mqtt.discovery_prefix)
+topic write homeassistant/device/+/config
 
 # all other clients: read everything, write needs only
 user client
@@ -21,3 +23,9 @@ topic write flexd/devices/+/+/first
 topic write flexd/devices/+/+/loaded
 topic write flexd/devices/+/+/power
 topic write flexd/devices/+/+/remind
+topic write flexd/devices/+/+/program
+topic write flexd/messages/+/+/answer
+topic write flexd/messages/+/+/news
+# Home Assistant itself
+topic read homeassistant/#
+topic write homeassistant/status

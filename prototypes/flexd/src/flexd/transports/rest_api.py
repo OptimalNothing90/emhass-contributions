@@ -92,10 +92,18 @@ class Announce(BaseModel):
     another: bool = False  # one more load, which waits until the machine is free
     then: str | None = None  # the device that takes it over: wash, then dry
     take: bool = False  # I do what flexd says: the first time it finds is taken
+    loaded: bool = False  # it is in the machine now, for a load that had to wait
 
 
 class AnnounceAndWait(Announce):
     wait_s: float = Field(default=0, ge=0, le=300)  # for the start time
+
+
+class Choice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    program: str  # or "any"
+    source: str = Field(default="household", pattern=ID_PATTERN)
 
 
 class SetStart(BaseModel):
@@ -275,6 +283,11 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         actions.remove_device(device)
         return Response(status_code=204)
 
+    @app.put("/api/v1/devices/{device}/program")
+    def choose(device: str, body: Choice):
+        """The program of the load that waits, and of those that are announced without one."""
+        return actions.choose(device, body.program, source=body.source)
+
     @app.get("/api/v1/devices/{device}/explain")
     def explain(device: str):
         """The newest need of the device, what its run costs at other times, and why."""
@@ -384,9 +397,10 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         return actions.messages()
 
     @app.get("/api/v1/messages/news")
-    def news(client: str = Query(pattern=ID_PATTERN)):
-        """For a client that hands them on: `new` since it asked last, `changed`, `gone`."""
-        return actions.news(client)
+    def news(client: str = Query(pattern=ID_PATTERN), starts: bool = False):
+        """For a client that hands them on: `new` since it asked last, `changed`, `gone`.
+        `starts`: also when the best start of a machine has come."""
+        return actions.news(client, actions.messages(starts=starts))
 
     @app.post("/api/v1/messages/{message}/answer")
     def answer(message: str, body: Answer):

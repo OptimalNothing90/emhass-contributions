@@ -387,7 +387,8 @@ def evcc_house(path, devices=(), now=None, **config):
 @contextlib.contextmanager
 def served(house, port=0, cycles=False):
     """The house's flexd on a real port, with its own reaction to changes, and with
-    `cycles` also planning by the clock. Yields the address."""
+    `cycles` also planning by the clock, and on its broker when it has one. Yields the
+    address."""
     scheduler = house.scheduler
     # as in production: a change is solved, only sooner
     del scheduler.notify_change
@@ -400,12 +401,18 @@ def served(house, port=0, cycles=False):
 
     async def serve():
         scheduler.bind_loop(asyncio.get_running_loop())
-        planning = [asyncio.create_task(scheduler.run_forever())] if cycles else []
+        jobs = [scheduler.run_forever()] if cycles else []
+        if house.cfg.mqtt.enabled:
+            jobs += [house.flexd.mqtt.run(), house.flexd.watch_meters()]
+        tasks = [asyncio.create_task(job) for job in jobs]
         await server.serve()
-        for task in planning:
+        for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
-    thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+    # what aiomqtt needs on Windows
+    how = {"loop_factory": asyncio.SelectorEventLoop}
+    thread = threading.Thread(target=lambda: asyncio.run(serve(), **how), daemon=True)
     thread.start()
     while not server.started:
         assert thread.is_alive(), "the server did not start"

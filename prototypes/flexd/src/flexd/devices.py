@@ -17,7 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from flexd import journal
 from flexd.config import DeadlineRule, DeviceDefinition, TemplateDefinition
@@ -102,6 +102,9 @@ LIES_AT_MOST = timedelta(days=1)  # a drum that nobody has emptied since is no n
 
 class TemplateRunWithdrawn(Conflict):
     """The run was withdrawn while it was being triggered again. Trigger once more."""
+
+
+_FILE = TypeAdapter(dict[str, str])
 
 
 def as_json(device: DeviceDefinition) -> dict:
@@ -221,11 +224,22 @@ class DeviceManager:
         learned: Learned | None = None,
         exceptions: Exceptions | None = None,
         language: Language = "en",
+        choices_path: Path | None = None,
     ):
         self.words = Words(language)
         self._exceptions = exceptions or Exceptions(None)
         # what the demands in the plan draw, for the power limits; flexd.actions knows it
         self.loads: Callable[[datetime], list[tuple]] = lambda now: []
+        # until when the plan in force may be acted on, None when it may not be
+        self.plan_holds: Callable[[datetime], datetime | None] = lambda now: None
+        self._choices_path = choices_path
+        self._choices: dict[str, str] = (
+            choices_path and read_json(choices_path, _FILE.validate_python)
+        ) or {}
+        # something that clients show has changed
+        self.on_shown: Callable[[], None] = lambda: None
+        # since when flexd has said "start it now", by need; see messages()
+        self._start_since: dict[str, datetime] = {}
         self.learned = learned or Learned(None)
         self._from_file = {d.id: d for d in definitions}
         self._path = path  # None: nothing can be saved
@@ -293,6 +307,7 @@ class DeviceManager:
                 del device["delay_step_min"]
         write_json(self._path, kept, backup=True)
         self._saved = saved
+        self.on_shown()
 
     def _check_saved(self, device_id: str) -> None:
         if device_id in self._from_file:
@@ -383,16 +398,28 @@ class DeviceManager:
                 )
             self._write({k: d for k, d in self._saved.items() if k != device_id})
             self.learned.forget(device_id)
+            self._keep_choice(device_id, None)
+
+    def describe_device(self, device_id: str) -> dict:
+        """The machine without its needs."""
+        return self._describe_device(self._device(device_id))
 
     def _describe_device(self, d: DeviceDefinition) -> dict:
         groups = self.learned.of(d.id)  # once: somebody may name one meanwhile
         programs = self._programs(d, groups)
+        any_programs = [p.id for p in self._any_programs(d, groups)]
+        # a program of the machine that has this name counts as itself
+        offers_any = len(any_programs) > 1 and ANY not in programs
         return {
             "id": d.id,
             "name": self._name(d),
             "programs": list(programs),
+            # what somebody can choose from
+            "choices": [*programs, *([ANY] if offers_any else [])],
             "default_program": d.default_program,
-            "any_programs": [p.id for p in self._any_programs(d, groups)],
+            # what is announced without a program
+            "next_program": self._next_program(d) or d.default_program,
+            "any_programs": any_programs,
             "watch_only": d.watch_only,
             # from its power meter (flexd.learned); `used`: flexd plans with it
             "learned": [
@@ -440,6 +467,8 @@ class DeviceManager:
             before = self._registry.snapshot(now).generation
             yield
             changed = self._registry.snapshot(now).generation != before
+        if changed:
+            self.on_shown()
         if changed and tell and self._on_change is not None:
             self._on_change()
 
@@ -459,6 +488,7 @@ class DeviceManager:
         load: str | None = None,
         another: bool = False,
         take: bool = False,
+        loaded: bool = False,
     ) -> tuple[ProgramNeed, str]:
         """(need, "new", "changed" or "unchanged"). Times are ISO 8601 with an offset or
         HH:MM. `after`: it is loaded with what comes out of that device or need,
@@ -466,14 +496,14 @@ class DeviceManager:
         changes what is said this time; the button pressed twice says nothing new. What
         somebody has decided on stays. `another`: one more load, which gets its times when
         the ones before it are done; `load`: what is in it. `take`: whoever says so
-        does what flexd says, and the first time it finds is taken. `instead_of`: the run whose
+        does what flexd says, and the first time it finds is taken. `loaded`: it is in the
+        machine now, for a load that has had to wait for that. `instead_of`: the run whose
         place this one takes, because its meter says that the machine rests."""
         with self._changing(now):
             defn = self._device(device_id)
             if defn.watch_only:
                 raise Conflict(f"{device_id} is started by hand; flexd only watches it")
-            options = self._options(defn, program)
-            chosen = options[0] if options else self._program(defn, program)
+            chosen, options = self._pick(defn, program)
             last = self._newest(device_id, now)
             first = after and self._before(device_id, after, now, last, another)
             said: dict = {} if load is None else {"load": load}
@@ -494,10 +524,17 @@ class DeviceManager:
             is_full = device_id in self.full(now, house)
             waits |= another and is_full
             if own and not waits and not over and last.state is not State.MISSED:
-                return self._announce_again(
+                is_in = loaded and self._is_in(last, now)
+                need, how = self._announce_again(
                     last, said, first, ready_by, not_before, now
                 )
+                return need, "changed" if is_in else how
+            if program is None and (program := self._next_program(defn)):
+                chosen, options = self._pick(defn, program)
+                said["chosen"] = not options
             waits |= bool(first) and first.state is State.QUEUED
+            waits_for_it = waits or bool(first) and not first.is_over
+            said["is_in"] = not waits_for_it and (loaded or not (first or another))
             try:
                 opens, finish = self._times(defn, ready_by, not_before, now)
             except Invalid:
@@ -536,6 +573,48 @@ class DeviceManager:
                 self._makes_room(added, emptied, now)
                 self._registry.update_program_need(added.id, now, **emptied)
             return added, "new"
+
+    def _is_in(self, need: ProgramNeed, now: datetime) -> bool:
+        """Now it is in the machine, and what it takes over is not in the other one any more.
+        False when that is no news, or cannot be yet."""
+        first = need.after and self._find(need.after, now)
+        if need.is_in or need.state not in (State.OPEN, State.SET):
+            return False
+        if first and not first.is_over:
+            return False
+        changes: dict = {"has_waited": False, "is_in": True}
+        self._makes_room(need, changes, now)
+        if first and first.state is State.DONE and not first.taken_out:
+            others = changes.get("others", {})
+            changes["others"] = others | {first.id: self._emptied(first, now)}
+        self._registry.update_program_need(need.id, now, **changes)
+        return True
+
+    def _next_program(self, defn: DeviceDefinition) -> str | None:
+        """Chosen for the next load, as long as the machine has it."""
+        wanted = self._choices.get(defn.id)
+        with contextlib.suppress(Refused):
+            if wanted and self._pick(defn, wanted):
+                return wanted
+        return None
+
+    def _keep_choice(self, device_id: str, program: str | None) -> None:
+        choices = {k: p for k, p in self._choices.items() if k != device_id}
+        if program is not None:
+            choices[device_id] = program
+        if choices != self._choices and self._choices_path is not None:
+            write_json(self._choices_path, choices)
+        self._choices = choices
+
+    def choose(self, device_id: str, program: str, *, source: str, now: datetime):
+        """For somebody whose button says "loaded" and no more: the program of the load that
+        waits, and of those that are announced without one."""
+        with self._changing(now):
+            self._pick(self._device(device_id), program)  # refused when there is none
+            need = self._newest(device_id, now)
+            if need is not None and need.state is State.OPEN:
+                self.announce(device_id, source=source, program=program, now=now)
+            self._keep_choice(device_id, program)
 
     def _enqueue(
         self, need: ProgramNeed, own: list[ProgramNeed], now: datetime
@@ -895,6 +974,13 @@ class DeviceManager:
             return found
         raise Invalid(f"device {defn.id} has none of the programs in its any_programs")
 
+    def _pick(
+        self, defn: DeviceDefinition, name: str | None
+    ) -> tuple[Program, list[Program]]:
+        """(the program, what flexd may choose from when it is `any`)"""
+        options = self._options(defn, name)
+        return (options[0] if options else self._program(defn, name)), options
+
     def _others_fitting(self, need: ProgramNeed, now: datetime) -> list[ProgramNeed]:
         """The need with each other program that is allowed and still in time."""
         try:
@@ -1121,7 +1207,7 @@ class DeviceManager:
             if need.state is not State.OPEN:
                 raise Conflict(f"{need.id} is {need.state}; it does not wait")
             self._makes_room(need, changes, now)
-            changes |= {"followed_at": now, "has_waited": False}
+            changes |= {"followed_at": now, "has_waited": False, "is_in": True}
             if apart:
                 again = {
                     k: getattr(need, k) for k in (*RUN_FIELDS, "program", "chosen")
@@ -1254,7 +1340,8 @@ class DeviceManager:
                     self._check_start(need, at, program, now)
             if need is None:
                 defn = self._device(target)
-                chosen = self._program(defn, program)
+                wanted = program or self._next_program(defn)
+                chosen, _ = self._pick(defn, wanted)
                 try:
                     _, finish = self._times(defn, None, None, now)
                 except Invalid:  # nobody said by when
@@ -1521,9 +1608,15 @@ class DeviceManager:
             # there may be another exception since
             self._date_anew(now, {key for changes in noted.values() for key in changes})
 
-    def done(self, target: str, *, now: datetime) -> ProgramNeed:
+    def done(
+        self, target: str, *, now: datetime, if_running: bool = False
+    ) -> ProgramNeed:
+        """`if_running`: for somebody who only sees that the machine rests; a need that waits
+        stays as it is."""
         with self._changing(now):
             need = self._that_ran(target, now)
+            if if_running and not (need.state is State.RUNNING or need.ended_by_clock):
+                return need
             if need.state is State.CANCELLED:
                 raise Conflict(f"{need.id} is cancelled")
             if need.state is State.DONE and not need.ended_by_clock:
@@ -1656,12 +1749,16 @@ class DeviceManager:
             for kind, (a, b) in self._exceptions.at(now).items()
         }
 
-    def messages(self, now: datetime) -> list[dict]:
-        """What the household has to know now (flexd.household)."""
+    def messages(self, now: datetime, *, starts: bool = False) -> list[dict]:
+        """What the household has to know now (flexd.household). `starts`: also that the
+        best start of a machine has come, for those who want to be told."""
         if self._is_away(now):
             return []
         house = self._registry.program_needs(now)
         full, started, without = self._to_do(now, house)
+        said = [(n, n.chosen_start) for n in started]
+        if starts:
+            said += self._best_starts(now, house)
 
         day = timedelta(days=1)
         away = self._nobody_there(now - 2 * day, now + 8 * day, now)
@@ -1673,7 +1770,19 @@ class DeviceManager:
             return self.words.at(at.astimezone(self._tz), now.astimezone(self._tz))
 
         told = self.names(), there, now, clock, self.words
-        return for_the_household(full, started, without, *told)
+        return for_the_household(full, said, without, *told)
+
+    def _best_starts(self, now: datetime, house: list[ProgramNeed]) -> list[tuple]:
+        """(need, since when flexd says so). When it changes its mind, the next time is
+        another message."""
+        times, since = self._start_times(house, now), {}
+        for need in house:
+            shown = times.get(need.id)
+            if need.state is State.OPEN and shown:
+                if self._start_now_until(need, shown.start, now):
+                    since[need.id] = self._start_since.get(need.id, now)
+        self._start_since = since
+        return [(n, since[n.id]) for n in house if n.id in since]
 
     def _is_away(self, now: datetime) -> bool:
         away = self._exceptions.at(now).get("away")
@@ -1692,11 +1801,10 @@ class DeviceManager:
         without = [
             n for n in house if n.state is State.OPEN and n.take and not n.has_waited
         ]
-        by_hand = {d.id for d in self._defs.values() if d.delay == "none"}
         started = [
             n
             for n in house
-            if n.device in by_hand and n.state is State.SET and n.chosen_start <= now
+            if n.state is State.SET and n.chosen_start <= now and self._is_by_hand(n)
         ]
         return full, started, without
 
@@ -1903,6 +2011,8 @@ class DeviceManager:
                 k: self.iso(v) if isinstance(v, datetime) else v
                 for k, v in shown.to_set.items()
             },
+            # "start it now", and for how long that holds; for whatever can start a machine
+            "start_now_until": self.iso(self._start_now_until(need, start, now)),
             "urgent": need.urgent,
             # its turn has come, and nobody has said that it is in the machine
             "just_turned": need.has_just_turned,
@@ -1920,6 +2030,31 @@ class DeviceManager:
                 ),
             },
         }
+
+    def _is_by_hand(self, need: ProgramNeed) -> bool:
+        """The machine has no timer: somebody has to start it at its time."""
+        defn = self._defs.get(need.device)
+        return defn is not None and defn.delay == "none"
+
+    def _start_now_until(
+        self, need: ProgramNeed, start: datetime | None, now: datetime
+    ) -> datetime | None:
+        """A recommendation to start the machine at once: it is loaded, its best start has
+        come, and it may run now. For as long as it may start without a break and the plan
+        behind it holds. Something may follow it with nobody there, so whatever is not known
+        counts as no. Not for one that runs by its own timer."""
+        defn, holds = self._defs.get(need.device), self.plan_holds(now)
+        waits = need.state is State.OPEN
+        waits |= need.state is State.SET and self._is_by_hand(need)
+        if defn is None or defn.watch_only or not (waits and need.is_in and holds):
+            return None
+        if start is None or start > now:
+            return None
+        # the rules of now as well: somebody may have said "quiet" since it was announced
+        closed = self._windows(defn, now, need.ready_by)
+        both = {k: [*getattr(need, k), *windows] for k, windows in closed.items()}
+        until = need.model_copy(update=both).may_start_until(now)
+        return until and min(holds, until)
 
     @staticmethod
     def _how_sure(need: ProgramNeed) -> str | None:

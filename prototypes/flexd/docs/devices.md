@@ -182,6 +182,8 @@ are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer alwa
   `ready_by`. What you leave out stays, so the button pressed twice is one load. Once somebody has taken a time or it runs,
   nothing changes, unless its power meter says that it has been at rest for five minutes: then this is the next load. `announced` in the answer says `new`, `changed` or `unchanged`. With `wait_s` also `changed-since`: somebody else has announced
   it differently while you waited.
+- `"loaded": true` says that this load is in the machine now. Only a load that had to wait needs it: a dryer behind a washer, or the next load of
+  the same machine. Until somebody has said so, flexd never recommends to start it at once.
 - `latest_start` is the last moment to be ready in time, with quiet windows counted in. flexd computes it by
   itself, also while EMHASS is down. It is an upper bound and not a reservation: two machines can have the
   same one.
@@ -410,12 +412,17 @@ Of these machines only one runs at a time, from its start to its end, to the min
 
 | Topic | Payload |
 |---|---|
-| `flexd/devices/<source>/dishwasher/announce` | empty, or JSON with `program`, `ready_by`, `not_before`, `after`, `transfer_min`, `load`, `another` |
+| `flexd/devices/<source>/dishwasher/announce` | empty, or JSON with `program`, `ready_by`, `not_before`, `after`, `transfer_min`, `load`, `another`, `loaded` |
 | `flexd/devices/<source>/dishwasher/set` | the time: `02:15`, ISO 8601 or `now`; or `{"start": "02:15", "program": "eco"}` |
 | `flexd/devices/<source>/dishwasher/running` | empty, or JSON with `started_at`, `program` |
-| `flexd/devices/<source>/dishwasher/done`, `.../cancel` | empty |
+| `flexd/devices/<source>/dishwasher/done`, `.../cancel` | empty. `{"if_running": true}` with `done`, when all you know is that the machine rests: a load that waits is left alone |
 | `flexd/devices/<source>/dishwasher/error` | from flexd: why it refused |
 | `flexd/plan/devices/dishwasher/phase`, `.../program`, `.../start_at`, `.../latest_start`, `.../waits_for` | from flexd, retained. `phase` is `none` without a need |
+| `flexd/plan/devices/dishwasher/start_now`, `.../start_now_until` | from flexd, retained: `1` while it recommends to start the loaded machine at once, else `0`, and until when that holds. Not later, and only while `flexd/availability` says `online` |
+| `flexd/devices/<source>/dishwasher/program` | the program of the load that waits, and of those that are announced without one |
+| `flexd/messages/<client>/all/news` | empty or `{"starts": true}`: from now on this client gets `flexd/plan/news/<client>`, not retained, with what is `new`, `changed` and `gone`; with `starts` also that the best start of a machine has come. Send it whenever `flexd/availability` says `online` |
+| `flexd/messages/<client>/<message>/answer` | one of the message's answers, such as `taken-out` |
+| `homeassistant/device/flexd_<device>/config`, `flexd/plan/devices/<device>/panel` | from flexd, retained: [the machine in Home Assistant](clients/home-assistant.md#machines-by-themselves) |
 | `flexd/plan/messages` | from flexd, retained: [what somebody has to do](#messages), as a JSON list |
 | `flexd/devices/<source>/washer/taken-out`, `.../remind` | empty; for `remind` the minutes, 20 when empty |
 | `flexd/plan/devices/washer/queue` | from flexd, retained: the loads that wait, as a JSON list |

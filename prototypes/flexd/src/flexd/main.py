@@ -179,6 +179,7 @@ class Flexd:
                 learned=Learned(cfg.data_dir / "learned.json"),
                 exceptions=Exceptions(cfg.data_dir / "exceptions.json"),
                 language=cfg.language,
+                choices_path=cfg.data_dir / "next_programs.json",
             ),
             settings=settings(cfg),
             meters_path=cfg.data_dir / "meters.json",
@@ -189,7 +190,13 @@ class Flexd:
         )
         self.scheduler.on_adopted = self.actions.adopted
         self.actions.devices.loads = self.actions.loads
-        self.mqtt = MqttLink(cfg.mqtt, self.actions)
+        self.actions.devices.plan_holds = lambda now: (
+            view.usable_until if view.usable(now) else None
+        )
+        self.mqtt = MqttLink(
+            cfg.mqtt, self.actions, published_path=cfg.data_dir / "mqtt_devices.json"
+        )
+        self.actions.devices.on_shown = self.mqtt.soon
 
     def web_app(self) -> FastAPI:
         cfg = self.cfg

@@ -103,7 +103,7 @@ async def test_online_is_said_when_flexd_listens(tmp_path):
     from contextlib import asynccontextmanager
 
     from flexd.config import MqttConfig
-    from flexd.transports.mqtt_bridge import MqttLink
+    from flexd.transports.mqtt_bridge import SETTLE_S, MqttLink
 
     broker = Broker()
 
@@ -115,7 +115,7 @@ async def test_online_is_said_when_flexd_listens(tmp_path):
     link = asyncio.create_task(
         MqttLink(MqttConfig(), flexd, client_factory=connect).run()
     )
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(SETTLE_S + 0.1)
     online = broker.log.index(("publish", "flexd/availability", "online"))
     last = max(i for i, entry in enumerate(broker.log) if entry[0] == "subscribe")
     assert last < online

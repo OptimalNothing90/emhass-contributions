@@ -9,7 +9,19 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
-## 0.4.1
+## 0.5.0
+
+- **Machines are in Home Assistant by themselves** ([guide](docs/clients/home-assistant.md#machines-by-themselves)), over MQTT discovery: buttons, program, times, state. No YAML, and one blueprint
+  for all messages. **On a broker that Home Assistant uses, every machine appears after the update**, as a retained message under `homeassistant/device/`.
+  `mqtt.discovery_prefix: ""` switches it off and takes them away. If your broker has rules of its own, copy the new lines of `mosquitto/acl`.
+- **Start now**: one signal per machine for whatever can start it, `start_now_until` at a need, `flexd/plan/devices/<id>/start_now` over MQTT. flexd still switches nothing.
+- **Started at the machine**: a blueprint that tells flexd from a power sensor or from any state.
+- The program of the next load can be chosen before it is announced: `PUT /api/v1/devices/<id>/program`, `next_program` at a device, also on the page.
+- Messages over MQTT without REST: `flexd/messages/<client>/all/news` and `.../answer`. `starts=true` at `GET /api/v1/messages/news` adds that the best start of a machine has come.
+- Fixed: the broker of the bundle did not come back after a restart of its container or of the machine. Take the new `docker-compose.yml`.
+- Fixed: an announcement with `wait_s` came back at once with the reason of the last failed plan, although the next one would have worked.
+
+## 0.4.1 (2026-12-26)
 
 - **Messages in German**: `language: de` (`FLEXD_LANGUAGE`) for the household and whoever looks after flexd, texts and answer buttons, over REST and MQTT
   ([guide](docs/devices.md#messages)). The files for Home Assistant and Node-RED ask for the language of what they say themselves; import them again. Without the

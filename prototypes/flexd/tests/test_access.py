@@ -231,14 +231,19 @@ def test_mistakes_stop_flexd_at_start(tmp_path, text, words):
 def test_the_broker_only_lets_flexd_write_a_plan():
     rules = (FLEXD / "mosquitto" / "acl").read_text(encoding="utf-8").splitlines()
     rules = [r for r in rules if r and not r.startswith("#")]
-    assert rules[:4] == [
+    assert rules[:5] == [
         "user flexd",
         "topic readwrite flexd/#",
+        "topic write homeassistant/device/+/config",
         "user client",
         "topic read flexd/#",
     ]
+    assert rules[-2:] == [
+        "topic read homeassistant/#",
+        "topic write homeassistant/status",
+    ]
     listens = [f"topic write flexd/{kind}/+/+/{do}" for kind, do in MqttBridge._INTAKE]
-    assert sorted(rules[4:]) == sorted(listens)
+    assert sorted(rules[5:-2]) == sorted(listens)
     conf = (FLEXD / "mosquitto" / "mosquitto.conf").read_text(encoding="utf-8")
     assert "allow_anonymous false" in conf
 

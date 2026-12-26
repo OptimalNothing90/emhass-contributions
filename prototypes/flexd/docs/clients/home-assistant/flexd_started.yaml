@@ -1,0 +1,91 @@
+blueprint:
+  name: "flexd: a machine was started by hand"
+  description: >-
+    Tells flexd when a machine runs, from anything Home Assistant knows about it: a power
+    sensor, or a state such as "run" and "finished" (Home Connect, Miele, SmartThings, a plug).
+    Nobody has to announce anything. Not needed for a machine whose readings flexd gets already.
+    One automation per machine, over MQTT.
+  domain: automation
+  homeassistant:
+    min_version: 2024.11.0
+  input:
+    machine:
+      name: Machine in flexd
+      selector: {device: {filter: [{integration: mqtt, manufacturer: flexd}]}}
+    entity:
+      name: What shows that it runs
+      description: A power sensor in W or kW, or a sensor with the state of the machine
+      selector: {entity: {filter: [{domain: [sensor, binary_sensor, switch, input_boolean, input_select, vacuum]}]}}
+    runs:
+      name: States that mean "it runs"
+      description: Not for a power sensor
+      default: ["on", run, running, in_use, program_running, wash, rinse, spin, drying]
+      selector: {select: {multiple: true, custom_value: true, options: ["on", run, running, in_use]}}
+    pauses:
+      name: States in between, neither running nor finished
+      default: [pause, paused, unavailable, unknown]
+      selector: {select: {multiple: true, custom_value: true, options: [pause, paused, unavailable, unknown]}}
+    finished:
+      name: States that mean "finished"
+      description: Not for a power sensor. Leave out what the machine says when something went wrong
+      default: [finished, finish, done, end, ended, complete, completed, program_finished, "off", idle, standby]
+      selector: {select: {multiple: true, custom_value: true, options: [finished, done, end, "off", idle]}}
+    program_entity:
+      name: Its program, if there is a sensor for it
+      default: []
+      selector: {entity: {}}
+    program_names:
+      name: Programs of that sensor
+      description: >-
+        From what the sensor says to the id in flexd, such as "Eco 50: eco". One that is missing is
+        left out, and flexd takes the announced or the usual program.
+      default: {}
+      selector: {object: {}}
+    base_topic:
+      name: First part of flexd's topics
+      description: Only when you have changed mqtt.base_topic
+      default: flexd
+      selector: {text: {}}
+
+mode: queued
+max: 20
+
+triggers:
+  - {id: changed, trigger: state, entity_id: !input entity}
+  # A sensor that speaks only when something changes would look like a meter that is gone, and
+  # a start may have been lost on its way. Said twice, flexd hears it once.
+  - {id: again, trigger: time_pattern, minutes: "/5"}
+
+variables:
+  entity: !input entity
+  machine: !input machine
+  runs: !input runs
+  pauses: !input pauses
+  finished: !input finished
+  program_entity: !input program_entity
+  program_names: !input program_names
+  base: !input base_topic
+  to_flexd: "{{ base }}/devices/home-assistant/{{ device_attr(machine, 'serial_number') }}"
+  factor: "{{ {'W': 1, 'kW': 1000}.get(state_attr(entity, 'unit_of_measurement'), 0) }}"
+  before: "{{ trigger.from_state.state if trigger.id == 'changed' and trigger.from_state else '' }}"
+  now_is: "{{ states(entity) if trigger.id == 'again' or not trigger.to_state else trigger.to_state.state }}"
+
+actions:
+  - choose:
+      - conditions: "{{ factor > 0 }}"
+        sequence:
+          - condition: "{{ is_number(now_is) }}"
+          - action: mqtt.publish
+            data: {topic: "{{ to_flexd }}/power", payload: "{{ [now_is | float * factor, 0] | max }}"}
+      - conditions: "{{ now_is in runs and before not in runs }}"
+        sequence:
+          - variables:
+              program: "{{ program_names.get(states(program_entity), '') if program_entity else '' }}"
+          - action: mqtt.publish
+            data:
+              topic: "{{ to_flexd }}/running"
+              payload: "{{ (dict(program=program) if program else {}) | to_json }}"
+      - conditions: "{{ before in runs + pauses and now_is in finished }}"
+        sequence:
+          - action: mqtt.publish
+            data: {topic: "{{ to_flexd }}/done", payload: '{"if_running": true}'}

@@ -25,6 +25,7 @@ your time zone. Put them into `flexd.yaml` or into the environment, which wins.
 | `mqtt.host` | `localhost` | The broker | `FLEXD_MQTT_HOST` |
 | `mqtt.port` | `1883` | Its port | `FLEXD_MQTT_PORT` |
 | `mqtt.base_topic` | `flexd` | First part of every topic | `FLEXD_MQTT_BASE_TOPIC` |
+| `mqtt.discovery_prefix` | `homeassistant` | Every machine appears in Home Assistant by itself, through MQTT discovery under this topic; empty switches it off | `FLEXD_MQTT_DISCOVERY_PREFIX` |
 | `mqtt.username` | - | User at the broker; `flexd` when only a password is given | `FLEXD_MQTT_USERNAME` |
 | `mqtt.password` | - | Password at the broker | `FLEXD_MQTT_PASSWORD` |
 | `mqtt.protocol` | `3.1.1` | `5` lets the broker drop a retained setpoint when its time is over; needs Mosquitto 1.6 or later | `FLEXD_MQTT_PROTOCOL` |

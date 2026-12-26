@@ -90,7 +90,7 @@ def no_time_since(need: ProgramNeed) -> datetime:
 
 def for_the_household(
     full: list[tuple[ProgramNeed, ProgramNeed | None]],
-    to_start: list[ProgramNeed],
+    to_start: list[tuple[ProgramNeed, datetime]],
     without_time: list[ProgramNeed],
     names: dict[str, str],
     there: Callable[[datetime], datetime],
@@ -99,10 +99,14 @@ def for_the_household(
     words: Words,
 ) -> list[dict]:
     """`full`: machines whose load is still in the drum, each with the need that takes it
-    over. `to_start`: those without a timer. `without_time`: somebody does what flexd says,
+    over. `to_start`: those that somebody has to start, and since when. `without_time`: somebody does what flexd says,
     and it had nothing to say while they were there. `there`: the first moment from then on at which
     somebody is at home and awake."""
     out = []
+
+    def is_chosen(need: ProgramNeed) -> bool:
+        """Somebody has said this hour, also when it is one at night."""
+        return need.chosen_start is not None and not need.take
 
     def add(need, kind, about: datetime | None, times, text, *answers, then=None):
         """`about`: the time that somebody has said or taken; another one makes another
@@ -120,8 +124,7 @@ def for_the_household(
                 # the same for a message and the one that takes its place
                 "tag": f"flexd-{need.id}-{kind}",
                 "again": which > 1,
-                # somebody has chosen this hour
-                "at_night": kind == "start" and not need.take,
+                "at_night": kind == "start" and is_chosen(need),
                 "need": need.id,
                 "device": need.device,
                 "title": names.get(need.device, need.device),
@@ -144,13 +147,13 @@ def for_the_household(
         text += words("goes_into", names.get(follower.device, follower.device))
         answers = "moved-over", "taken-out", "remind"
         add(need, "empty", need.remind_at, times, text, *answers, then=follower)
-    for need in to_start:
-        times = [need.chosen_start, need.chosen_start + LATE_START]
-        if need.take:  # else somebody has chosen this time, also at night
+    for need, since in to_start:
+        times = [since, since + LATE_START]
+        if not is_chosen(need):
             times = [there(at) for at in times]
         what = [need.load, words.program(need.program.id)]
         text = words("start_yourself", ", ".join(filter(None, what)))
-        add(need, "start", need.chosen_start, times, text, "running", "cancel")
+        add(need, "start", since, times, text, "running", "cancel")
     for need in without_time:
         latest = need.latest_start
         text = words("no_time_while_there")

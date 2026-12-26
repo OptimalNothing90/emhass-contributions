@@ -73,7 +73,9 @@ def undoable(action):
         # one after the other, until it is written down: else the later one could be taken
         # for the earlier
         with self._saying, journal.noting(self._keep_press):
-            return action(self, *args, **details)
+            answer = action(self, *args, **details)
+        self.devices.on_shown()
+        return answer
 
     return call
 
@@ -400,24 +402,27 @@ class Actions:
         """Until every machine that waits has its time or a reason, or until that takes
         too long; planning goes on then. `need`: that one is enough. `fresh`: not before a plan that begins now.
         `ask`: solve at once; else wait for the solve that is coming anyway."""
+        planner = self.scheduler.planner
 
-        def planning() -> bool:
+        def in_phase(*phases: str) -> bool:
             now = self.clock()
             house = self.registry.snapshot(now).live
             needs = self.devices.describe_all(house, now)
-            return any(
-                n["phase"] == PLANNING and need in (None, n["id"]) for n in needs
-            )
+            return any(n["phase"] in phases and need in (None, n["id"]) for n in needs)
+
+        # why the last cycle failed says nothing about the next one
+        if ask and (planner.problem or planner.unanswered):
+            fresh = fresh or in_phase("no-time")
 
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(seconds):
                 if not ask:
-                    while planning():
+                    while in_phase(PLANNING):
                         await asyncio.sleep(0.5)
                     return
                 # a change by somebody else can cost a plan: a second and a third try
                 for attempt in range(3):
-                    if not planning() and not (fresh and attempt == 0):
+                    if not in_phase(PLANNING) and not (fresh and attempt == 0):
                         return
                     await asyncio.shield(self.scheduler.next_cycle())
 
@@ -709,6 +714,12 @@ class Actions:
     def forget_learned(self, device: str, learned: str) -> None:
         self.devices.forget_learned(device, learned)
 
+    @undoable
+    def choose(self, device: str, program: str, *, source: str) -> dict:
+        """The program of the load that waits, and of all that are announced without one."""
+        self.devices.choose(device, program, source=source, now=self.clock())
+        return self.devices.describe_device(device)
+
     # `need` is the id of a need, or of a device for its newest one
 
     @undoable
@@ -773,8 +784,8 @@ class Actions:
         return self._report(self.devices.go_first, need)
 
     @undoable
-    def done(self, need: str) -> dict:
-        return self._report(self.devices.done, need)
+    def done(self, need: str, *, if_running: bool = False) -> dict:
+        return self._report(self.devices.done, need, if_running=if_running)
 
     @undoable
     def taken_out(self, need: str) -> dict:
@@ -793,14 +804,14 @@ class Actions:
             raise Invalid("in_min must be more than 0 and at most half a day")
         return self._report(self.devices.remind, need, in_min=in_min)
 
-    def messages(self) -> list[dict]:
+    def messages(self, *, starts: bool = False) -> list[dict]:
         """What somebody has to know now, for the `household` or for the `keeper` of flexd.
         The same id is the same message; one that is not in here any more was answered or is
-        no longer true."""
+        no longer true. `starts`: see DeviceManager.messages."""
         now = self.clock()
         fault = self._fault(now)
         told = for_the_keeper(fault, self._fault_since or now, now, self.devices.words)
-        return self.devices.messages(now) + told
+        return self.devices.messages(now, starts=starts) + told
 
     def _fault(self, now: datetime) -> dict | None:
         """What is wrong, and since when it has been seen (`tick` looks every minute)."""
@@ -827,7 +838,8 @@ class Actions:
         return self.taken_out(need)  # the meters come first; twice is the same
 
     def _still_true(self, message: str, do: str) -> dict:
-        current = {ring(m): m for m in self.devices.messages(self.clock())}
+        found = self.devices.messages(self.clock(), starts=True)
+        current = {ring(m): m for m in found}
         said = current.get(ring({"id": message}))
         # who has read of another machine means that one
         if said is None or do == "moved-over" and said["id"] != message:
@@ -836,26 +848,38 @@ class Actions:
             raise Invalid(f"{do!r} is no answer to this message")
         return said
 
-    def news(self, client: str) -> dict:
+    def news(
+        self, client: str, messages: list[dict] | None = None, *, again: bool = False
+    ) -> dict:
         """For a client that hands messages on: `new` ones since it asked last, those that
         have `changed` (no reason to ring again), and those that are `gone`. After a restart
-        of flexd it gets the ones that still count again."""
-        had = self._handed.setdefault(client, {})  # None: it was there, and is gone
+        of flexd it gets the ones that still count again. `messages`: the ones it wants,
+        messages() when left out. `again`: it may have missed some, so those that it had and
+        that still count come once more, as `changed`."""
+        messages = self.messages() if messages is None else messages
+        # the last ones to ask stay. A message that is gone leaves its tag without an id
+        had = self._handed[client] = self._handed.pop(client, {})
         while len(self._handed) > MAX_CLIENTS:
             self._handed.pop(next(iter(self._handed)))
-        current = {ring(m): m for m in self.messages()}
+        current = {ring(m): m for m in messages}
         if not self.devices.is_anybody_there(self.clock()):  # a client may come late
             waits = {k for k, m in current.items() if not m["at_night"]}
             current = {k: m for k, m in current.items() if k in had or k not in waits}
         tags = {m["tag"] for m in current.values()}
-        gone = {m["tag"]: m["to"] for m in had.values() if m and m["tag"] not in tags}
+        gone = {
+            m["tag"]: m["to"]
+            for m in had.values()
+            if ("id" in m or again) and m["tag"] not in tags
+        }
         news = {
             "new": [m for k, m in current.items() if k not in had],
-            "changed": [m for k, m in current.items() if k in had and had[k] != m],
+            "changed": [
+                m for k, m in current.items() if k in had and (again or had[k] != m)
+            ],
             "gone": [{"tag": tag, "to": to} for tag, to in gone.items()],
         }
-        kept = dict.fromkeys([*had, *current])
-        self._handed[client] = dict([*kept.items()][-MAX_HANDED:]) | current
+        before = {k: {"tag": m["tag"], "to": m["to"]} for k, m in had.items()}
+        self._handed[client] = dict([*(before | current).items()][-MAX_HANDED:])
         return news
 
     def exceptions(self) -> dict:

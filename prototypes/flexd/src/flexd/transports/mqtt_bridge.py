@@ -8,7 +8,8 @@ import asyncio
 import contextlib
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 
 import aiomqtt
 from paho.mqtt.packettypes import PacketTypes
@@ -20,6 +21,8 @@ from flexd.errors import Invalid, Refused, Unknown
 from flexd.household import REMIND_MIN
 from flexd.models import CONFIG, Demand, utcnow
 from flexd.needs import JUST_NOW
+from flexd.storage import read_json, write_json
+from flexd.transports import ha_discovery
 from flexd.transports.rest_api import (
     Announce,
     Loaded,
@@ -31,8 +34,11 @@ from flexd.transports.rest_api import (
 log = logging.getLogger(__name__)
 
 RETRY_S = 10.0
+SETTLE_S = 0.5  # what a broker retains comes right after subscribing
+MAX_READERS = 10  # less than flexd.actions remembers
 UNDER_WAY = ("running", "unconfirmed", "set")
 DEVICE_LEAVES = ("program", "start_at", "latest_start", "waits_for")
+OTHER_LEAVES = ("need", "queue", "start_now_until", "start_now", "panel")
 QUEUED = ("id", "load", "program", "expected_start")
 
 
@@ -51,6 +57,8 @@ class MqttBridge:
         base_topic: str,
         actions: Actions,
         message_expiry: bool = False,
+        discovery_prefix: str = "",
+        published_path: Path | None = None,
     ):
         self._client = client
         self._base = base_topic.rstrip("/")
@@ -60,13 +68,24 @@ class MqttBridge:
         self._sending = asyncio.Lock()
         self._timer: asyncio.Task | None = None
         self._state: str | None = None  # the state word last sent
-        self._devices: dict[tuple[str, str], str] = {}  # what was last sent
+        # topic -> what was last sent, and until when it holds
+        self._devices: dict[str, tuple[str, str | None]] = {}
+        self._discovery = discovery_prefix
+        # the machines the broker may know, also from before a restart
+        self._published_path = published_path
+        self._published: set[str] = (
+            published_path and read_json(published_path, set)
+        ) or set()
+        self._readers: dict[
+            str, bool
+        ] = {}  # who hands messages on -> `starts`, see news
+        self._asked: set[str] = set()  # those that have just come
         self._said: str | None = None  # the messages the broker has
         self._under_way: dict[str, str] = {}  # the runs whose end is news -> device
 
     # -- intake ---------------------------------------------------------------
     async def handle_message(self, topic: str, payload: str) -> None:
-        """{base}/{demands|templates|devices}/{source}/{id}/{action}. A refusal is
+        """{base}/{demands|templates|devices|messages}/{source}/{id}/{action}. A refusal is
         answered on .../error."""
         prefix = self._base + "/"  # may have segments of its own
         parts = topic.removeprefix(prefix).split("/")
@@ -77,7 +96,7 @@ class MqttBridge:
         kind, source, name, _ = parts
         try:
             await action(self, source, name, payload)
-            if kind == "devices":
+            if kind in ("devices", "messages"):
                 async with self._sending:
                     await self._send_devices()
         except (Refused, ValueError) as exc:
@@ -91,7 +110,8 @@ class MqttBridge:
         for kind, action in self._INTAKE:
             await self._client.subscribe(f"{self._base}/{kind}/+/+/{action}")
         # what the broker still has of machines that are gone
-        await self._client.subscribe(f"{self._base}/plan/devices/+/phase")
+        for leaf in ("phase", "start_now"):
+            await self._client.subscribe(f"{self._base}/plan/devices/+/{leaf}")
 
     async def listen(self) -> None:
         async for message in self._client.messages:
@@ -151,7 +171,8 @@ class MqttBridge:
         self._actions.running(device, **body.model_dump())
 
     async def _done(self, source: str, device: str, payload: str) -> None:
-        self._actions.done(device)
+        only = _json_object(payload or "{}").get("if_running") is True
+        self._actions.done(device, if_running=only)
 
     async def _loaded(self, source: str, need: str, payload: str) -> None:
         body = Loaded(**(_json_object(payload or "{}") | {"source": source}))
@@ -159,6 +180,25 @@ class MqttBridge:
 
     async def _taken_out(self, source: str, device: str, payload: str) -> None:
         self._actions.taken_out(device)
+
+    async def _choose(self, source: str, device: str, payload: str) -> None:
+        """An id, or as Home Assistant shows it."""
+        known = self._actions.devices.describe_device(device)
+        labels = ha_discovery.program_labels(known, self._words)
+        ids = {label: program for program, label in labels.items()}
+        program = ids.get(payload, payload)
+        await asyncio.to_thread(self._actions.choose, device, program, source=source)
+
+    async def _answer(self, source: str, message: str, payload: str) -> None:
+        await asyncio.to_thread(self._actions.answer, message, payload.strip())
+
+    async def _news(self, source: str, name: str, payload: str) -> None:
+        """From now on this client gets what is new, on .../plan/news/<source>."""
+        self._readers.pop(source, None)
+        self._readers[source] = _json_object(payload or "{}").get("starts") is True
+        while len(self._readers) > MAX_READERS:
+            self._readers.pop(next(iter(self._readers)))
+        self._asked.add(source)
 
     async def _remind(self, source: str, device: str, payload: str) -> None:
         self._actions.remind(device, in_min=float(payload or REMIND_MIN))
@@ -185,6 +225,9 @@ class MqttBridge:
         ("devices", "cancel"): _cancel,
         ("devices", "taken-out"): _taken_out,
         ("devices", "remind"): _remind,
+        ("devices", "program"): _choose,
+        ("messages", "answer"): _answer,
+        ("messages", "news"): _news,
     }
 
     # -- publish ----------------------------------------------------------------
@@ -237,7 +280,8 @@ class MqttBridge:
         devices = self._actions.list_devices()
         for device in devices:  # its phase changes by the clock
             times = device["need"] or {}
-            given = (times.get(k) for k in ("start_at", "latest_start", "ready_at"))
+            known = "start_at", "latest_start", "ready_at", "start_now_until"
+            given = (times.get(k) for k in known)
             for at in map(datetime.fromisoformat, filter(None, given)):
                 # a start nobody has reported becomes doubtful a little later
                 changes += [t for t in (at, at + JUST_NOW) if t > now]
@@ -288,8 +332,9 @@ class MqttBridge:
         """The newest need of every machine, as REST describes it, and the values an
         automation needs on their own. Only what is new is sent. The caller holds the
         lock."""
-        values = {}
-        for device in devices or self._actions.list_devices():
+        values: dict[str, tuple[str, str | None]] = {}
+        devices = devices or self._actions.list_devices()
+        for device in devices:
             need = device["need"]
             leaves = {"phase": need["phase"] if need else "none"}
             leaves |= {k: need and need[k] for k in DEVICE_LEAVES}
@@ -297,7 +342,18 @@ class MqttBridge:
             leaves["queue"] = json.dumps(
                 [{k: n[k] for k in QUEUED} for n in device["queue"]]
             )
-            values |= {(device["id"], leaf): v or "" for leaf, v in leaves.items()}
+            until = need and need["start_now_until"]
+            # first: a consumer reads it on `start_now`, like valid_until of a demand
+            leaves["start_now_until"] = until
+            leaves["start_now"] = "1" if until else "0"
+            if self._discovery:
+                shown = ha_discovery.panel(device, self._words)
+                leaves["panel"] = json.dumps(shown)
+                known = ha_discovery.config(device, self._words, self._base)
+                values[self._config_topic(device["id"])] = json.dumps(known), None
+            for leaf, value in leaves.items():
+                holds = until if leaf == "start_now" else None
+                values[self._leaf(device["id"], leaf)] = value or "", holds
             if need and need["phase"] in UNDER_WAY:
                 self._under_way[need["id"]] = device["id"]
         for run, device in list(self._under_way.items()):
@@ -310,13 +366,24 @@ class MqttBridge:
             # its time may be up before somebody says so, and the next one has its turn
             if not need or need["state"] in ("done", "cancelled"):
                 del self._under_way[run]
-        gone = dict.fromkeys(self._devices.keys() - values.keys(), "")
-        for (name, leaf), value in (values | gone).items():
-            if self._devices.get((name, leaf)) != value:
-                topic = f"{self._base}/plan/devices/{name}/{leaf}"
-                await self._client.publish(topic, value, retain=True)
+        names = {d["id"] for d in devices}
+        if names != self._published:
+            if self._published_path is not None:  # first: what is sent must be known
+                write_json(self._published_path, sorted(names | self._published))
+            for name in self._published - names:
+                await self._clear(name)
+            self._published = names
+            if self._published_path is not None:
+                write_json(self._published_path, sorted(names))
+        for topic, sent in values.items():
+            if self._devices.get(topic) != sent:
+                await self._publish_until(topic, *sent)
         self._devices = values
         await self._send_messages()
+
+    async def send_devices(self) -> None:
+        async with self._sending:
+            await self._send_demands()
 
     async def send_messages(self) -> None:
         """Time alone makes one due."""
@@ -324,10 +391,31 @@ class MqttBridge:
             await self._send_messages()
 
     async def _send_messages(self) -> None:
-        said = json.dumps(self._actions.messages())
+        messages = {False: self._actions.messages()}  # by `starts`
+        said = json.dumps(messages[False])
         if said != self._said:
             await self._client.publish(f"{self._base}/plan/messages", said, retain=True)
         self._said = said
+        for reader, starts in self._readers.items():
+            if starts not in messages:
+                messages[starts] = self._actions.messages(starts=starts)
+            again = reader in self._asked
+            news = self._actions.news(reader, messages[starts], again=again)
+            if any(news.values()):  # not retained: each is told once
+                topic = f"{self._base}/plan/news/{reader}"
+                await self._client.publish(topic, json.dumps(news), retain=False)
+        self._asked.clear()
+
+    @property
+    def _words(self):
+        return self._actions.devices.words
+
+    def _leaf(self, device: str, leaf: str) -> str:
+        return f"{self._base}/plan/devices/{device}/{leaf}"
+
+    def _config_topic(self, device: str) -> str:
+        prefix = self._discovery or ha_discovery.PREFIX
+        return ha_discovery.config_topic(prefix, self._base, device)
 
     async def _say_done(self, device: str, need: dict) -> None:
         """Once and not retained: something to act on, not a state."""
@@ -338,9 +426,13 @@ class MqttBridge:
 
     async def _clear_unknown(self, name: str) -> None:
         if name not in {d["id"] for d in self._actions.list_devices()}:
-            for leaf in ("phase", *DEVICE_LEAVES, "need", "queue"):
-                topic = f"{self._base}/plan/devices/{name}/{leaf}"
-                await self._client.publish(topic, "", retain=True)
+            await self._clear(name)
+
+    async def _clear(self, name: str) -> None:
+        """The machine itself first, or Home Assistant reads values that are gone."""
+        leaves = "phase", *DEVICE_LEAVES, *OTHER_LEAVES
+        for topic in (self._config_topic(name), *(self._leaf(name, k) for k in leaves)):
+            await self._client.publish(topic, "", retain=True)
 
     async def _send_again(self, at: datetime) -> None:
         # past the end, not a hair before it
@@ -354,15 +446,29 @@ class MqttBridge:
         except Exception as exc:  # broker gone: the reconnect sends everything again
             log.warning("mqtt publish at a change of the plan failed: %s", exc)
 
+    async def _publish_until(self, topic: str, value: str, until: str | None) -> None:
+        left = None
+        if until is not None:  # "start it now": whatever has happened since it was read
+            device = topic.split("/")[-2]
+            need = self._actions.newest_need(device)
+            until = need and need["start_now_until"]
+            left = until and datetime.fromisoformat(until) - self._actions.clock()
+            if not left or left <= timedelta(0):
+                value, left = "0", None
+        await self._publish(topic, value, left and max(1, int(left.total_seconds())))
+
     async def _publish_value(
         self, demand_id: str, leaf: str, value: str, expiry_s: int | None = None
     ) -> None:
+        topic = f"{self._base}/plan/demands/{demand_id}/{leaf}"
+        await self._publish(topic, value, expiry_s)
+
+    async def _publish(self, topic: str, value: str, expiry_s: int | None) -> None:
         extra = {}
         if self._expiry and expiry_s is not None:
             # MQTT 5: the broker drops the retained value by itself when it is over
             extra["properties"] = Properties(PacketTypes.PUBLISH)
             extra["properties"].MessageExpiryInterval = expiry_s
-        topic = f"{self._base}/plan/demands/{demand_id}/{leaf}"
         await self._client.publish(topic, value, retain=True, **extra)
 
     async def publish_off(self, demand_id: str) -> None:
@@ -392,10 +498,23 @@ class MqttBridge:
         Everything is put right before `online` tells consumers to trust it."""
         gone = self._registry.pending_clear_ids()
         await self.publish_plan()
+        if not self._discovery:  # it may have been on before
+            for device in self._actions.list_devices():
+                await self._client.publish(
+                    self._config_topic(device["id"]), "", retain=True
+                )
         # an id only the old plan still knows was withdrawn while MQTT was switched off
         live = {d.id for d in self._registry.list_active()}
         await self.clear_expired(sorted({*gone, *self._view.mapped_ids()} - live))
         self._registry.clear_delivered(gone)
+
+    async def goodbye(self) -> None:
+        """Nobody can take "start it now" back once flexd is gone."""
+        async with self._sending:
+            for device in self._actions.list_devices():
+                await self._client.publish(
+                    self._leaf(device["id"], "start_now"), "0", retain=True
+                )
 
 
 class MqttLink:
@@ -407,12 +526,17 @@ class MqttLink:
         cfg: MqttConfig,
         actions: Actions,
         *,
+        published_path: Path | None = None,
         client_factory=aiomqtt.Client,
         sleep=asyncio.sleep,
     ):
         self._cfg, self._actions = cfg, actions
         self._connect, self._sleep = client_factory, sleep
         self.bridge: MqttBridge | None = None  # None while there is no broker
+        self._published_path = published_path
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._soon: asyncio.Task | None = None
+        self._has_changed = False
 
     async def publish(self, state: str, gone: list[str], reason: str | None) -> None:
         """The end of a cycle. `gone`: ids whose topics have to be cleared."""
@@ -422,6 +546,28 @@ class MqttLink:
             return
         await self.bridge.clear_expired(gone)
         await self.bridge.publish_plan(state=state, reason=reason)
+
+    def soon(self) -> None:
+        """Something has changed that is shown there; from any thread. Not at the next cycle:
+        "start it now" ends when the machine runs."""
+        if self.bridge is not None and self._loop is not None:
+            with contextlib.suppress(RuntimeError):  # flexd is being stopped
+                self._loop.call_soon_threadsafe(self._send_soon)
+
+    def _send_soon(self) -> None:
+        async def send() -> None:
+            while self._has_changed:
+                await asyncio.sleep(0.1)  # what belongs together goes together
+                self._has_changed, bridge = False, self.bridge
+                try:
+                    if bridge is not None:
+                        await bridge.send_devices()
+                except Exception as exc:  # broker gone: the reconnect sends everything
+                    log.warning("mqtt publish failed: %s", exc)
+
+        self._has_changed = True
+        if self._soon is None or self._soon.done():
+            self._soon = asyncio.create_task(send())
 
     async def send_messages(self) -> None:
         if self.bridge is not None:
@@ -433,6 +579,7 @@ class MqttLink:
         await self.bridge.publish_off(demand_id)
 
     async def run(self) -> None:
+        self._loop = asyncio.get_running_loop()
         cfg, password = self._cfg, secret(self._cfg.password)
         v5 = cfg.protocol == "5"
         available = f"{cfg.base_topic}/availability"
@@ -452,20 +599,36 @@ class MqttLink:
                         base_topic=cfg.base_topic,
                         actions=self._actions,
                         message_expiry=v5,
+                        discovery_prefix=cfg.discovery_prefix,
+                        published_path=self._published_path,
                     )
                     await bridge.restore()
                     self.bridge = bridge
                     await bridge.subscribe()
+                    listening = asyncio.create_task(bridge.listen())
                     try:
+                        # "start it now" of a machine that is gone, or runs since, must be
+                        # taken back before anybody may trust what is there
+                        await asyncio.sleep(SETTLE_S)
+                        await bridge.send_devices()
                         await client.publish(available, "online", retain=True)
-                        await bridge.listen()
+                        await listening
                     except asyncio.CancelledError:
                         # flexd is being stopped: after a clean goodbye the broker drops
-                        # the last will, so say it ourselves
-                        with contextlib.suppress(Exception):
-                            async with asyncio.timeout(2):
-                                await client.publish(available, "offline", retain=True)
+                        # the last will, so say it ourselves, whatever else is stuck
+                        self.bridge = None
+                        for last in (
+                            bridge.goodbye(),
+                            client.publish(available, "offline", retain=True),
+                        ):
+                            with contextlib.suppress(Exception):
+                                async with asyncio.timeout(2):
+                                    await last
                         raise
+                    finally:
+                        listening.cancel()
+                        if self._soon is not None:
+                            self._soon.cancel()
             except Exception as exc:  # noqa: BLE001 - must outlive any broker fault
                 self.bridge = None
                 log.warning(

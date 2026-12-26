@@ -133,6 +133,9 @@ class ProgramNeed(BaseModel):
     source: str = Field(pattern=ID_PATTERN)
     load: str | None = Field(default=None, max_length=60)  # "sports kit"
     has_waited: bool = False  # in the queue: nobody may be there when its turn comes
+    # Somebody has said that this load is in this machine. Never concluded from anything else:
+    # "start it now" hangs on it, and a machine may start with nobody there.
+    is_in: bool = False
     urgent: bool = False  # once: no hour is cheap enough to wait for
     # somebody has said then that they do what flexd says: the first time it finds is taken
     followed_at: AwareDatetime | None = None
@@ -315,6 +318,15 @@ class ProgramNeed(BaseModel):
             and earliest <= at <= latest
             and self.earliest_from(at) == at
         )
+
+    def may_start_until(self, now: datetime) -> datetime | None:
+        """Until when it may start without a break; None when it may not start now."""
+        if not self.may_start(now):
+            return None
+        length = self.program.duration
+        windows = (*self.quiet, *self.unattended)
+        ends = [a - length for a, _ in windows if a >= now + length]
+        return min([self.latest_with_program, *ends])
 
     @property
     def start(self) -> datetime | None:

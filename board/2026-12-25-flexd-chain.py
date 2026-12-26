@@ -140,6 +140,11 @@ NOTES = {
         "REST and MQTT, a choice of language in the files for Home Assistant and Node-RED, "
         "all from the texts of the page. English is unchanged. For flexd 0.4.1."
     ),
+    "C1": (
+        "Machines are in Home Assistant by themselves over MQTT discovery: buttons, program, "
+        "times, state, and a signal \"start it now\" for whatever can start a machine. One "
+        "blueprint for all messages, one for a start at the machine. For flexd 0.5.0."
+    ),
 }
 
 

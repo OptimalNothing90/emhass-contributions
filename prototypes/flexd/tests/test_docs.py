@@ -12,7 +12,7 @@ from starlette.routing import Match
 import flexd
 from flexd.config import FlexdConfig, _leaves, load_config
 from flexd.transports.mcp_server import create_mcp
-from flexd.transports.mqtt_bridge import DEVICE_LEAVES, MqttBridge
+from flexd.transports.mqtt_bridge import DEVICE_LEAVES, OTHER_LEAVES, MqttBridge
 from tests.house import House
 
 FLEXD = Path(__file__).parents[1]
@@ -155,12 +155,11 @@ def test_every_topic_is_sent_or_heard():
         "flexd/availability",
         "flexd/plan/(state|full|messages)",
         "flexd/plan/demands/[^/]+/(on|setpoint|valid_until)",
-        f"flexd/plan/devices/[^/]+/(phase|need|queue|event|{'|'.join(DEVICE_LEAVES)})",
-        "flexd/(demands|templates|devices)/[^/]+/[^/]+/error",
+        f"flexd/plan/devices/[^/]+/(phase|event|{'|'.join(DEVICE_LEAVES + OTHER_LEAVES)})",
+        "flexd/plan/news/[^/]+",
+        "flexd/(demands|templates|devices|messages)/[^/]+/[^/]+/error",
     ]
-    pattern = (
-        r"(?<![\w/.-])flexd/(?:plan|demands|templates|devices|availability)[^\s`\"'|)]*"
-    )
+    pattern = r"(?<![\w/.-])flexd/(?:plan|demands|templates|devices|messages|availability)[^\s`\"'|)]*"
     for doc, topic in named(pattern):
         topic = topic.rstrip("/.,:")
         if "#" in topic or topic == "flexd/plan":

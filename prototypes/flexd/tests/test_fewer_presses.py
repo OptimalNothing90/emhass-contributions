@@ -1071,8 +1071,8 @@ def test_nothing_changes_while_somebody_answers(tmp_path, monkeypatch):
         house.report("cancel", dryer)
         house.actions.announce("other", source="page", after=first)
 
-    def read(now):
-        found = real(now)
+    def read(now, **how):
+        found = real(now, **how)
         other = threading.Thread(target=somebody_else, daemon=True)
         other.start()
         other.join(0.3)

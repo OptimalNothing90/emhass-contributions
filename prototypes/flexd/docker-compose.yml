@@ -62,6 +62,7 @@ services:
           exit 1
         fi
         umask 077
+        rm -f /tmp/passwd  # of the last start; it is never written over
         mosquitto_passwd -b -c /tmp/passwd flexd "$$FLEXD_MQTT_PASSWORD" &&
           mosquitto_passwd -b /tmp/passwd client "$$FLEXD_MQTT_CLIENT_PASSWORD" &&
           chown mosquitto /tmp/passwd &&

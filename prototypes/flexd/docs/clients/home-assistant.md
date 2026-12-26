@@ -1,11 +1,72 @@
 # Home Assistant
 
-## Machines with a program
+## Machines by themselves
 
-flexd names the best time, and the machine or you start it.
-Home Assistant and flexd never switch the machine, and nobody should cut its power.
+flexd names the best time, and the machine or you start it. **Home Assistant and flexd never switch the machine, and nobody should cut its power.**
 
-First tell flexd about the machine, for example on [its page](../page.md). Then add this to `configuration.yaml`
+Every machine in flexd is a device in Home Assistant, with its name and its programs. Made, renamed or removed in flexd means the same there. It needs Home Assistant
+2024.11 or newer and an MQTT broker that both reach, with `mqtt.enabled: true` in flexd ([settings](../settings.md)).
+
+1. **Add the broker** in Home Assistant: Settings, Devices & services, Add integration, *MQTT*. With the broker of the bundle the user is `client` and the password
+   `FLEXD_MQTT_CLIENT_PASSWORD`. The machines appear at once.
+2. **Import one blueprint**, [`flexd_messages.yaml`](home-assistant/flexd_messages.yaml) (Settings, Automations & scenes, Blueprints, Import blueprint; paste the address of the file on
+   GitHub), and make one automation of it.
+3. **Choose your phone** in it, or a notify group with the phones of everybody.
+
+That is all, for any number of machines. Press *Loaded*, and the phone says when it is time.
+
+| Entity | |
+|---|---|
+| *Loaded*, *I set it*, *It runs*, *Not today* | to press, as on [the page](../page.md#today). *Taken out* for machines whose load must not lie in the drum |
+| *Program* | for the load that waits, and for the next ones that are announced without a program. *Any program* lets flexd choose ([which ones](../devices.md#any-program)) |
+| *State*, *Recommended program*, *Best start*, *Latest start*, *Ready* | to read; "unknown" when there is nothing to say |
+| *Start now* | on when the best time has come, see below |
+
+- The entity ids come from the machine's id in flexd, for example `button.flexd_dishwasher_loaded`. A new name leaves them and their history alone.
+- Names are in the language of flexd ([`language`](../settings.md)). A dishwasher without a name is "Dishwasher" there only with `language: de`; else it shows its id.
+- When flexd is away, everything is "unavailable".
+- **Switch it off** with `mqtt.discovery_prefix: ""`. If you have changed the prefix in Home Assistant, enter yours. A broker with rules of its own has to let flexd write
+  `homeassistant/device/+/config`, and Home Assistant the topics of [`mosquitto/acl`](../../mosquitto/acl).
+
+### The messages
+
+"Please start it now (eco)" when the best start of a loaded machine has come (you can switch that off), "Washing is done since 17:10. Next: Dryer", and faults to whoever looks after flexd
+([when, and how often](../devices.md#messages)). The first answer counts for everybody, and the message disappears on the other phones.
+
+### Start now: a recommendation for a remote start
+
+*Start now* is on from the best start on, while the machine is loaded and flexd would start it now. It is off after the latest start, as soon as the machine runs, while the washing it waits
+for is not done, at the hours in which it must not run, and when the plan behind it is too old. When nobody has started it and a later hour has become better, it goes off until then.
+
+flexd sends nothing to a machine. If yours has a remote start, of whatever make, an automation of your own can follow the signal:
+
+```yaml
+triggers:
+  - {trigger: state, entity_id: binary_sensor.flexd_dishwasher_start_now, to: "on"}
+conditions:
+  - {condition: state, entity_id: binary_sensor.my_dishwasher_remote_start, state: "on"}
+actions:
+  - {action: button.press, target: {entity_id: button.my_dishwasher_start}}
+```
+
+- Use the machine's own remote start, never a socket.
+- "unavailable" is not "on": do not start anything on it.
+- **A dryer** with a remote start may then run with nobody at home. Read [the warning](#the-dryer-at-night-and-when-nobody-is-home) first, and add a condition that somebody is there.
+- For Home Connect there is a file that gives the machine its own timer instead, which goes on when Home Assistant is off: [below](#home-connect-bosch-siemens-neff-gaggenau).
+
+**Washer and dryer, or a second load:** press *Loaded* at the machine when the load is in it. That the washing was taken out is not enough, it may hang on a line. Until then *Start now* stays off.
+
+### Started at the machine
+
+People press the button on the machine. [`flexd_started.yaml`](home-assistant/flexd_started.yaml) tells flexd, from anything Home Assistant knows about it: a **power sensor** in W or kW, or a
+**state** such as `run` and `finished` (Home Connect, Miele, SmartThings, a plug). One automation per machine. The run counts as if it had been announced, with its
+program when there is a sensor for that. Not needed when flexd gets the [readings of the meter](../devices.md#let-a-power-meter-find-the-programs) already.
+
+## Machines without MQTT
+
+The way over REST is for houses without a broker, and for Home Connect.
+
+Tell flexd about the machine, for example on [its page](../page.md). Then add this to `configuration.yaml`
 and restart Home Assistant. With `FLEXD_API_TOKEN` set, uncomment the two lines and put
 `flexd_authorization: "Bearer <token>"` into `secrets.yaml`.
 
@@ -27,7 +88,7 @@ rest_command:
 Then import the blueprint that fits (Settings, Automations & scenes, Blueprints, Import blueprint; paste the address of
 the file on GitHub) and make one automation of it per machine.
 
-**In German:** the first, third and fourth blueprint ask for the language of their messages. What the second one passes on comes from flexd, with
+**In German:** the first, third and fourth blueprint here ask for the language of their messages. What the second one passes on comes from flexd, with
 [`language: de`](../settings.md) there. Imported before 0.4.1? Import the blueprint again (its menu, *Re-import*); your automations stay, in English until you choose.
 
 ### Any machine: a message with three answers
@@ -48,7 +109,7 @@ the file on GitHub) and make one automation of it per machine.
 
 ### What the household has to do
 
-[`flexd_household.yaml`](home-assistant/flexd_household.yaml), one automation for all machines, and the only one most houses need for messages. It looks once a
+[`flexd_household.yaml`](home-assistant/flexd_household.yaml), one automation for all machines: the same as `flexd_messages.yaml` above, over REST. It looks once a
 minute and tells a notify group [what somebody has to do](../devices.md#messages): "Towels is done since 17:10. Next: Dryer", with the answers as buttons. The first
 answer counts for everybody, and the message disappears on the other phones. Faults go to whoever looks after flexd.
 
@@ -102,7 +163,7 @@ Home Assistant 2026.12.3 in Docker, both blueprints, two Home Connect machines a
 ## Loads that may be switched at any time
 
 A pool pump, a water heater, an EV charger. flexd publishes retained MQTT topics under `flexd/` and accepts commands the same way. This
-part uses manual YAML; MQTT discovery does not exist yet.
+part uses manual YAML; only machines appear by themselves.
 
 Make sure the `mqtt:` block in `flexd.yaml` is enabled and points at the same broker your Home
 Assistant `mqtt` integration uses (the bundled Mosquitto, or your own). With the bundled one, Home
