@@ -46,8 +46,8 @@ person), `parked`, `done`.
 | [A7](A7-watch-only.md) | A machine nobody can control is recognised, with the time it still runs | this | A3, M3 | none | done (2026-12-26, `04a6e6e`) |
 | [B1](B1-family-defects.md) | What a family week broke (into 0.3.0) | this | A6, M3, A7 | none | done (2026-12-26, `50ccb4b` and `102c5c4`) |
 | [W1](W1-washing-gets-done.md) | The washing gets done, then flexd saves | this | B1 | none | done (2026-12-26, `3d0e883`) |
-| [W2](W2-fewer-presses.md) | flexd asks for less and says only what matters | this | W1 | none | active (2026-12-26, `feat/fewer-presses`) |
-| [W3](W3-family-view.md) | A page for everybody in the house (0.4.0) | this | W2 | none | blocked |
+| [W2](W2-fewer-presses.md) | flexd asks for less and says only what matters | this | W1 | none | done (2026-12-26, `9b70251`) |
+| [W3](W3-family-view.md) | A page for everybody in the house (0.4.0) | this | W2 | none | ready |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 F4, F6 and F5 are conditions for E2 on real hardware. Packages F and A change the same flexd files: one of them at a time. S1, D1 and the fork packages can
