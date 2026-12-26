@@ -48,8 +48,7 @@ Branch `feat/fewer-presses` in this repo. Needs W1. Card FLEXD-1. Size M. Part o
 - *At most two messages*: on most days. The days with three or four are the evening on which EMHASS is away (flexd has no time for a load and says
   so) and days on which several machines are forgotten.
 
-With a meter two dishwashers a week end half an hour late, before this package as well: a meter does not see the last half hour, in which the
-dishes dry at 10 to 20 W, so flexd learns 3.5 h instead of 4 h.
+With a meter two dishwashers a week ended half an hour late, in both seeds and before this package as well. See "After the merge".
 
 The one dryer at night is the one of W1: EMHASS was away, and somebody started it by hand.
 
@@ -81,7 +80,23 @@ were not reviewed again. Source +1366/-165, more than "keep it small" would like
 - `valid_until` of a demand says how long on or off holds, and not how long the power does (older than W2). A charger that loses flexd within a step of less power
   keeps the higher one until then.
 - MCP reports "loaded" and "moved over" as two calls. The limits of the week are printed and not asserted.
-- A program that ends with almost no power is learned too short by a meter (see above). In 0.3.0 already.
 - After a restart of flexd, messages that still count are handed on once more.
 
 Not checked: real machines, chargers, meters, phones; a Raspberry Pi; a real family.
+
+### After the merge
+
+**Missing at the merge:** the week "like people" (they forget, press late, and choose their own hour). It had been started and was stopped before it
+was done, and the Outcome did not say so. It follows on the common state with W3.
+
+**The late dishwashers** (2026-12-26). Dishes dry at the end with 10 to 20 W, and a meter takes any moment of that for the end: 3 h or 3.5 h of 4 h.
+All four late loads of both seeds were that.
+
+- For a `type: dishwasher` a learned program is now planned at least until the end of the one described under the same name, when the runs can have
+  been that one. That alone fixed three of four: at 3 h of 4 h the run no longer counted as this program.
+- So a run that ends anywhere in the quiet end of a described program now has its length, for its name. Whether a run is over is decided as before.
+- With EMHASS `v0.21.0`: **54 of 54** in time in both seeds with a meter (52 and 52 before), nothing else changed.
+
+Checked: suite 1832 passed, `E2E OK`, `DAY OK`, real EMHASS 10 passed. `gpt-6.3-astra` in three rounds, the third because the second found a pause
+in the heating that would have passed as the end. The last correction gives the decision "is it over" back its old form; it has a test and was not reviewed again.
+Left: the run itself is still reported as done when the power is gone, up to an hour before the dishes are dry.

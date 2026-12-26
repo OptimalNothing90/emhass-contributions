@@ -12,6 +12,7 @@ import threading
 from collections.abc import Callable
 from datetime import timedelta
 from functools import cached_property
+from itertools import takewhile
 from pathlib import Path
 
 from pydantic import (
@@ -24,7 +25,7 @@ from pydantic import (
 )
 
 from flexd.errors import Invalid, Unknown
-from flexd.metering import BIN, BIN_H, Run, apart_wh, may_be_apart_wh
+from flexd.metering import BIN, BIN_H, STANDBY_W, Run, apart_wh, may_be_apart_wh
 from flexd.models import ID_PATTERN
 from flexd.needs import MAX_DURATION_MIN, Program
 from flexd.storage import read_json, write_json
@@ -38,6 +39,7 @@ SAID = (0.8, 1.35), (0.5, 2.0)
 # without a word from anybody:
 WHOLE = (0.9, 1.2), (0.6, 1.7)
 NOISE_WH = 10.0  # less does not tell two programs apart
+NEARLY_MIN = 10.0
 GROUPS = 20  # per device; the one not seen for longest makes room
 
 
@@ -129,20 +131,34 @@ class SeenRun(BaseModel):
         hours = program.duration / timedelta(hours=1)
         return self.minutes / 60 / hours, self.energy_wh / (program.mean_w * hours)
 
-    def _within(self, program: Program, limits: tuple) -> bool:
-        pairs = zip(self._times(program), limits)
-        return all(low <= times <= high for times, (low, high) in pairs)
+    def _times_heard(self, program: Program) -> tuple[float, float]:
+        """The same, for its name and never for whether it is over: a meter may take any
+        moment of a quiet end for the end."""
+        times, energy = self._times(program)
+        course = program.profile_w or [program.mean_w]
+        quiet = sum(1 for _ in takewhile(lambda w: w <= STANDBY_W, reversed(course)))
+        whole = program.duration / timedelta(minutes=1)
+        heard = whole * (1 - quiet / len(course))
+        if 0 < quiet < len(course) and heard - NEARLY_MIN <= self.minutes <= whole:
+            return 1.0, energy
+        return times, energy
+
+    @staticmethod
+    def _within(times: tuple[float, float], limits: tuple) -> bool:
+        return all(low <= t <= high for t, (low, high) in zip(times, limits))
 
     def may_be(self, program: Program) -> bool:
         """When somebody has said that it was this one."""
         if program.is_estimate:
-            return self._within(program, SAID)
+            return self._within(self._times_heard(program), SAID)
         apart = apart_wh(self.profile_w, program.on_grid(BIN))
         most = 1.5 * may_be_apart_wh(self.energy_wh)
-        return self._within(program, SAID) and apart <= most
+        return self._within(self._times_heard(program), SAID) and apart <= most
 
     def far_from(self, program: Program) -> float:
-        return sum(abs(math.log(max(times, 0.01))) for times in self._times(program))
+        return sum(
+            abs(math.log(max(times, 0.01))) for times in self._times_heard(program)
+        )
 
     def is_rightly(self, name: str, programs: dict[str, Program]) -> bool:
         """It can have been this one and is not nearer to another that it can have been.
@@ -155,7 +171,7 @@ class SeenRun(BaseModel):
     def is_whole(self, program: Program) -> bool:
         """Was that the whole program, from beginning to end?"""
         if program.is_estimate:
-            return self._within(program, WHOLE)
+            return self._within(self._times(program), WHOLE)
         course = {"profile_w": program.on_grid(BIN)}
         course["minutes"] = program.duration / timedelta(minutes=1)
         return self.model_copy(update=course).is_like(self)

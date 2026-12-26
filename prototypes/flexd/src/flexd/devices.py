@@ -167,6 +167,21 @@ def past_instant(value: str, field: str, now: datetime) -> datetime:
     return at
 
 
+def _to_its_end(
+    defn: DeviceDefinition, described: Program | None, group: Group
+) -> Program:
+    """A learned program for planning. Dishes dry at the end with next to no power, and a
+    meter takes that for the end: it is not ready before the described program is over. A
+    typical one counts only when the runs can have been that."""
+    seen = group.program
+    if defn.type != "dishwasher" or described is None:
+        return seen
+    if described.origin == "typical" and not group.typical.may_be(described):
+        return seen
+    dries = max(0, -(-(described.duration - seen.duration) // BIN))
+    return seen.model_copy(update={"profile_w": [*seen.profile_w, *[0.0] * dries]})
+
+
 class DeviceManager:
     def __init__(
         self,
@@ -794,16 +809,22 @@ class DeviceManager:
             raise Unknown(f"unknown device {device_id!r}; known: {known}") from None
 
     @staticmethod
-    def _programs(defn: DeviceDefinition, groups: list[Group]) -> dict[str, Program]:
+    def _programs(
+        defn: DeviceDefinition, groups: list[Group], *, as_metered: bool = False
+    ) -> dict[str, Program]:
         """Those of the definition, then those only a meter has seen. A learned course of
-        power takes the place of an estimate, never of one that somebody wrote."""
-        seen = {g.id: g.program for g in groups}
+        power takes the place of an estimate, never of one that somebody wrote. To plan
+        with, or `as_metered`, to compare readings with."""
         own = {p.id: p for p in defn.programs}
+        seen = {
+            g.id: g.program if as_metered else _to_its_end(defn, own.get(g.id), g)
+            for g in groups
+        }
         better = {k: p for k, p in seen.items() if k not in own or own[k].is_estimate}
         return own | better
 
     def _known(self, defn: DeviceDefinition) -> dict[str, Program]:
-        return self._programs(defn, self.learned.of(defn.id))
+        return self._programs(defn, self.learned.of(defn.id), as_metered=True)
 
     def _program(self, defn: DeviceDefinition, name: str | None) -> Program:
         groups = self.learned.of(defn.id)
@@ -1257,11 +1278,14 @@ class DeviceManager:
             if not begun and since <= need.actual_start:
                 return None  # it ran before anybody looked, and nobody knows how long
             defn, offset = self._device(need.device), _bins_before(need, since)
-            known = self._known(defn)
+            groups = self.learned.of(defn.id)  # once: somebody may name one meanwhile
+            known = self._programs(defn, groups, as_metered=True)
+            planned = self._programs(defn, groups)
             first = {need.program.id: 0, defn.default_program: 1}
             programs = sorted(known.values(), key=lambda p: first.get(p.id, 2))
             found = recognise(course, offset, programs, blur_wh=blur_wh)
-            change = self._recognised(need, found, self._program(defn, None))
+            shown = found and [planned[p.id] for p in found]
+            change = self._recognised(need, shown, self._program(defn, None))
             if need.chosen:
                 named = known.get(need.program.id, need.program)
                 if is_like(course, offset, named, blur_wh=blur_wh, doubt=1.5):

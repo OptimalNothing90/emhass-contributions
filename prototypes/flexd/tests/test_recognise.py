@@ -10,7 +10,8 @@ import pytest
 from mcp.client import Client
 
 from flexd.errors import Conflict, Invalid
-from flexd.learned import choose, recognise
+from flexd.device_types import DEVICE_TYPES
+from flexd.learned import SeenRun, choose, recognise
 from flexd.metering import BIN
 from flexd.needs import Program, State
 from flexd.transports.mcp_server import create_mcp
@@ -23,6 +24,7 @@ from tests.test_metering import CURVES, feed, learned, machine, play, readings, 
 MINUTE = timedelta(minutes=1)
 SHORT = [(4, 60), (22, 2000), (40, 130), (10, 40), (14, 420)]  # 90 minutes
 YESTERDAY = SEVEN - timedelta(hours=20)
+HALF_AN_HOUR = 30 * MINUTE
 
 
 def washer(path, *curves, names=("short",)):
@@ -482,3 +484,171 @@ async def test_the_end_is_an_event_and_only_when_it_is_known(tmp_path):
     assert topic == "flexd/plan/devices/washer/event"
     assert (event["event"], event["name"]) == ("done", "washer")
     assert event["ended_at"] == "2026-07-06T07:50:00+02:00"
+
+
+# -- dishes dry at the end, and no meter sees it -------------------------------------------
+
+ECO = [(30, 900), (30, 100), (90, 60), (30, 700), (30, 20)]  # and 30 minutes of nothing
+WISH = {"program": "eco", "ready_by": "17:00"}
+
+
+def dishwasher(path, *runs, **more):
+    """One that has shown these runs of its program eco before."""
+    house = House(path, [{"type": "dishwasher"} | more])
+    for n, curve in enumerate(runs):
+        house.now = YESTERDAY + n * timedelta(hours=6)
+        play(house, more.get("id", "dishwasher"), [(25, 1), *curve, (25, 1)], house.now)
+    name = more.get("id", "dishwasher")
+    (new,) = [g for g, seen in learned(house, name).items() if seen["needs_name"]]
+    house.actions.name_learned(name, new, "eco")
+    house.now = SEVEN
+    house.restart()
+    return house
+
+
+def planned_minutes(house, name="dishwasher"):
+    house.announce(name, **WISH)
+    house.cycle()
+    need = house.view_of(name)
+    assert house.start(name) + need["requirement"]["duration_min"] * MINUTE <= (
+        SEVEN + timedelta(hours=10)
+    )
+    return need["requirement"]["duration_min"]
+
+
+def test_the_dishes_dry_until_the_end_of_the_program(tmp_path):
+    house = dishwasher(tmp_path, ECO, ECO)
+    seen = learned(house, "dishwasher")["eco"]
+    assert (seen["duration_min"], seen["used"]) == (210, True)
+    assert planned_minutes(house) == 240
+
+
+def test_what_somebody_wrote_down_says_how_long_they_dry(tmp_path):
+    wrote = {"id": "eco", "duration_min": 280, "energy_wh": 1000}
+    house = dishwasher(tmp_path, ECO, programs=[wrote])
+    assert planned_minutes(house) == 280
+
+
+def test_another_program_of_the_same_name_ends_when_it_ends(tmp_path):
+    short = [(30, 900), (30, 100), (30, 700), (30, 20)]  # half of the typical one
+    house = dishwasher(tmp_path, short)
+    assert planned_minutes(house) == 120
+
+
+def test_a_run_that_is_longer_than_described_stays_as_long(tmp_path):
+    house = dishwasher(tmp_path, [*ECO, (60, 60)])
+    assert planned_minutes(house) == 270
+
+
+def test_washing_is_done_when_its_meter_says_so(tmp_path):
+    eco = [(30, 700), (30, 300), (90, 120), (20, 250)]  # 170 of 210 minutes
+    house = washer(tmp_path, eco, names=("eco",))
+    assert planned_minutes(house, "washer") == 170
+
+
+def test_two_loads_of_dishes_are_still_two(tmp_path):
+    """What is compared with the readings is what a meter sees."""
+    house = dishwasher(tmp_path, ECO, ECO)
+    play(house, "dishwasher", [(25, 1), *ECO, (8, 1), (30, 900), (10, 100)], SEVEN)
+    runs = [n for n in house.registry.program_needs(house.now) if n.actual_start]
+    first, second = runs[-2:]
+    assert (first.ended_at - first.actual_start) / MINUTE == pytest.approx(210, abs=2)
+    assert (second.actual_start - first.ended_at) / MINUTE == pytest.approx(8, abs=2)
+
+
+def test_a_program_that_is_found_while_it_runs_dries_too(tmp_path):
+    house = dishwasher(tmp_path, ECO, ECO, default_program="auto")
+    begin = SEVEN + timedelta(minutes=25)
+    play(house, "dishwasher", [(25, 1), *ECO], SEVEN, until=begin + 90 * MINUTE)
+    need = house.view_of("dishwasher")
+    assert need["requirement"]["program"] == "eco"
+    assert minutes_after(begin, need["ready_at"]) == pytest.approx(240, abs=5)
+
+
+def test_somebody_names_a_program_while_the_meter_compares(tmp_path, monkeypatch):
+    house = House(tmp_path, [{"type": "dishwasher"}])
+    house.now = YESTERDAY
+    play(house, "dishwasher", [(25, 1), *ECO, (25, 1)], YESTERDAY)
+    (name,) = learned(house, "dishwasher")
+    house.now = SEVEN
+    play(house, "dishwasher", [(25, 1), (30, 900)], SEVEN, until=SEVEN + HALF_AN_HOUR)
+    need = house.registry.program_needs(house.now)[-1]
+    real, asked = house.devices.learned.of, []
+
+    def and_then_it_is_named(device):
+        found = list(real(device))
+        if not asked:
+            asked.append(device)
+            house.devices.learned.name(device, name, "mine")
+        return found
+
+    monkeypatch.setattr(house.devices.learned, "of", and_then_it_is_named)
+    how = {"begun": True, "blur_wh": 0.0, "now": house.now}
+    house.devices.compare(need.id, need.actual_start, [900.0], **how)
+    assert asked and "mine" in learned(house, "dishwasher")
+
+
+def test_a_course_that_somebody_took_from_elsewhere(tmp_path):
+    wrote = {"id": "eco", "step_min": 30, "origin": "learned"}
+    wrote["profile_w"] = [900, 100, 60, 60, 60, 700, 20]
+    house = House(tmp_path, [{"type": "dishwasher", "programs": [wrote]}])
+    play(house, "dishwasher", [(25, 1), *ECO], SEVEN)
+    assert learned(house, "dishwasher")
+
+
+@pytest.mark.parametrize("more", [0.9, 1.0, 1.1])
+def test_how_much_of_the_quiet_end_a_meter_sees_does_not_matter(tmp_path, more):
+    whole = [*ECO[:-1], (30, 20 * more), (30, 10 * more)]
+    house = House(tmp_path, [{"type": "dishwasher"}])
+    house.now = YESTERDAY
+    house.announce("dishwasher", program="eco")
+    play(house, "dishwasher", [(25, 1), *whole, (110, 1)], YESTERDAY)
+    seen = learned(house, "dishwasher")["eco"]  # and nobody is asked which it was
+    assert seen["used"] and seen["duration_min"] < 240
+    house.now = SEVEN
+    assert planned_minutes(house) == 240
+
+
+def run_of(minutes, watts):
+    """A run as learned; `watts` by minute."""
+    course = [watts(m + 2) for m in range(0, minutes, 5)]
+    return SeenRun(ended_at=SEVEN, minutes=minutes, profile_w=course)
+
+
+def test_only_the_quiet_end_may_be_missing():
+    (eco,) = [p for p in DEVICE_TYPES["dishwasher"] if p.id == "eco"]
+    course = lambda m: eco.profile_w[int(m // 30)]  # noqa: E731
+    assert all(run_of(m, course).may_be(eco) for m in (175, 180, 210, 240))
+    # stopped before the second heating
+    assert not run_of(150, course).may_be(eco)
+    assert not run_of(165, lambda m: 1.2 * course(m)).is_whole(eco)
+    # the last step of the grid is not full, and nothing is quiet about it
+    flat = Program(id="flat", profile_w=[100], step_min=61)
+    assert not run_of(47, lambda m: 100).may_be(flat)
+    # nobody has said when it draws, or it is quiet all the time
+    gentle = Program(id="gentle", duration_min=240, energy_wh=80)
+    assert not run_of(30, lambda m: 160).may_be(gentle)
+    hum = Program(id="hum", profile_w=[20] * 8, step_min=30, origin="typical")
+    assert not run_of(30, lambda m: 160).may_be(hum)
+
+
+SHORT_ECO = {"id": "eco", "origin": "typical", "step_min": 30}
+SHORT_ECO |= {"profile_w": [900, 700, 20, 10]}
+PAUSED = [(30, 1700), (30, 100), (90, 60), (15, 700), (10, 1), (15, 1000)]
+
+
+@pytest.mark.parametrize(
+    ("more", "hot", "minutes"),
+    [
+        ({}, PAUSED, 185),
+        ({"programs": [SHORT_ECO]}, [(30, 1600), (20, 700), (10, 1), (15, 1000)], 74),
+    ],
+)
+def test_a_pause_before_the_last_heating_is_no_end(tmp_path, more, hot, minutes):
+    house = House(tmp_path, [{"type": "dishwasher"} | more])
+    house.now = YESTERDAY
+    house.announce("dishwasher", program="eco")
+    until = YESTERDAY + (25 + minutes) * MINUTE
+    play(house, "dishwasher", [(25, 1), *hot], YESTERDAY, until=until)
+    runs = [n for n in house.registry.program_needs(house.now) if n.actual_start]
+    assert [n.state for n in runs] == [State.RUNNING]

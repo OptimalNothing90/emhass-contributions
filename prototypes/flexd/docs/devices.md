@@ -97,6 +97,9 @@ Never let such a socket switch the machine.
 - **Say once which program it was**, on [the page](page.md#machines), with `PUT /api/v1/devices/dishwasher/learned/135min-1200wh` and
   `{"program": "eco"}`, or through an agent. What a person says counts, however odd the run looks. Until then it can be
   announced under the name flexd gave it.
+- **Dishes dry at the end with next to no power, and a meter takes that for the end.** For a `type: dishwasher` a learned program therefore
+  counts at least until the end of the one described under the same name, when it can be that one. If yours dries longer, write
+  its duration at the device. The run itself is still reported as done when the power is gone.
 - A learned course of power replaces a typical one and one of energy and duration. **One that you wrote yourself always
   counts.** `DELETE` on the same address forgets a program.
 - **Not learned** is a run that was not seen from its beginning to its end, or one in which a meter that reports regularly was silent for
