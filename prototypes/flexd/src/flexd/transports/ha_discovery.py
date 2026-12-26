@@ -22,7 +22,7 @@ BUTTONS = {
     "loaded": ("ha_loaded", "announce", '{"loaded": true}'),
     "set": ("phone_set", "set", "suggested"),
     "running": ("it_runs", "running", "{}"),
-    "cancel": ("not_today", "cancel", "{}"),
+    "cancel": ("cancel_load", "cancel", "{}"),
     "taken-out": ("taken_out", "taken-out", "{}"),
 }
 TIMES = {

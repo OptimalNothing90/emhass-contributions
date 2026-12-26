@@ -29,3 +29,19 @@ matter of taste: a missed load cannot be removed and blocks the queue, one card 
 - Somebody who does not know flexd says for each button in these pictures what it does. An agent without the guide may stand in; say which it was.
 - The audit gets a column: done, not true, or left with a reason.
 - The rules of "Keep it small".
+
+## Outcome (2026-12-26)
+
+- **"Wrong or missing"**: all nine, each with a test in `tests/test_says_what_it_knows.py`. Against `flexd-v0.5.0` those tests fail.
+- **When flexd does not know, it asks**: "Washing should be finished since 10:30. Is that so?" with *Yes, finished* and *Still running*, or "The start was planned for 08:00. Did it run?". A missed load can be cancelled.
+- **One start, one timer, one end per card**, those of the step the timer can hit; one text for the end of a run on Today, the wall and House.
+- **A report says which load it means**: `which: "this"` or `"new"` at `running`. The page and the phone files use it. Two rounds of review found five ways in which an old card or message started, prolonged or
+  overwrote another load; without a word from the client flexd can only guess.
+- **Money** has the currency evcc names, or `currency` in the settings, else no sign.
+- **Two people who do not know flexd**, both played by agents (Sonnet, only the five pictures, no guide), said for each button what it does. The first read "It runs" as a command and did not know what "Moved over and
+  started" had started; both were changed. The second still found "It runs already, I started it" beside a timer worth a second look, so the buttons for the timer and for a start are worded apart now.
+- **The audit has its column**: done, or left with a reason.
+
+**Checked**: suite, both phone stands and the discovery stand of Home Assistant and Node-RED in German, compose run. **Not checked**: a real person of the household.
+
+Kept as it was: names of states over REST and MQTT. New fields: `latest_end`, `latest_for_next`, `delayed_start_at` at a need, `usual_ready_by` at a device, `currency` in the status, `kind: no-time` on the wall.

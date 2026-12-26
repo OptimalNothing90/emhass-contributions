@@ -17,7 +17,7 @@ other times. It uses the ports 8321 and 5000 and touches no other installation.
 docker compose -f docker-compose.demo.yml up -d --build
 ```
 
-Open `http://localhost:8321/`. The page has the car, sun, battery and one machine, a dishwasher. Choose "Any program", say
+Open `http://localhost:8321/`. The page has the car, sun, battery and one machine, a dishwasher. Choose "flexd chooses the program", say
 that it is loaded and when it has to be ready, and about half a minute later you see which program to choose and when to
 start it. The same from a terminal:
 

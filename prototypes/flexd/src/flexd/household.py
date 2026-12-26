@@ -71,10 +71,10 @@ class Exceptions:
 
 ANSWERS = {  # what one does -> its words
     "taken-out": ("taken_out",),
-    "moved-over": ("moved",),
+    "moved-over": ("moved_over",),  # and into what
     "remind": ("remind_in", REMIND_MIN),
     "running": ("it_runs",),
-    "cancel": ("not_today",),
+    "cancel": ("cancel_load",),
 }
 
 
@@ -93,6 +93,7 @@ def for_the_household(
     to_start: list[tuple[ProgramNeed, datetime]],
     without_time: list[ProgramNeed],
     names: dict[str, str],
+    kinds: dict[str, str | None],
     there: Callable[[datetime], datetime],
     now: datetime,
     clock: Callable[[datetime], str],
@@ -107,6 +108,12 @@ def for_the_household(
     def is_chosen(need: ProgramNeed) -> bool:
         """Somebody has said this hour, also when it is one at night."""
         return need.chosen_start is not None and not need.take
+
+    def label(do: str, then: ProgramNeed | None) -> str:
+        key, *about = ANSWERS[do]
+        if do == "moved-over" and then:
+            about = [names.get(then.device, then.device)]
+        return words(key, *about)
 
     def add(need, kind, about: datetime | None, times, text, *answers, then=None):
         """`about`: the time that somebody has said or taken; another one makes another
@@ -129,7 +136,7 @@ def for_the_household(
                 "device": need.device,
                 "title": names.get(need.device, need.device),
                 "text": text,
-                "answers": [{"do": do, "label": words(*ANSWERS[do])} for do in answers],
+                "answers": [{"do": do, "label": label(do, then)} for do in answers],
             }
         )
 
@@ -139,7 +146,8 @@ def for_the_household(
         if need.remind_at:
             times = [there(need.remind_at)]
         done = "done_since" if need.reported_done else "should_be_done_since"
-        text = words(done, need.load or words("washing"), clock(need.ended_at)) + " "
+        load = need.load or words.load(kinds.get(need.device))
+        text = words(done, load, clock(need.ended_at)) + " "
         if follower is None:
             text += words("take_out")
             add(need, "empty", need.remind_at, times, text, "taken-out", "remind")

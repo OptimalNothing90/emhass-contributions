@@ -188,6 +188,7 @@ class Flexd:
             + [""] * (cfg.fixed_loads - len(cfg.fixed_load_names)),
             default_ttl_s=cfg.default_ttl_s,
             links=Links(cfg.data_dir / "links.json"),
+            currency=cfg.currency,
         )
         self.scheduler.on_adopted = self.actions.adopted
         self.actions.devices.loads = self.actions.loads

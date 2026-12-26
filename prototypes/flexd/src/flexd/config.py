@@ -347,6 +347,12 @@ class FlexdConfig(BaseModel):
         "en",
         "Of the messages for the household and for whoever looks after flexd: `en` or `de`",
     )
+    currency: str | None = setting(
+        None,
+        "Of the prices, such as `EUR`, for the page. When not given: the one evcc names, "
+        "else amounts have no sign",
+        pattern=r"^[A-Z]{3}$",
+    )
     # None: what EMHASS says, see agree_with_emhass
     timestep_min: int | None = setting(
         None, "Length of a step, `optimization_time_step` in EMHASS", "min", gt=0

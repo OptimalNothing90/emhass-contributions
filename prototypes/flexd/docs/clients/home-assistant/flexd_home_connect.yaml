@@ -99,6 +99,7 @@ variables:
         "program_quick": "quick",
         "program_cotton": "cotton",
         "program_cupboard": "cupboard",
+        "weekdays": "Mon Tue Wed Thu Fri Sat Sun",
         "phone_no_time": "flexd has no time for it: {0}.",
         "phone_nothing_starts": "Nothing starts by itself.",
         "phone_start_by": "Start it yourself by {0}.",
@@ -116,6 +117,7 @@ variables:
         "program_quick": "Kurz",
         "program_cotton": "Baumwolle",
         "program_cupboard": "Schranktrocken",
+        "weekdays": "Mo Di Mi Do Fr Sa So",
         "phone_no_time": "flexd findet dafür keine Zeit.",
         "phone_nothing_starts": "Von selbst startet nichts.",
         "phone_start_by": "Starte selbst, spätestens {0}.",
@@ -182,6 +184,14 @@ actions:
   - variables:
       need: "{{ answer.content if answer is defined else {} }}"
       name: "{{ need.name or machine }}"
+      latest: "{{ (need.programs[0] if need.programs else need).latest_start if need else none }}"
+      # as people say it, with the day when it is not today
+      at: >-
+        {%- macro said(iso) -%}
+        {%- set when = as_local(as_datetime(iso)) -%}
+        {{ '' if when.date() == now().date() else t.weekdays.split()[when.weekday()] ~ ' ' }}{{ t.at.format(when.strftime('%H:%M')) }}
+        {%- endmacro -%}
+        {{ dict(start=said(need.start_at) if need.start_at else '', latest=said(latest) if latest else '') }}
   - if: "{{ not need.start_at }}"
     then:
       - action: "{{ notify_action }}"
@@ -189,7 +199,7 @@ actions:
           title: "{{ name }}"
           message: >-
             {{ t.phone_no_answer if not need else t.phone_declined.format(need.detail) if need.detail else t.phone_no_time.format(need.reason) }} {{ t.phone_nothing_starts }}
-            {% if need.latest_start %}{{ t.phone_start_by.format(t.at.format(as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M'))) }}{% endif %}
+            {% if latest %}{{ t.phone_start_by.format(at.latest) }}{% endif %}
       - stop: no time
   - condition: "{{ need.state != 'running' }}"
   - variables:
@@ -208,8 +218,7 @@ actions:
         data:
           title: "{{ name }}"
           message: >-
-            {{ t.phone_choose_there.format(t.get('program_' ~ need.program, need.program),
-               t.at.format(as_timestamp(need.start_at) | timestamp_custom('%H:%M'))) }}
+            {{ t.phone_choose_there.format(t.get('program_' ~ need.program, need.program), at.start) }}
       - stop: no key for this program
   # planning took a while; the trigger above tells the person
   - condition: "{{ is_state(remote_start, 'on') and not is_state(door, 'open') }}"
@@ -234,6 +243,4 @@ actions:
         data:
           title: "{{ name }}"
           message: >-
-            {{ t.phone_not_taken }} {{ t.phone_yourself.format(
-               t.at.format(as_timestamp(need.start_at) | timestamp_custom('%H:%M')),
-               t.at.format(as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M'))) }}
+            {{ t.phone_not_taken }} {{ t.phone_yourself.format(at.start, at.latest) }}

@@ -78,6 +78,8 @@ th, td { text-align: left; vertical-align: top; padding: .4rem .8rem .4rem 0; bo
 .track.hours span { position: absolute; border-left: 1px solid var(--line); padding-left: .2rem; font-size: .8rem; }
 .block { position: absolute; top: .4rem; height: 1.2rem; min-width: 3px; border-radius: 3px; background: var(--planned); }
 .block.fixed { background: var(--fixed); }
+/* it runs, and nobody knows until when */
+.block.open { background: linear-gradient(90deg, var(--planned), transparent); }
 .times { margin: .3rem 0; padding-left: 1.4rem; }
 .track.flow { height: 3rem; }
 .track.flow svg path { fill: var(--fixed); stroke: none; }

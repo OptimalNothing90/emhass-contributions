@@ -12,6 +12,7 @@ your time zone. Put them into `flexd.yaml` or into the environment, which wins.
 | `emhass_token` | - | EMHASS's API token, the value of `EMHASS_API_TOKEN` there | `FLEXD_EMHASS_TOKEN` |
 | `timezone` | `UTC` | The house's clock, an IANA name such as `Europe/Berlin` | `FLEXD_TIMEZONE` |
 | `language` | `en` | Of the messages for the household and for whoever looks after flexd: `en` or `de` | `FLEXD_LANGUAGE` |
+| `currency` | - | Of the prices, such as `EUR`, for the page. When not given: the one evcc names, else amounts have no sign | `FLEXD_CURRENCY` |
 | `timestep_min` | as EMHASS | Length of a step, `optimization_time_step` in EMHASS | `FLEXD_TIMESTEP_MIN` |
 | `ts_round` | as EMHASS | How a plan's first step is rounded, `method_ts_round` in EMHASS | `FLEXD_TS_ROUND` |
 | `horizon_steps` | - | How far ahead to plan; 24 hours when not given | `FLEXD_HORIZON_STEPS` |

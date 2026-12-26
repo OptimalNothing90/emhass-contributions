@@ -45,6 +45,7 @@ def run_costs(
     *,
     start: datetime | None,
     shown: str | None,
+    latest: str | None = None,
     records: list[dict],
     step: timedelta,
     now: datetime,
@@ -79,7 +80,7 @@ def run_costs(
     starts = {
         "planned": None if shown is None else datetime.fromisoformat(shown),
         "now": soonest if soonest - now < step else None,
-        "latest": need.latest_start,
+        "latest": latest and datetime.fromisoformat(latest),
     }
     found = {name: run for name, at in starts.items() if (run := run_at(at))}
     if not found:

@@ -55,6 +55,10 @@ class Words:
             return name
         return self(kind) if is_only else f"{self(kind)} ({name})"
 
+    def load(self, kind: str | None) -> str:
+        """What is in a machine when nobody has said it."""
+        return self._text.get(f"load_{kind}", self("washing"))
+
     def problem(self, problem: dict) -> str:
         """What is wrong and what to do."""
         return " ".join(self(f"{part}_{problem['code']}") for part in ("text", "fix"))

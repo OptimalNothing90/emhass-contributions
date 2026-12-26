@@ -80,7 +80,7 @@ def test_from_loading_to_finished_with_nothing_but_the_files(tmp_path):
     now = shown(web, reads)
     assert now["program"] == 2 and now["waiting"] == 1
     assert now["start_now"] == 1 and now["start_now_for_s"] > 0
-    press(web, buttons, "It runs")
+    press(web, buttons, "It runs already, I started it")
     assert shown(web, reads)["running"] == 1 and shown(web, reads)["start_now"] == 0
     press(web, buttons, "It is finished")
     assert shown(web, reads) == nothing | {"program": 2}
@@ -94,9 +94,15 @@ def test_every_command_answers(tmp_path):
     assert len(titles) == len(set(titles)) == 9
     press(web, buttons, "Loaded")
     house.cycle()
-    for title in ("I set it", "It runs", "It is finished", "Taken out", "Loaded"):
+    for title in (
+        "I set it",
+        "It runs already, I started it",
+        "It is finished",
+        "Taken out",
+        "Loaded",
+    ):
         press(web, buttons, title)
-    press(web, buttons, "Not today")
+    press(web, buttons, "Cancel this load")
     press(web, buttons, "Program", "2.000")
     press(web, buttons, "Program", 0)
     press(web, buttons, "Power (kW)", 1.5)

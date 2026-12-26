@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from flexd import __version__, journal
 from flexd.actions import Actions
+from flexd.devices import Which
 from flexd.errors import Invalid, Refused
 from flexd.household import REMIND_MIN
 from flexd.links import View
@@ -128,6 +129,8 @@ class Running(BaseModel):
     source: str = SOURCE
     started_at: str | None = None  # ISO 8601 with an offset; now when left out
     program: str | None = None  # when it is another one than suggested or announced
+    # "this" load and no other, 409 when it is over; or a "new" one that flexd does not know
+    which: Which | None = None
 
 
 class RunningHere(Running):

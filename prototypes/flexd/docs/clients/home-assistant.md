@@ -17,8 +17,8 @@ That is all, for any number of machines. Press *Loaded*, and the phone says when
 
 | Entity | |
 |---|---|
-| *Loaded*, *I set it*, *It runs*, *Not today* | to press, as on [the page](../page.md#today). *Taken out* for machines whose load must not lie in the drum |
-| *Program* | for the load that waits, and for the next ones that are announced without a program. *Any program* lets flexd choose ([which ones](../devices.md#any-program)) |
+| *Loaded*, *I set it*, *It runs already, I started it*, *Cancel this load* | to press, as on [the page](../page.md#today). *Taken out* for machines whose load must not lie in the drum |
+| *Program* | for the load that waits, and for the next ones that are announced without a program. *flexd chooses the program* does what it says ([which ones](../devices.md#any-program)) |
 | *State*, *Recommended program*, *Best start*, *Latest start*, *Ready* | to read; "unknown" when there is nothing to say |
 | *Start now* | on when the best time has come, see below |
 
@@ -97,7 +97,7 @@ the file on GitHub) and make one automation of it per machine.
 "loaded": a button on the dashboard (helper of the type Button), a real one, or a sensor.
 
 > **Dryer.** Best start 13:15. Set the delay to 3 h. Latest start 16:40.
-> *I set it* · *Start now* · *Not today*
+> *I set it* · *I start it now* · *Cancel this load*
 
 - **I set it**: flexd plans the other machines around it. The delay counts from the moment you answer, as it does in the machine.
 - **Start now** asks you to start the machine, and flexd hears that it runs when you confirm it.

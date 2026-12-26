@@ -40,8 +40,8 @@ the next, and the number of one that is gone is not used again. You need no new 
 |---|---|
 | Loaded | the load is in the machine. This one is needed, the others make the plan better |
 | I set it | you have set the suggested time as the machine's own delay |
-| It runs, It is finished | see [Started at the machine](#started-at-the-machine) |
-| Not today | you have changed your mind |
+| It runs already, It is finished | see [Started at the machine](#started-at-the-machine) |
+| Cancel this load | you have changed your mind |
 | Taken out | the drum is empty, for a dryer or a washing machine |
 | Program | from a radio button with the numbers above, before or after *Loaded*. `0` changes nothing |
 

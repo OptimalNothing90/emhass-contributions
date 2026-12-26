@@ -81,15 +81,16 @@ variables:
         "best_start": "Best start",
         "best_now": "Best start: now",
         "latest_start": "Latest start {0}",
-        "it_runs": "It runs",
-        "not_today": "Not today",
-        "phone_unheard": "flexd does not answer and does not know that.",
+        "it_runs": "It runs already, I started it",
+        "cancel_load": "Cancel this load",
+        "weekdays": "Mon Tue Wed Thu Fri Sat Sun",
+        "phone_unheard": "No answer from flexd. Please look later whether it has arrived.",
         "phone_refused": "flexd says no: {0}",
         "phone_no_time": "flexd has no time for it: {0}.",
         "phone_choose": "Choose the program {0}.",
         "phone_set_delay": "Set the delay to {0}.",
         "phone_set": "I set it",
-        "phone_start_now": "Start now",
+        "phone_i_start": "I start it now",
         "phone_start_and_tell": "Start it now, then tell me.",
         "phone_late": "It will be ready at {0}, later than wanted.",
         "phone_no_answer": "flexd has no time for it: it does not answer.",
@@ -108,15 +109,16 @@ variables:
         "best_start": "Bester Start",
         "best_now": "Bester Start: jetzt",
         "latest_start": "Spätester Start {0}",
-        "it_runs": "Läuft jetzt",
-        "not_today": "Heute nicht",
+        "it_runs": "Läuft schon, habe ich gestartet",
+        "cancel_load": "Diese Ladung streichen",
+        "weekdays": "Mo Di Mi Do Fr Sa So",
         "phone_unheard": "flexd antwortet nicht. Bitte sieh später nach, ob es angekommen ist.",
         "phone_refused": "flexd hat das abgelehnt. Bitte sieh auf der Seite von flexd nach.",
         "phone_no_time": "flexd findet dafür keine Zeit.",
         "phone_choose": "Wähle das Programm {0}.",
         "phone_set_delay": "Stelle {0} Verzögerung ein.",
         "phone_set": "Eingestellt",
-        "phone_start_now": "Jetzt starten",
+        "phone_i_start": "Ich starte jetzt",
         "phone_start_and_tell": "Starte jetzt und sag dann Bescheid.",
         "phone_late": "Fertig um {0}, später als gewünscht.",
         "phone_no_answer": "flexd antwortet nicht.",
@@ -141,6 +143,14 @@ actions:
   - variables:
       need: "{{ answer.content if answer is defined else {} }}"
       name: "{{ need.name or machine }}"
+      latest: "{{ (need.programs[0] if need.programs else need).latest_start if need else none }}"
+      # as people say it, with the day when it is not today
+      at: >-
+        {%- macro said(iso) -%}
+        {%- set when = as_local(as_datetime(iso)) -%}
+        {{ '' if when.date() == now().date() else t.weekdays.split()[when.weekday()] ~ ' ' }}{{ t.at.format(when.strftime('%H:%M')) }}
+        {%- endmacro -%}
+        {{ dict(start=said(need.start_at) if need.start_at else '', latest=said(latest) if latest else '') }}
   - if: "{{ not need.start_at }}"
     then:
       - action: "{{ notify_action }}"
@@ -148,7 +158,7 @@ actions:
           title: "{{ name }}"
           message: >-
             {{ t.phone_no_answer if not need else t.phone_declined.format(need.detail) if need.detail else t.phone_no_time.format(need.reason) }}
-            {% if need.latest_start %}{{ t.latest_start.format(t.at.format(as_timestamp(need.programs[0].latest_start if need.programs else need.latest_start) | timestamp_custom('%H:%M'))) }}.{% endif %}
+            {% if latest %}{{ t.latest_start.format(at.latest) }}.{% endif %}
           data: {tag: "{{ tag }}"}
       - stop: no time
   - action: rest_command.flexd_get
@@ -161,7 +171,14 @@ actions:
   - variables:
       # what flexd has chosen, and nothing when the program was clear from the beginning
       chosen: "{{ dict(program=need.program) if need.programs else {} }}"
-      latest: "{{ need.programs[0].latest_start if need.programs else need.latest_start }}"
+      latest: "{{ (need.programs[0] if need.programs else need).latest_start if need else none }}"
+      # as people say it, with the day when it is not today
+      at: >-
+        {%- macro said(iso) -%}
+        {%- set when = as_local(as_datetime(iso)) -%}
+        {{ '' if when.date() == now().date() else t.weekdays.split()[when.weekday()] ~ ' ' }}{{ t.at.format(when.strftime('%H:%M')) }}
+        {%- endmacro -%}
+        {{ dict(start=said(need.get('delayed_start_at') or need.start_at), latest=said(latest) if latest else '') }}
       # none: no step of the button hits an hour at which it may run
       delay: "{{ rounded.content.delay_min if rounded is defined and rounded.status < 400 else none }}"
       delay_text: >-
@@ -173,15 +190,15 @@ actions:
       message: >-
         {% if chosen %}{{ t.phone_choose.format(t.get('program_' ~ need.program, need.program)) }} {% endif %}
         {%- if delay == 0 %}{{ t.best_now }}.
-        {%- else %}{{ t.best_start }} {{ t.at.format(as_timestamp(need.start_at) | timestamp_custom('%H:%M')) }}.
+        {%- else %}{{ t.best_start }} {{ at.start }}.
         {%- if delay_text %} {{ t.phone_set_delay.format(delay_text) }}{% endif %}
-        {%- endif %} {{ t.latest_start.format(t.at.format(as_timestamp(latest) | timestamp_custom('%H:%M'))) }}.
+        {%- endif %} {{ t.latest_start.format(at.latest) }}.
       data:
         tag: "{{ tag }}"
         actions:
           - {action: "{{ set_it }}", title: "{{ t.phone_set }}"}
-          - {action: "{{ start_now }}", title: "{{ t.phone_start_now }}"}
-          - {action: "{{ not_today }}", title: "{{ t.not_today }}"}
+          - {action: "{{ start_now }}", title: "{{ t.phone_i_start }}"}
+          - {action: "{{ not_today }}", title: "{{ t.cancel_load }}"}
   - wait_for_trigger:
       - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ set_it }}"}}
       - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ start_now }}"}}
@@ -200,7 +217,7 @@ actions:
             tag: "{{ tag }}"
             actions:
               - {action: "{{ it_runs }}", title: "{{ t.it_runs }}"}
-              - {action: "{{ not_today }}", title: "{{ t.not_today }}"}
+              - {action: "{{ not_today }}", title: "{{ t.cancel_load }}"}
       - wait_for_trigger:
           - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ it_runs }}"}}
           - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ not_today }}"}}
@@ -216,13 +233,13 @@ actions:
           - action: rest_command.flexd_post
             data:
               path: "needs/{{ need.id }}/set"
-              body: "{{ dict(start=need.start_at if chosen else 'suggested', **chosen) if delay is none else dict(in_min=delay, **chosen) }}"
+              body: "{{ dict(start=need.start_at, **chosen) if delay is none else dict(in_min=delay, **chosen) }}"
             response_variable: heard
             continue_on_error: true
       - conditions: "{{ said == it_runs }}"
         sequence:
           - action: rest_command.flexd_post
-            data: {path: "needs/{{ need.id }}/running", body: "{{ dict(source='home-assistant', **chosen) }}"}
+            data: {path: "needs/{{ need.id }}/running", body: "{{ dict(source='home-assistant', which='this', **chosen) }}"}
             response_variable: heard
             continue_on_error: true
     default:
@@ -230,6 +247,10 @@ actions:
         data: {path: "needs/{{ need.id }}/cancel", body: "{{ dict() }}"}
         response_variable: heard
         continue_on_error: true
+  - variables:
+      late: >-
+        {% set when = as_local(as_datetime(heard.content.ready_at)) if heard is not none and heard.content.ready_at else none %}
+        {{- '?' if when is none else ('' if when.date() == now().date() else t.weekdays.split()[when.weekday()] ~ ' ') ~ t.at.format(when.strftime('%H:%M')) }}
   - if: "{{ heard is none or heard.status >= 400 or heard.content.misses_ready_by }}"
     then:
       - action: "{{ notify_action }}"
@@ -238,6 +259,6 @@ actions:
           message: >-
             {% if heard is none %}{{ t.phone_unheard }}
             {%- elif heard.status >= 400 %}{{ t.phone_refused.format(heard.content.detail) }}
-            {%- else %}{{ t.phone_late.format(t.at.format(as_timestamp(heard.content.ready_at) | timestamp_custom('%H:%M'))) }}
+            {%- else %}{{ t.phone_late.format(late) }}
             {%- endif %}
           data: {tag: "{{ tag }}"}

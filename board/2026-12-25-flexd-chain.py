@@ -155,6 +155,11 @@ NOTES = {
         "programs as numbers that stay. The import into a real Loxone Config is left to the "
         "owner. For flexd 0.5.0."
     ),
+    "B2": (
+        "The page says what flexd knows and no more: it asks where it only guesses, has one pair "
+        "of times per card and one end per run, and clear buttons in English and German. After "
+        "the review of size and plausibility. For flexd 0.5.1."
+    ),
 }
 
 

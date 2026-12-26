@@ -15,6 +15,7 @@ from collections.abc import Callable, Container, Iterable
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import TypeAdapter, ValidationError
@@ -126,6 +127,9 @@ def _said(ready_by: str | None, not_before: str | None) -> list[str]:
     """What the rules of the house may not change any more."""
     times = {"ready_by": ready_by, "not_before": not_before}
     return [name for name, value in times.items() if value is not None]
+
+
+Which = Literal["this", "new"]
 
 
 def as_json(device: DeviceDefinition) -> dict:
@@ -514,6 +518,11 @@ class DeviceManager:
             "version": version_of(d),
             "safety": d.safety,
         }
+
+    def _usual_ready_by(self, d: DeviceDefinition, now: datetime) -> datetime | None:
+        with contextlib.suppress(Invalid):
+            return self._times(d, None, None, now)[1]
+        return None
 
     def _choices_of(
         self, d: DeviceDefinition, groups: list[Group] | None = None
@@ -1447,15 +1456,21 @@ class DeviceManager:
         now: datetime,
         started_at: datetime | None = None,
         program: str | None = None,
+        which: Which | None = None,
     ) -> ProgramNeed:
         """It runs, since `started_at` or now. Always accepted, also after `missed` and
         without an announcement: a registry that says otherwise is wrong. Repeating the
-        report changes nothing but the program, when it names another one."""
+        report changes nothing but the program, when it names another one. `which`: somebody
+        means "this" load and no other, or a "new" one, whatever flexd believes."""
         with self._changing(now):
             at, changes = started_at or now, {}
             if at <= now - KEEP_ENDED:
                 raise Invalid(f"started_at {self.iso(at)} is too long ago")
             need = self._find(target, now)
+            if which == "this" and need is not None:
+                self._check_this(need, now)
+            if which == "new" and need is not None:
+                target, need = need.device, None
             if need and need.has_just_turned and target in self._defs:
                 # the run before it may take longer than its program
                 last = self._last_run(need.device, now)
@@ -1469,17 +1484,24 @@ class DeviceManager:
                     need, changes = self._put_in(need, now)
             if need is not None:
                 self._device(need.device)  # may have been removed since
+                # by its id it is this very run, however long its time has been up
+                is_this = target == need.id and started_at is None
+                still = is_this and need.ended_by_clock and not need.execution_unknown
                 # one machine, one run: a report on an old need is about the current one
                 newest = self._newest(need.device, now)
                 if newest.is_live and not (changes or newest.has_just_turned):
+                    if still and newest.id != need.id:
+                        raise Conflict(f"{need.device} has another load since")
                     need = newest
-                if self._is_repeated(need, now, None if started_at is None else at):
+                if still or self._is_repeated(need, now, started_at and at):
                     if started_at is None and need.ended_by_clock:
                         # it takes longer than its program, says who stands beside it
                         course = need.program.on_grid(BIN)
                         more = self._with_more_time(
                             need, need.actual_start, [round(w, 1) for w in course], now
                         )
+                        if need.actual_start + more.duration <= now:
+                            raise Conflict(f"{need.id} would run for more than a day")
                         need = self._registry.update_program_need(
                             need.id,
                             now,
@@ -1529,6 +1551,13 @@ class DeviceManager:
             changes |= {"state": State.RUNNING, "actual_start": at, "ended_at": None}
             changes |= {"execution_unknown": False} | self._named(need, program)
             return self._registry.update_program_need(need.id, now, **changes)
+
+    def _check_this(self, need: ProgramNeed, now: datetime) -> None:
+        """An old card or message must not start what has taken its place."""
+        newest = self._newest(need.device, now)
+        other = newest.id != need.id and newest.is_live and not newest.has_just_turned
+        if other or need.reported_done or need.state is State.CANCELLED:
+            raise Conflict(f"{need.id} is over, or another load is in the machine")
 
     def _check_start(
         self, need: ProgramNeed, at: datetime, program: str | None, now: datetime
@@ -1939,7 +1968,8 @@ class DeviceManager:
         def clock(at: datetime) -> str:
             return self.words.at(at.astimezone(self._tz), now.astimezone(self._tz))
 
-        told = self.names(), there, now, clock, self.words
+        kinds = {d.id: d.type for d in self._defs.values()}
+        told = self.names(), kinds, there, now, clock, self.words
         return for_the_household(full, said, without, *told)
 
     def _best_starts(self, now: datetime, house: list[ProgramNeed]) -> list[tuple]:
@@ -2006,15 +2036,18 @@ class DeviceManager:
         ]
         waiting = [n for n in without if no_time_since(n) <= now]
         tasks += [
-            {"kind": "start", **about(n), "program": n.program.id}
-            for n in [*to_start, *waiting]
+            {"kind": "start", **about(n), "program": n.program.id} for n in to_start
+        ]
+        tasks += [
+            {"kind": "no-time", **about(n), "latest_start": self.iso(n.latest_start)}
+            for n in waiting
         ]
         running = [
             {
                 **about(n),
-                "ready_at": self.iso(n.latest_end)
-                if n.program.origin != "unknown"
-                else None,
+                "ready_at": self.iso(n.end) if n.program.origin != "unknown" else None,
+                "latest_end": self.iso(self._last_end(n)),
+                "is_typical": n.program.origin == "typical",
             }
             for n in house
             if n.state is State.RUNNING
@@ -2044,6 +2077,8 @@ class DeviceManager:
         return [
             {
                 **self._describe_device(d),
+                # when it is ready when nobody says a time; None: somebody has to
+                "usual_ready_by": self.iso(self._usual_ready_by(d, now)),
                 # its load is still in the drum, as far as anybody has said
                 "to_empty": self._describe_full(full.get(d.id), house),
                 "need": need and self.describe(need, now, times),
@@ -2067,6 +2102,8 @@ class DeviceManager:
             "load": need.load,
             "since": self.iso(need.ended_at),
             "is_known": need.reported_done,  # else only its time is up
+            "is_started": not need.execution_unknown,  # else a start was only planned
+            "planned_for": self.iso(need.chosen_start),
             # the need that takes it over, when its machine is free
             "then": then and then.state is not State.QUEUED and then.id or None,
             "remind_min": REMIND_MIN,
@@ -2153,9 +2190,13 @@ class DeviceManager:
                 if start and program.origin != "unknown"
                 else None
             ),
+            # where its meter still sees several programs: when the longest of them ends
+            "latest_end": self.iso(self._last_end(need)),
             # about when its turn comes; nothing to start a machine by
             "expected_start": self.iso(about),
             "latest_start": None if watched or undated else self.iso(latest),
+            # that is for the next one in the chain as well, not only for `ready_by`
+            "latest_for_next": self._last_useful(need.on(program), now) is not None,
             "ready_by": None if watched or undated else self.iso(need.ready_by),
             "not_before": self.iso(need.not_before),
             "after": need.after,
@@ -2207,6 +2248,12 @@ class DeviceManager:
             },
         }
 
+    @staticmethod
+    def _last_end(need: ProgramNeed) -> datetime | None:
+        """Of a run that may last longer than its likeliest program."""
+        is_known = need.state is State.RUNNING and need.program.origin != "unknown"
+        return need.latest_end if is_known and need.latest_end > need.end else None
+
     def _is_by_hand(self, need: ProgramNeed) -> bool:
         """The machine has no timer: somebody has to start it at its time."""
         defn = self._defs.get(need.device)
@@ -2243,12 +2290,14 @@ class DeviceManager:
         return "likely" if need.maybe else "certain"
 
     @staticmethod
-    def _last_moment(need: ProgramNeed, now: datetime) -> datetime | None:
-        """latest_start; the one that also leaves the next in the chain its time, for as
-        long as there is one."""
+    def _last_useful(need: ProgramNeed, now: datetime) -> datetime | None:
+        """The one that also leaves the next in the chain its time, for as long as there is
+        one."""
         useful = need.due and need.latest_useful
-        in_time = useful and useful >= max(now, need.earliest or now)
-        return useful if in_time else need.latest_start
+        return useful if useful and useful >= max(now, need.earliest or now) else None
+
+    def _last_moment(self, need: ProgramNeed, now: datetime) -> datetime | None:
+        return self._last_useful(need, now) or need.latest_start
 
     def _describe_programs(
         self, need: ProgramNeed, known: dict, now: datetime

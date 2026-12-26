@@ -20,43 +20,48 @@ Opened without a link, the page is the house. [Make a link](#a-link-for-each-vie
 
 ![Today: a card for each machine](images/page-today.png)
 
-1. Load the machine and press **It is loaded**. The program and the time by which it has to be ready can be changed
+1. Load the machine and press **Loaded, I choose the time**. The program and the time by which it has to be ready can be changed
    first.
-   With **Any program** flexd picks that as well, among those that suit a full load, and says it first: "Best: classic
+   With **flexd chooses the program** it picks that as well, among those that suit a full load, and says it first: "Best: classic
    11:00". Choose it at the machine. Which programs may be used is a setting of the machine.
 2. After some seconds there is a best start, and the delay to set on the machine. **Why then?** compares what a run
-   costs then, at once and at the last moment. **Other times** has a few more to choose from, with what each costs more
+   costs then, at once and at the last moment. **Other times** has a few more to choose from, with what each costs more or less
    and which other machine it moves. When it is too late for a program, the card offers those that still fit.
-3. Set the machine and press **I set this time**. With another time in the field, that one counts, and flexd plans the
+3. Set the machine and press **I have set the timer**. With another time in the field, that one counts, and flexd plans the
    other machines around it.
-4. **It runs** and **It is finished** are optional. They make the plan for the other machines better.
+4. **It runs already, I started it** and **It is finished** are optional. They make the plan for the other machines better.
 
-**In one press: "Loaded, I follow flexd".** The time flexd finds is taken at once, and the card says what to set at the machine, for example "Set its timer:
+**In one press: "Loaded, use flexd's time".** flexd notes the first time it finds, and the card says what to set at the machine, for example "Set its timer now:
 ready in 7 h", when you have chosen its kind of timer under Machines. "Then into the dryer" plans the dryer with it.
 
-When washing is done, its card says so until somebody presses **Taken out**, **Moved over, it dries**, or **Moved over, and the next one is in**.
+When washing is done, its card says so until somebody presses **Taken out**, **Moved over, I have started Dryer**, or the same with **and the next load is in**.
 **Today is different** at the bottom has quiet for longer, nobody home and holidays, each with an end ([what they do](devices.md#when-today-is-different)).
 
 **One more load** adds the next one while the machine is taken, with a name if you like ("sports kit"). The loads that wait stand
-below, each with about when it can start. **This one first** moves it to the front. While another load waits, flexd does not wait for a
+below, each with about when it can start. **Move to the front** moves it to the front. While another load waits, flexd does not wait for a
 cheap hour, and says so when the machine's timer is set already. Else the card says what waiting saves
 ([when it is worth it](devices.md#waiting-has-to-be-worth-it)).
 
-A dryer that waits for the washing says so when it is announced: "Takes over the load of". Its card then shows that the
+A dryer that waits for the washing says so when it is announced: "Loaded with what comes out of". Its card then shows that the
 time holds only when the washing machine is done and its load has been moved over.
 
-While a machine runs, the card says since when, how far it is and about when it is ready. With a
+While a machine runs, the card says since when and about when it is ready, "at the latest" where more than one program is possible. With a
 [power meter](devices.md#which-program-runs-and-until-when) flexd finds out by itself that it runs and which program it is, and
 names what it can still be instead. A machine that is started by hand and
 [only watched](devices.md#a-machine-that-is-only-watched) has nothing but that on its card.
 
-**Not today** takes the machine out of the plan. flexd switches nothing; whoever stands in front of the machine
-does.
+**Cancel this load** takes it out of the plan. At a machine that is reported to run the same button says **It does not run after all**. flexd switches nothing; whoever stands in front of the
+machine does.
+
+**When flexd does not know, it asks.** The time of a program is up, and nobody has said that it is finished: "Is that so?", with **Yes, finished** and **Still running**. A start was planned, and nobody has said
+that the machine was started: "Did it run?". A load that is too late to be ready in time stays until you give it another program or time, or cancel it, because it is in the way of the next one.
+
+**Times and durations of the typical programs are estimates**, and the card says so. Compare the duration with the one your machine shows.
 
 **Undo** stands at the top for a minute after every press that concerns a machine or an exception. It is refused when somebody else has changed the
 same since. A message that has gone out to other apps stays there.
 
-**"Was that quick?"** When a [power meter](devices.md#let-a-power-meter-find-the-programs) has seen a program and exactly one that you have described can
+**"Does this measured run belong to quick?"** When a [power meter](devices.md#let-a-power-meter-find-the-programs) has seen a program and exactly one that you have described can
 have been it, the card asks. *Yes*, and flexd plans with what the machine really draws. *No*, and it stays a program of its own.
 
 A machine without a name of its own is called what it is: "Dishwasher".
@@ -70,7 +75,7 @@ EMHASS plans by itself in grey, and the price. "As a table" has the same as text
 
 A house with a car, sun or a battery has more here:
 
-- **Now, as planned**: sun, house, battery, grid and price as EMHASS's plan has them for this moment, and what begins next.
+- **The plan for now**: sun, house, battery, grid and price as EMHASS's plan has them for this moment, and what begins next.
   These are no measurements. The battery's charge is that at the end of the running step.
 - **Heating, hot water and other fixed loads**: what EMHASS plans without flexd, for information. Give them names with
   [`fixed_load_names`](emhass.md#which-emhass-does-flexd-talk-to).
@@ -80,7 +85,7 @@ A house with a car, sun or a battery has more here:
 ### Cars
 
 A card says how much a car needs by when, when the plan charges it, what that costs, and whether the goal is
-reached. If not, it says how much will be missing. **Why then?** compares the plan with charging at once.
+reached by plan. If not, it says how much will be missing. **Why then?** compares the plan with charging at once.
 
 - **Cars in evcc** come by themselves when [flexd plans for evcc](evcc.md), with their name, charge and power as evcc
   measured them at the time shown. evcc asks every five minutes. Goal and mode belong to evcc; the card links there. When

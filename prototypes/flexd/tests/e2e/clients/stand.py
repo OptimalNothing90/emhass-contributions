@@ -256,20 +256,20 @@ def scenarios(house: House, client: Client, flexd) -> None:
     say(f"  flexd: dryer set to {house.view_of(DRYER)['start_at']}")
     house.report("cancel", DRYER)
     client.loaded()
-    tap(message("latest_start"), "phone_start_now")
+    tap(message("latest_start"), "phone_i_start")
     shown = message("phone_start_and_tell")
     time.sleep(1)
     known(DRYER, "open")  # asking is not running
     tap(shown, "it_runs")
     known(DRYER, "running")
-    client.tap(shown, words("not_today"))  # an old button does nothing
+    client.tap(shown, words("cancel_load"))  # an old button does nothing
     time.sleep(1)
     known(DRYER, "running")
     time.sleep(70)  # both look once a minute whether something runs
     house.report("done", DRYER)
     message("phone_finished")
     client.loaded()
-    tap(message("latest_start"), "not_today")
+    tap(message("latest_start"), "cancel_load")
     known(DRYER, "cancelled")
 
     say("5. flexd is stopped after the delay was set")

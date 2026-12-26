@@ -263,6 +263,12 @@ class EvccState:
                 return url
         return None
 
+    @property
+    def currency(self) -> str | None:
+        found = self.last.get("currency") if isinstance(self.last, dict) else None
+        is_one = isinstance(found, str) and re.fullmatch(r"[A-Z]{3}", found)
+        return found if is_one else None
+
     async def _read(self, url: str) -> dict:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{url}/api/state")
@@ -620,6 +626,7 @@ class EvccOptimizer:
             "last_request": at and self._actions.devices.iso(at),
             "problem": self.status.get("problem") if asks else None,
             "page": self._evcc.page,
+            "currency": self._evcc.currency,
         }
 
     def _compare_tariffs(self, ts: TimeSeries, edges: list[datetime]) -> None:

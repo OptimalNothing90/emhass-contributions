@@ -9,6 +9,23 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.5.1
+
+**The page says what flexd knows, and no more** ([review](../../audits/2026-12-26-flexd-size-and-plausibility.md)). The states over REST and MQTT are unchanged. Import the files for Home Assistant and Node-RED again for the new
+words and the day beside a time.
+
+- When the time of a program is up, the page asks: "Yes, finished", "Still running", "Finished, still inside". "It did not run" is gone.
+- A load that came too late can be cancelled on the page. It was in the way of the next one.
+- One card has one start, one timer and one end, those of the step the timer can hit. The end of a run is the same on every view, "at the latest" where the meter sees several programs, and there
+  is none where nobody knows it.
+- "Quiet" and "away" say that set timers and running machines go on. The wall tells "start it now" from "flexd has found no time".
+- Clearer buttons: what a press tells flexd, never what a machine does. Typical programs are marked as estimates.
+- Money has its currency: `currency` (`FLEXD_CURRENCY`), or the one evcc names.
+- Fixed: `running` by the id of a run whose time is up means this run, also after half an hour; before, it began a new one.
+- Fixed: the cost of the latest start is that of the program shown.
+- `running` takes `which`: `"this"` load and no other, or a `"new"` one. The files for phones use it, so an old message starts no other load.
+- New fields: `latest_end`, `latest_for_next` and `delayed_start_at` at a need, `usual_ready_by` at a device, `currency` in the status, `kind: no-time` on the wall.
+
 ## 0.5.0 (2026-12-26)
 
 - **Machines are in Home Assistant by themselves** ([guide](docs/clients/home-assistant.md#machines-by-themselves)), over MQTT discovery: buttons, program, times, state. No YAML, and one blueprint

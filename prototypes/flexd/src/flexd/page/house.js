@@ -1,6 +1,6 @@
 // The house itself, as EMHASS plans it: this moment, its own loads, and sun, battery and
 // grid over the next hours.
-import { clock, h, nameOf, number, period, power, state, steps, svg, t, when } from "./page.js";
+import { clock, ending, h, nameOf, perKwh, period, power, state, steps, svg, t, when } from "./page.js";
 
 // A house with machines only needs none of this.
 export const isMore = () => {
@@ -17,6 +17,7 @@ export function moment() {
   const { house } = state.status;
   if (!house || !isMore()) return null;
   const item = (name, value, more) => h("div", {}, h("dt", {}, t(name)), h("dd", {}, value, more && h("span.quiet", {}, ` ${more}`)));
+  const running = state.devices.filter(({ need }) => need?.state === "running");
   const charge = house.charge.map((c) => t("charge_at", c.pct, clock(c.at))).join("; ");
   return h("section.card", { "aria-labelledby": "moment" }, h("h2", { id: "moment" }, t("moment")),
     h("dl.now", {},
@@ -24,9 +25,9 @@ export function moment() {
       "house_w" in house && item("flow_house", power(house.house_w)),
       "battery_w" in house && item("flow_battery", signed("battery", house.battery_w), charge),
       "grid_w" in house && item("flow_grid", signed("grid", house.grid_w)),
-      house.price !== null && item("price", number(house.price, 3))),
-    ...state.devices.filter(({ need }) => need?.state === "running").map(({ id, need }) =>
-      h("p", {}, need.ready_at ? t("runs", nameOf(id), when(need.start_at), when(need.ready_at)) : `${nameOf(id)}: ${t("runs_since", when(need.start_at))}`)),
+      house.price !== null && item("price", perKwh(house.price))),
+    running.length > 0 && h("h3", {}, t("reported")),
+    ...running.map(({ id, need }) => h("p", {}, t("runs", nameOf(id), when(need.start_at), ending(need, "end_unknown")))),
     house.next && h("p", {}, `${t("next")}: ${when(house.next.at)} ${loadName(house.next)}`));
 }
 
@@ -115,10 +116,10 @@ export function flowTable(hourly, hour) {
   const pct = (points, until) => points.findLast((p) => Date.parse(p.at) <= until)?.pct;
   const cell = (value, show) => h("td", {}, value === null || value === undefined ? "" : show(value));
   return [
-    ["when", ...names.map((name) => `flow_${name}`), ...charge.map(() => "battery_charge"), "price"],
+    ["when", ...names.map((name) => `flow_${name}`), ...charge.map((_, k) => t("battery_charge") + (charge.length > 1 ? ` ${k + 1}` : "")), "price"],
     hourly.hours.map(([a, b], i) => h("tr", {}, h("td", {}, `${hour(a)} - ${hour(b)}`),
       ...names.map((name) => cell(hourly[name][i], (watts) => signed(name, watts))),
       ...charge.map((points) => cell(pct(points, b), (value) => `${value} %`)),
-      cell(hourly.price[i], (value) => number(value, 3)))),
+      cell(hourly.price[i], perKwh))),
   ];
 }

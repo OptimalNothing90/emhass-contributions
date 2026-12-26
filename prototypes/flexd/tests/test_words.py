@@ -67,8 +67,8 @@ def test_washing_is_done(tmp_path, language, expected):
 @pytest.mark.parametrize(
     "language, expected",
     [
-        (ENGLISH, ("washer", "towels should be done since 10:30. Next: dryer.", ["Moved over", "Taken out", "In 20 min"])),
-        (GERMAN, ("Waschmaschine", "towels: müsste fertig sein seit 10:30 Uhr. Danach: Trockner.", ["Umgeladen", "Ausgeräumt", "In 20 min"])),
+        (ENGLISH, ("washer", "towels should be done since 10:30. Next: dryer.", ["Moved over, I have started dryer", "Taken out", "In 20 min"])),
+        (GERMAN, ("Waschmaschine", "towels: müsste fertig sein seit 10:30 Uhr. Danach: Trockner.", ["Umgeladen, Trockner gestartet", "Ausgeräumt", "In 20 min"])),
     ],
 )  # fmt: skip
 def test_washing_and_then_the_dryer(tmp_path, language, expected):
@@ -80,9 +80,9 @@ def test_washing_and_then_the_dryer(tmp_path, language, expected):
 @pytest.mark.parametrize(
     "language, program, expected",
     [
-        (ENGLISH, "quick", ("dishes", "Please start it now (plates, quick).", ["It runs", "Not today"])),
-        (GERMAN, "quick", ("Geschirrspüler", "Bitte jetzt starten (plates, Kurz).", ["Läuft jetzt", "Heute nicht"])),
-        (GERMAN, "eco", ("Geschirrspüler", "Bitte jetzt starten (plates, eco).", ["Läuft jetzt", "Heute nicht"])),
+        (ENGLISH, "quick", ("dishes", "Please start it now (plates, quick).", ["It runs already, I started it", "Cancel this load"])),
+        (GERMAN, "quick", ("Geschirrspüler", "Bitte jetzt starten (plates, Kurz).", ["Läuft schon, habe ich gestartet", "Diese Ladung streichen"])),
+        (GERMAN, "eco", ("Geschirrspüler", "Bitte jetzt starten (plates, eco).", ["Läuft schon, habe ich gestartet", "Diese Ladung streichen"])),
     ],
 )  # fmt: skip
 def test_start_it_now(tmp_path, language, program, expected):
@@ -95,8 +95,8 @@ def test_start_it_now(tmp_path, language, program, expected):
 @pytest.mark.parametrize(
     "language, text",
     [
-        (ENGLISH, "flexd found no time while you were there. Please start it yourself, at the latest at Tue 02:30."),
-        (GERMAN, "flexd hat keine Zeit gefunden, solange du da warst. Bitte starte selbst, spätestens Di 02:30 Uhr."),
+        (ENGLISH, "flexd has found no time for it. Please decide yourself when it starts, at the latest Tue 02:30."),
+        (GERMAN, "flexd hat keine Zeit dafür gefunden. Bitte entscheide selbst, wann es startet, spätestens Di 02:30 Uhr."),
     ],
 )  # fmt: skip
 def test_no_time(tmp_path, language, text):
@@ -164,7 +164,7 @@ def test_the_setting(tmp_path):
 
 def test_every_answer_has_words():
     for words in map(Words, TEXT):
-        assert all(words(*said) for said in ANSWERS.values())
+        assert all(words(*said, "") for said in ANSWERS.values())
 
 
 # -- the files that people copy ------------------------------------------------------------
@@ -203,8 +203,8 @@ def test_a_day_of_the_week(tmp_path):
 
 def test_what_a_car_gets_later():
     """A text of the page that has nothing to do with messages."""
-    assert TEXT["en"]["later"].startswith("Another {0} follow")
-    assert TEXT["de"]["later"].startswith("Weitere {0} folgen")
+    assert TEXT["en"]["later"].startswith("Another {0} are needed")
+    assert TEXT["de"]["later"].startswith("Weitere {0} sind")
 
 
 def test_the_page_waits_for_its_texts(browser, tmp_path):  # noqa: F811

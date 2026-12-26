@@ -569,14 +569,14 @@ def test_the_page_asks_once(browser, tmp_path, answer, name):  # noqa: F811
     house.now = now
     with visit(browser, house, language="de") as page:
         washer = card(page, "Waschmaschine")
-        washer.get_by_text("War das „kurz“?").wait_for()
+        washer.get_by_text("Gehört dieser gemessene Lauf zu „kurz“?").wait_for()
         # what it can still be is the long one, and not a second name of the same
         assert "(kurz)" not in washer.inner_text()
         assert washer.get_by_text("Nach dem Stromzähler ist es").count() == 0
         assert not re.search(r"\d+min-\d+wh", page.locator("main").inner_text())
         page.locator(f"#washer-{answer}").click()
         page.get_by_text("Gespeichert.").wait_for()
-        washer.get_by_text("War das").wait_for(state="detached")
+        washer.get_by_text("Gehört dieser").wait_for(state="detached")
         (learned,) = house.actions.list_devices()[0]["learned"]
         assert learned["id"] == name if name else learned["id"] != "kurz"
 
@@ -793,15 +793,15 @@ def test_the_family_view(browser, tmp_path, width):  # noqa: F811
     key = key_of(house, "family")["key"]
     with visit(browser, house, language="de", width=width, at=f"#key={key}") as page:
         washer = card(page, "Waschmaschine")
-        washer.get_by_role("button", name="Ist beladen").click()
+        washer.get_by_role("button", name="Beladen, Zeit wähle ich selbst").click()
         washer.get_by_text("Bester Start").wait_for()
         # neither prices nor settings
         assert page.locator("nav a").count() == 0
         for word in ("Warum dann", "Andere Zeiten", "kostet", "Preis", "EMHASS"):
             assert page.locator("main").get_by_text(word).count() == 0, word
         page.get_by_role("button", name="Rückgängig").click()
-        page.get_by_text("Es ist wieder wie vorher").wait_for()
-        washer.get_by_text("nicht beladen").wait_for()
+        page.get_by_text("In flexd zurückgenommen").wait_for()
+        washer.get_by_text("nichts gemeldet").wait_for()
         assert house.view_of("washer") is None
         assert page.evaluate("document.documentElement.scrollWidth") <= width
 
@@ -820,7 +820,11 @@ def test_what_ends_a_run_stands_apart(browser, tmp_path):  # noqa: F811
             if b.is_visible()
         }
         assert all(box["height"] >= 48 for box in boxes.values())
-        ends = {k: b for k, b in boxes.items() if k.endswith("not_today")}
+        ends = {
+            k: b
+            for k, b in boxes.items()
+            if k.endswith(("cancel_load", "wrong_report"))
+        }
         assert len(ends) == 3
         for name, a in ends.items():
             for other, b in boxes.items():
@@ -845,10 +849,10 @@ def test_no_english_on_the_german_page(browser, tmp_path):  # noqa: F811
         planned(house)
         key = key_of(house, view)["key"]
         with visit(browser, house, language="de", at=f"#key={key}") as page:
-            page.get_by_text("flexd findet gerade keine Zeit").first.wait_for()
+            page.get_by_text("Bevor du selbst startest").first.wait_for()
             assert not page.get_by_text(reason).first.is_visible()
             page.locator("#washer-loaded").click()
-            page.get_by_text("Das ging nicht").wait_for()
+            page.get_by_text("Das geht im Moment nicht").wait_for()
             assert not page.get_by_text("max_demands").first.is_visible()
             for place in ("house", "machines", "health") if view == "house" else ():
                 page.evaluate(f"location.hash = '#key={key}&view={place}'")

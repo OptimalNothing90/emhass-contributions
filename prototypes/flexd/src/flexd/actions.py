@@ -116,7 +116,9 @@ class Actions:
         default_ttl_s: int = 3600,
         clock: Callable[[], datetime] = utcnow,
         links: Links | None = None,
+        currency: str | None = None,
     ):
+        self._currency = currency
         self.links = links or Links(None)
         self._presses: dict[str, tuple[datetime, dict]] = {}
         self._saying = threading.RLock()  # before those of the meters and the devices
@@ -457,9 +459,11 @@ class Actions:
         found = self.devices.find(need, now)
         answer = self.devices.describe(found, now)
         if delay_step_min and answer["start_at"]:
-            answer["delay_min"] = self._delay_min(
-                found, answer["start_at"], delay_step_min, now
-            )
+            delay = self._delay_min(found, answer["start_at"], delay_step_min, now)
+            answer["delay_min"] = delay
+            # when it starts with that, which is not quite the best start
+            later = None if delay is None else now + timedelta(minutes=delay)
+            answer["delayed_start_at"] = self.devices.iso(later)
         return answer
 
     def _delay_min(
@@ -480,13 +484,20 @@ class Actions:
             if watts > 0
         ]
 
-    def _costs(self, need: ProgramNeed, shown: str | None, now: datetime) -> dict:
+    def _costs(
+        self,
+        need: ProgramNeed,
+        shown: str | None,
+        now: datetime,
+        latest: str | None = None,
+    ) -> dict:
         if need.state not in (State.OPEN, State.SET) or not self.view.usable(now):
             return {}
         return run_costs(
             need,
             start=self.scheduler.planner.schedule.start_of(need.id),
             shown=shown,
+            latest=latest,
             records=self.view.records(),
             step=self.view.timestep,
             now=now,
@@ -497,7 +508,8 @@ class Actions:
         now = self.clock()
         found = self.devices.find(need, now)
         answer = self.devices.describe(found, now)
-        costs = self._costs(found, answer["start_at"], now)
+        latest = (answer["programs"] or [answer])[0]["latest_start"]  # as it is shown
+        costs = self._costs(found, answer["start_at"], now, latest)
         if "same_cost" in costs:
             same = costs["same_cost"].items()
             costs["same_cost"] = {name: self.devices.iso(t) for name, t in same}
@@ -891,6 +903,7 @@ class Actions:
         name: str | None = None,
         power_w: float | None = None,
         duration_min: float | None = None,
+        which: str | None = None,
     ) -> dict:
         """`power_w` and `duration_min`: for a machine nobody has described."""
         now = self.clock()
@@ -899,6 +912,7 @@ class Actions:
             size = {"power_w": power_w, "duration_min": duration_min}
             self.devices.take_in(need, name=name, program=program, now=now, **size)
         said = {"source": source, "started_at": since, "program": program}
+        said["which"] = which
         try:
             return self._report(self.devices.running, need, **said)
         except Unknown as exc:
@@ -1241,6 +1255,7 @@ class Actions:
         return {
             "now": iso(now),
             "timezone": self.devices.timezone,
+            "currency": self._currency or (evcc and evcc["currency"]),
             "state": state,
             "emhass": emhass,
             "problem": problem(wrong, cycle, evcc),

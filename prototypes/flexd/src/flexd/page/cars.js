@@ -1,5 +1,5 @@
 // The cars: a card for each, and a form for those that evcc does not know.
-import { addressOf, api, change, clock, costTable, draw, field, h, kwh, money, nameOf, number, period, power, say, state, t, technical, view, when } from "./page.js";
+import { addressOf, api, change, clock, costTable, draw, field, h, kwh, money, nameOf, number, perKwh, period, power, say, state, t, technical, view, when } from "./page.js";
 
 const LOST = 0.1; // of what a car draws, about a tenth does not reach its battery
 let draft = null; // what the form holds; null: it is closed
@@ -41,7 +41,7 @@ function card(car) {
     blocks.length > 0 && h("p", {}, plan.costs.planned
       ? t("energy_cost", kwh(plan.energy_wh), money(plan.costs.planned.cost)) : kwh(plan.energy_wh)),
     goal && plan && enough(car),
-    plan?.costs.planned && why(car, plan.costs),
+    plan?.costs.planned && why(car, plan),
     car.source === "evcc" ? inEvcc() : car.editable
       ? h("div", {}, h("p.quiet", {}, t("not_seen")),
           h("div.row", {}, h("button", { id: id("change"), onclick: () => openForm(car) }, t("edit"))),
@@ -61,11 +61,11 @@ const inEvcc = () => {
 };
 
 // two rows of the same energy: when it is planned, and when it would begin now
-const why = (car, costs) =>
+const why = (car, { costs, energy_wh: wh }) =>
   h("details", { id: `${car.id}-why`, "data-about": car.id }, h("summary", { id: `${car.id}-why-open` }, t("why")),
-    costTable("price_kwh", costs, [["planned", "as_planned"], ["at_once", "start_now"]].map(([name, text]) =>
-      [name, text, costs[name] && number(costs[name].price, 3)])),
-    h("p", {}, t("mean_price", number(costs.mean_price, 3))));
+    costTable("price_kwh", costs, [["planned", "as_planned"], ["at_once", "start_earliest"]].map(([name, text]) =>
+      [name, text, costs[name] && perKwh((1000 * costs[name].cost) / wh)])),
+    h("p", {}, t("mean_price", money(costs.mean_price, 3))));
 
 // -- the form ----------------------------------------------------------------------------
 export function openForm(car) {

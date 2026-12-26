@@ -175,7 +175,10 @@ def timeline(
             lasts = timedelta(minutes=need["requirement"]["duration_min"])
             steps = [(start, start + lasts, need["requirement"]["mean_w"])]
             name = names.get(need["device"], need["device"])
-            add("machine", need["device"], name, steps)
+            # what is drawn begins now at the earliest, and may go on for longer
+            more = {"since": need["start_at"], "latest_end": need["latest_end"]}
+            more["no_end"] = need["requirement"]["origin"] == "unknown"
+            add("machine", need["device"], name, steps, **more)
     for n, name in enumerate(fixed_loads if view.usable(now) else []):
         steps = view.column(f"P_deferrable{n}", now)
         # the number is for whoever has to translate the name

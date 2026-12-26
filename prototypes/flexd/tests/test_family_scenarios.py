@@ -36,8 +36,8 @@ def test_the_dishes_for_breakfast(browser, tmp_path):  # noqa: F811
     key = key_of(house, "family")["key"]
     with visit(browser, house, width=390, at=f"#key={key}") as page:
         dishes = card(page, "Dishwasher")
-        dishes.get_by_role("button", name="Loaded, I follow flexd").click()
-        said = dishes.get_by_text(re.compile(r"Set its timer: ready in \d+ h"))
+        dishes.get_by_role("button", name="Loaded, use flexd's time").click()
+        said = dishes.get_by_text(re.compile(r"Set its timer now: ready in \d+ h"))
         said.wait_for()
     need = house.view_of("dishwasher")
     assert need["state"] == "set" and need["ready_at"] <= "2026-07-06T07:00"

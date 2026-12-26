@@ -81,8 +81,12 @@ async def test_from_a_new_machine_to_nothing_left(tmp_path):
     await bridge.publish_plan()
     said = config(broker)
     assert said["device"]["name"] == "Bread maker"
-    assert said["components"]["program"]["options"] == ["white", "dough", "Any program"]
-    assert panel(broker)["state"] == "not loaded"
+    assert said["components"]["program"]["options"] == [
+        "white",
+        "dough",
+        "flexd chooses the program",
+    ]
+    assert panel(broker)["state"] == "nothing reported"
     await press(bridge, broker, "program", payload="dough")
     assert panel(broker)["next_program"] == "dough"
     await press(bridge, broker, "loaded")
@@ -164,7 +168,7 @@ async def test_in_german(tmp_path):
     assert said["device"]["name"] == said["device"]["model"] == "Waschmaschine"
     assert (names["loaded"], names["start-now"]) == ("Beladen", "Jetzt starten")
     options = said["components"]["program"]["options"]
-    assert options == ["eco", "Baumwolle", "Kurz", "Beliebiges Programm"]
+    assert options == ["eco", "Baumwolle", "Kurz", "Programm wählt flexd"]
     await press(bridge, broker, "program", "washer", "Kurz")
     await press(bridge, broker, "loaded", "washer")
     assert house.view_of("washer")["program"] == "quick"

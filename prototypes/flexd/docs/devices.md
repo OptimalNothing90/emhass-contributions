@@ -170,7 +170,7 @@ The short way, with an answer for every example: [Any automation](clients/any-au
 | Somebody has taken a time, for example as the machine's own delay | `POST /api/v1/needs/dishwasher/set` with `{"start": "02:15"}`, `"suggested"` or `"now"`. `program` when it is another one than suggested |
 | It runs | `POST /api/v1/needs/dishwasher/running` with `{"source": "agent"}`, optionally `started_at`, and `program` when it is another one. Under `devices/` also with `name`, `power_w` and `duration_min`, for [a machine flexd does not know](clients/any-automation.md#a-machine-flexd-does-not-know) |
 | It has finished | `POST /api/v1/needs/dishwasher/done` |
-| Not today | `POST /api/v1/needs/dishwasher/cancel` |
+| The load shall not run after all | `POST /api/v1/needs/dishwasher/cancel` |
 | Why this time | `GET /api/v1/devices/dishwasher/explain`: what one run costs then, now, at the last moment and at each full hour, how much of it is your own sun, between which starts it makes no difference (`same_cost`), and the limits it is under |
 | Another time | `GET /api/v1/devices/dishwasher/choices`: up to three other starts, now, and the best one with up to three other programs flexd may choose, each with what it costs more and which other machines would move. EMHASS plans the house anew for each, which takes some seconds |
 | Overview | `GET /api/v1/devices`, `GET /api/v1/needs` (`?ended=true` adds the last seven days) |
@@ -191,6 +191,8 @@ are ISO 8601 with an offset, or `HH:MM` for the next occurrence. The answer alwa
   itself, also while EMHASS is down. It is an upper bound and not a reservation: two machines can have the
   same one.
 - `misses_ready_by` says that a time that was taken, or a late start, ends after `ready_by`.
+- `running` with `"which": "this"` means the load with this id and no other, and is refused when it is over; `"new"` means one flexd does not know about. Without it a report counts for
+  what the machine has to do with now.
 - `estimate` is true when the program has no profile of this machine.
 - A time that the spring clock change skips is refused with `422`. In autumn the next occurrence counts.
 
@@ -247,7 +249,7 @@ Three loads on a Saturday and one machine: announce each one, the later ones wit
 
 | What you do | Call | What it saves |
 |---|---|---|
-| "Loaded, I follow flexd" | `announce` with `"take": true` | The first time flexd finds is taken; no second press. At the step your timer has, see below |
+| "Loaded, use flexd's time" | `announce` with `"take": true` | The first time flexd finds is taken; no second press. At the step your timer has, see below |
 | Wash, then dry | `announce` with `"then": "dryer"` | Both machines in one press |
 | A load that waited is in | `POST /api/v1/needs/<id>/loaded`; with `"moved_over": true` what was in there goes on in the dryer | One press for the way from machine to machine |
 | Moved over | `running` for the dryer | The washing machine is empty and done as well |
