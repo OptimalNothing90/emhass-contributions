@@ -11,11 +11,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from flexd import __version__, journal
 from flexd.actions import Actions
-from flexd.errors import Refused
+from flexd.errors import Invalid, Refused
 from flexd.household import REMIND_MIN
 from flexd.links import View
 from flexd.models import ID_PATTERN, MAX_POWER_W, Demand
 from flexd.needs import MAX_DURATION_MIN
+from flexd.transports import loxone
 from flexd.transports.simple_api import create_simple_router
 
 SOURCE = Field(pattern=ID_PATTERN)
@@ -319,6 +320,28 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     def device_running(device: str, body: RunningHere):
         """It runs, also without an announcement, and also a machine flexd does not know."""
         return actions.running(device, **body.model_dump())
+
+    @app.get("/api/v1/devices/{device}/loxone/{kind}.xml")
+    def loxone_file(
+        device: str,
+        kind: Literal["read", "press"],
+        request: Request,
+        address: str | None = None,
+        with_token: bool = False,
+    ):
+        """A template for Loxone Config: `read` for its values, `press` for its buttons.
+        `address`: that of flexd as the Miniserver reaches it, this one when left out.
+        `with_token`: the token this request came with goes into the file."""
+        token = request.scope.get("flexd.token") if with_token else None
+        if with_token and not token:
+            raise Invalid(
+                "with_token takes the token this request came with; it has none"
+            )
+        where = address or str(request.base_url)
+        text = loxone.template(actions, device, kind, where, token)
+        name = f"{'VI' if kind == 'read' else 'VO'}_flexd_{device}.xml"
+        kept = {"Content-Disposition": f'attachment; filename="{name}"'}
+        return Response(text, media_type="application/xml", headers=kept)
 
     @app.get("/api/v1/devices/{device}/explain")
     def explain(device: str):

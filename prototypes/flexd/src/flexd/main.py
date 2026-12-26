@@ -180,6 +180,7 @@ class Flexd:
                 exceptions=Exceptions(cfg.data_dir / "exceptions.json"),
                 language=cfg.language,
                 choices_path=cfg.data_dir / "next_programs.json",
+                numbers_path=cfg.data_dir / "program_numbers.json",
             ),
             settings=settings(cfg),
             meters_path=cfg.data_dir / "meters.json",

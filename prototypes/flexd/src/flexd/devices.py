@@ -106,10 +106,20 @@ class TemplateRunWithdrawn(Conflict):
 
 
 _FILE = TypeAdapter(dict[str, str])
+_NUMBERS = TypeAdapter(dict[str, dict[str, int]])
 
 
 ASKS = "question"  # the source of a need that is in no registry
 SAY_BOTH = "to report a machine flexd does not know, say power_w and duration_min"
+
+
+def _numbers(raw: object) -> dict[str, dict[str, int]]:
+    """device -> program -> its number; ValueError when two have the same."""
+    found = _NUMBERS.validate_python(raw)
+    for known in found.values():
+        if len({*known.values()}) < len(known) or min(known.values(), default=1) < 1:
+            raise ValueError("two programs with one number")
+    return found
 
 
 def _said(ready_by: str | None, not_before: str | None) -> list[str]:
@@ -236,6 +246,7 @@ class DeviceManager:
         exceptions: Exceptions | None = None,
         language: Language = "en",
         choices_path: Path | None = None,
+        numbers_path: Path | None = None,
     ):
         self.words = Words(language)
         self._exceptions = exceptions or Exceptions(None)
@@ -243,6 +254,17 @@ class DeviceManager:
         self.loads: Callable[[datetime], list[tuple]] = lambda now: []
         # until when the plan in force may be acted on, None when it may not be
         self.plan_holds: Callable[[datetime], datetime | None] = lambda now: None
+        self._numbers_path = numbers_path  # of programs, see program_numbers()
+        self._numbers: dict[str, dict[str, int]] = {}
+        if numbers_path is not None and numbers_path.exists():
+            found = read_json(numbers_path, _numbers)
+            if found is None:
+                # Nobody knows any more which number was which. None of them may mean
+                # another program now, so all new ones are far away, also after the next
+                # time; the entry without a name says from where on.
+                days = (datetime.now(UTC) - datetime(2026, 1, 1, tzinfo=UTC)).days
+                found = {"": {"": 1000 * (days + 1) + 1}}
+            self._numbers = found
         self._choices_path = choices_path
         self._choices: dict[str, str] = (
             choices_path and read_json(choices_path, _FILE.validate_python)
@@ -458,14 +480,12 @@ class DeviceManager:
         groups = self.learned.of(d.id)  # once: somebody may name one meanwhile
         programs = self._programs(d, groups)
         any_programs = [p.id for p in self._any_programs(d, groups)]
-        # a program of the machine that has this name counts as itself
-        offers_any = len(any_programs) > 1 and ANY not in programs
         return {
             "id": d.id,
             "name": self._name(d),
             "programs": list(programs),
             # what somebody can choose from
-            "choices": [*programs, *([ANY] if offers_any else [])],
+            "choices": self._choices_of(d, groups),
             "default_program": d.default_program,
             # what is announced without a program
             "next_program": self._next_program(d) or d.default_program,
@@ -494,6 +514,16 @@ class DeviceManager:
             "version": version_of(d),
             "safety": d.safety,
         }
+
+    def _choices_of(
+        self, d: DeviceDefinition, groups: list[Group] | None = None
+    ) -> list[str]:
+        groups = self.learned.of(d.id) if groups is None else groups
+        names = [*self._programs(d, groups)]
+        # a program of the machine that has this name counts as itself
+        if len(self._any_programs(d, groups)) > 1 and ANY not in names:
+            names.append(ANY)
+        return names
 
     @staticmethod
     def _question(d: DeviceDefinition, groups: list[Group]) -> dict | None:
@@ -688,6 +718,39 @@ class DeviceManager:
         if choices != self._choices and self._choices_path is not None:
             write_json(self._choices_path, choices)
         self._choices = choices
+
+    def numbered(self, device_id: str) -> dict[int, str]:
+        """number -> program, for clients that know nothing but numbers. A program keeps its
+        number for good: whatever is added gets the next one, and that of one that is gone is
+        not used again, not even when the machine is removed and comes back."""
+        with self._lock:
+            names = self._choices_of(self._device(device_id))
+            known = self._numbers.get(device_id, {})
+            if new := [name for name in names if name not in known]:
+                begins = self._numbers.get("", {}).get("", 1)
+                first = max(known.values(), default=begins - 1) + 1
+                known = known | {name: i for i, name in enumerate(new, first)}
+                numbers = self._numbers | {device_id: known}
+                if self._numbers_path is not None:
+                    write_json(self._numbers_path, numbers)
+                self._numbers = numbers
+            return dict(sorted((known[name], name) for name in names))
+
+    def number_of(self, device_id: str, program: str | None) -> int:
+        """None: the one that is announced without a program. 0: there is none."""
+        defn = self._device(device_id)
+        name = program or self._next_program(defn) or defn.default_program
+        with self._lock:  # also one that runs, and the machine has it no more
+            self.numbered(device_id)
+            return self._numbers.get(device_id, {}).get(name, 0)
+
+    def program_of(self, device_id: str, number: int) -> str | None:
+        """None for 0; what a radio button gives when nothing is chosen."""
+        named = self.numbered(device_id)
+        if number and number not in named:
+            known = ", ".join(f"{n} = {name}" for n, name in named.items())
+            raise Invalid(f"{device_id} has no program {number}; it has {known}")
+        return named.get(number)
 
     def choose(self, device_id: str, program: str, *, source: str, now: datetime):
         """For somebody whose button says "loaded" and no more: the program of the load that
@@ -1721,7 +1784,8 @@ class DeviceManager:
         stays as it is."""
         with self._changing(now):
             need = self._that_ran(target, now)
-            if if_running and not (need.state is State.RUNNING or need.ended_by_clock):
+            ran = need.ended_by_clock and not need.execution_unknown
+            if if_running and not (need.state is State.RUNNING or ran):
                 return need
             if need.state is State.CANCELLED:
                 raise Conflict(f"{need.id} is cancelled")

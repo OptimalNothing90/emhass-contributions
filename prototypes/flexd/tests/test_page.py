@@ -1,6 +1,7 @@
 """The page at `/`: its files here, the way of a person through it in a real browser. The
 browser tests need `pip install -e ".[browser]"` and an installed Chrome or Edge."""
 
+from pathlib import Path
 import os
 import re
 from contextlib import contextmanager
@@ -322,6 +323,20 @@ def test_a_machine_that_was_only_reported_can_be_kept(browser, tmp_path):
         page.get_by_role("heading", name="Pool pump").wait_for()
     (pump,) = [d for d in house.actions.list_devices() if d["id"] == "pump"]
     assert not pump["on_trial"] and pump["definition"]["name"] == "Pool pump"
+
+
+def test_the_files_for_loxone(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    with visit(browser, house) as page:
+        page.get_by_role("link", name="Machines").click()
+        page.locator("#washer-loxone-open").click()
+        assert page.locator("#washer-lx-token").count() == 0  # there is none
+        page.locator("#washer-lx-address").fill("http://10.0.0.2:8321")
+        for button, name in (("values", "VI"), ("buttons", "VO")):
+            with page.expect_download() as got:
+                page.get_by_role("button", name=f"File with the {button}").click()
+            assert got.value.suggested_filename == f"{name}_flexd_washer.xml"
+            assert "http://10.0.0.2:8321" in Path(got.value.path()).read_text("utf-8")
 
 
 def test_names_are_text(browser, tmp_path):

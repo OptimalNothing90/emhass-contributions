@@ -150,6 +150,11 @@ NOTES = {
         "best to start a machine, which registers nothing, and report that it runs, also a "
         "machine flexd does not know. One guide whose examples a test runs. For flexd 0.5.0."
     ),
+    "C2": (
+        "Two templates per machine for Loxone Config, values and buttons, written by flexd; "
+        "programs as numbers that stay. The import into a real Loxone Config is left to the "
+        "owner. For flexd 0.5.0."
+    ),
 }
 
 

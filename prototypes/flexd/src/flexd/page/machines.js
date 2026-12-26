@@ -1,6 +1,6 @@
 // The machines of the house: the list, and one form to add or change one.
 import { freeId, openForm, slug } from "./cars.js";
-import { api, called, change, draw, field, h, kwh, nameOf, press, span, state, t } from "./page.js";
+import { api, called, change, download, draw, field, h, kwh, nameOf, press, span, state, stored, t } from "./page.js";
 
 let types = {}; // kind -> the definition it brings
 let draft = null; // what the form holds; null: the list is shown
@@ -35,10 +35,25 @@ function card(device) {
     device.learned.length > 0 && h("h3", {}, t("seen_programs"),
       h("datalist", { id: `${id}-programs` }, ...d.programs.map((p) => h("option", { value: p.id })))),
     ...device.learned.map((g) => seen(device, g)),
+    loxone(device),
     device.origin === "file"
       ? h("p.quiet", {}, t("from_file"))
       : h("div.row", {}, h("button", { id: `${id}-edit`, onclick: () => edit(device) }, t("edit"))),
     device.origin !== "file" && h("div.row.apart", {}, h("button", { id: `${id}-remove`, onclick: remove }, t("remove"))));
+}
+
+// two files for Loxone Config, with the address the Miniserver uses
+function loxone({ id }) {
+  const address = h("input", { id: `${id}-lx-address`, "data-of": id, value: new URL(".", location.href).href.replace(/\/$/, ""), type: "url" });
+  const withToken = h("input", { id: `${id}-lx-token`, "data-of": id, type: "checkbox" });
+  const get = (kind) => () => {
+    const wanted = new URLSearchParams({ address: address.value, ...(withToken.checked && { with_token: true }) });
+    change(() => download(`devices/${id}/loxone/${kind}.xml?${wanted}`, `${kind === "read" ? "VI" : "VO"}_flexd_${id}.xml`), t("saved"));
+  };
+  return h("details", { id: `${id}-loxone`, "data-about": "loxone" }, h("summary", { id: `${id}-loxone-open` }, "Loxone"),
+    h("p.quiet", {}, t("lx_why")), field(t("lx_address"), address),
+    stored("flexd-token") && h("label.check", {}, withToken, t("lx_token")),
+    h("div.row", {}, h("button", { id: `${id}-lx-read`, onclick: get("read") }, t("lx_read")), h("button", { id: `${id}-lx-press`, onclick: get("press") }, t("lx_press"))));
 }
 
 // a program the power meter has seen; the name decides which program it counts for

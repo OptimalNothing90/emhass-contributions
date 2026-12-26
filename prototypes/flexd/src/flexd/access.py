@@ -167,6 +167,7 @@ class AccessGuard:
         if given is None:
             given = ""
         elif self._token and hmac.compare_digest(given.encode(), self._token):
+            scope["flexd.token"] = given
             return None
         if given.startswith(PREFIX):
             view = self._links.view_of(given)

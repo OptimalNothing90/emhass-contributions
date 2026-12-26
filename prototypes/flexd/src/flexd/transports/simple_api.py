@@ -1,7 +1,5 @@
 """One plain value per URL, for clients like Loxone that cannot read JSON."""
 
-from datetime import datetime
-
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
@@ -9,7 +7,9 @@ from flexd.actions import Actions
 from flexd.cars import BY_HAND
 from flexd.household import REMIND_MIN
 from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, MAX_TTL_S
-from flexd.needs import JUST_NOW, MAX_DURATION_MIN
+from flexd.localtime import minutes_left
+from flexd.needs import LIVE, MAX_DURATION_MIN
+from flexd.transports import loxone
 
 MAX_HOURS = MAX_TTL_S / 3600
 
@@ -106,6 +106,7 @@ def create_simple_router(actions: Actions) -> APIRouter:
         another: bool = False,
         then: str | None = None,
         take: bool = False,
+        loaded: bool = False,
     ):
         _, new = actions.announce(
             device,
@@ -119,6 +120,7 @@ def create_simple_router(actions: Actions) -> APIRouter:
             another=another,
             then=then,
             take=take,
+            loaded=loaded,
         )
         return PlainTextResponse("1", 201 if new else 200)
 
@@ -155,14 +157,33 @@ def create_simple_router(actions: Actions) -> APIRouter:
         return "late" if run["misses_ready_by"] else "1"
 
     @router.post("/devices/{device}/power")
-    def power(device: str, watts: float = _number(ge=0, le=MAX_POWER_W)):
+    def power(
+        device: str,
+        watts: float | None = _number(ge=0, le=MAX_POWER_W),
+        kw: float | None = _number(ge=0, le=MAX_POWER_W / 1000),
+    ):
         """What the machine draws now, as often as its meter says it."""
-        actions.reading(device, watts)
+        if (watts is None) == (kw is None):
+            raise HTTPException(status_code=400, detail="watts or kw required")
+        actions.reading(device, 1000 * kw if watts is None else watts)
+        return "1"
+
+    @router.post("/devices/{device}/program")
+    def choose(
+        device: str, number: float | None = _number(ge=0), program: str | None = None
+    ):
+        """The program of the load that waits and of the next one, by its name or by its
+        number; 0 is none and changes nothing."""
+        if (number is None) == (not program) or number and number % 1:
+            raise HTTPException(400, detail="a whole number or a program required")
+        program = program or actions.devices.program_of(device, int(number))
+        if program:
+            actions.choose(device, program, source=BY_HAND)
         return "1"
 
     @router.post("/devices/{device}/done")
-    def device_done(device: str):
-        actions.done(device)
+    def device_done(device: str, if_running: bool = False):
+        actions.done(device, if_running=if_running)
         return "1"
 
     @router.post("/devices/{device}/taken-out")
@@ -201,6 +222,21 @@ def create_simple_router(actions: Actions) -> APIRouter:
             return "-1" if said["delay_min"] is None else str(said["delay_min"])
         return one_of(said, value)
 
+    @router.get("/devices/{device}/values")
+    def values(device: str):
+        """All that is a number, one per line, for one request: "start_now=0". A machine flexd
+        does not know has nothing to say, and that is no error."""
+        need, number, is_full = {}, 0, False
+        with actions.devices.held():  # all of it from one moment
+            now = actions.clock()
+            if actions.devices.knows(device):
+                need = actions.devices.newest(device, now) or {}
+                name = need["program"] if need.get("state") in LIVE else None
+                number = actions.devices.number_of(device, name)
+                is_full = device in actions.devices.full(now)
+        said = loxone.values(need, number, is_full, now)
+        return "".join(f"{name}={value}\n" for name, value in said.items())
+
     @router.get("/devices/{device}/to_empty")
     def to_empty(device: str):
         return "1" if device in actions.devices.full(actions.clock()) else "0"
@@ -217,15 +253,7 @@ def create_simple_router(actions: Actions) -> APIRouter:
             at = need.get(name)
             if name == value:
                 return at or "-"
-            if at is None:
-                return "-1"
-            left = (datetime.fromisoformat(at) - actions.clock()).total_seconds()
-            # the minute that has just begun is 0, "now", and not passed
-            return (
-                str(max(0, int(left // 60)))
-                if left > -JUST_NOW.total_seconds()
-                else "-1"
-            )
+            return str(minutes_left(at, actions.clock()))
         if value == "state":
             return need.get("state") or "none"
         if value == "start_now":

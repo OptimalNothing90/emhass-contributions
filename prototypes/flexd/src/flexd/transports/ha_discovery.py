@@ -32,6 +32,15 @@ TIMES = {
 }
 
 
+def buttons_of(device: dict) -> dict[str, tuple]:
+    """One that is only watched has at most the one that says that it is empty, like every
+    machine whose load must not lie in it."""
+    there = set() if device["watch_only"] else BUTTONS.keys() - {"taken-out"}
+    if device["definition"]["attended"] == "end":
+        there |= {"taken-out"}
+    return {key: button for key, button in BUTTONS.items() if key in there}
+
+
 def id_of(base_topic: str, device: str) -> str:
     """No two flexd on one broker have the same: the id of a machine has no "_", and in the
     topic every other sign is written as its number."""
@@ -89,9 +98,7 @@ def config(device: dict, words: Words, base: str) -> dict:
         parts[key] = part
 
     for key, (said, leaf, payload) in BUTTONS.items():
-        there = not is_watched
-        if key == "taken-out":
-            there = definition["attended"] == "end"
+        there = key in buttons_of(device)
         command = {"command_topic": f"{report}/{leaf}", "payload_press": payload}
         add(key, "button", said, there, **command)
 

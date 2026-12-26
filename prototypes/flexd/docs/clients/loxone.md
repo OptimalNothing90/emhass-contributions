@@ -1,21 +1,78 @@
 # Loxone
 
-flexd talks to Loxone through the Simple-API: plain `text/plain` values over HTTP, matching what
-a Loxone Miniserver's Virtual Outputs and Virtual Inputs expect natively. No JSON; everything is a query-string
-GET or POST. With an API token write the address as `http://flexd:<token>@<flexd-host>:8321`; the
-Miniserver should turn that into an `Authorization` header (not tried on one).
+flexd recommends and listens; it switches nothing. For each machine it writes **two files that Loxone Config imports**: one reads the values, one has the buttons.
 
-Replace `<flexd-host>` below with the flexd container's address on your LAN (e.g. its Docker
-host IP) and `8321` with your configured port.
+**Nobody has imported them into a Loxone Config yet.** They have the format of templates that Loxone Config itself has exported, and a test calls every address in them. If yours refuses one,
+[the addresses by hand](#by-hand) do the same; please say so in an issue.
 
-## Machines with a program
+## The two files
 
-Dishwasher, washing machine, dryer: a button per machine, and the time to start it on the panel. Loxone
-switches nothing here, and nobody should cut the power of such a machine. First tell flexd about the machine, for
-example on [its page](../page.md); below its id is `dishwasher`.
+1. Add the machine on [flexd's page](../page.md), under *Machines*.
+2. There, open *Loxone* at the machine. Check the address: it has to be the one at which the **Miniserver** reaches flexd, so no `localhost`. Get both files.
+3. In Loxone Config, import the first one as a template for a virtual HTTP input, the second one as a template for a virtual output.
+4. Drag what you need onto a page.
 
-**Buttons.** One Virtual Output with the address `http://<flexd-host>:8321`, and in it one command per button,
-method POST:
+Over REST: `GET /api/v1/devices/<id>/loxone/read.xml` and `.../press.xml`, with `?address=http://192.168.1.5:8321`. The titles are the machine's name and the words of
+[`language`](../settings.md).
+
+**With an access token** ([when you need one](../exposure.md)) the buttons need it. The page asks whether it shall stand in the files. Whoever has such a file can do everything in flexd, so do
+not pass it on. Over REST, `with_token=true` puts the token of that very request into the file.
+
+### What it reads
+
+One request every 30 seconds, `GET /simple/devices/<id>/values`, with a line for each value:
+
+| Value | |
+|---|---|
+| Start now | `1` while flexd recommends to start the loaded machine at once, else `0`. Also `0` for a machine flexd does not know and for a plan that is too old |
+| Start now holds for | the seconds until then, see [below](#when-flexd-is-silent) |
+| Best start in, Latest start in, Ready in | whole minutes, `-1` for none. The first is what you set as the machine's delay |
+| Program (number) | the recommended one, or the next one while nothing is announced |
+| Waits for its start, running | `1` or `0` |
+| Has to be taken out | `1` or `0`, for a machine whose load must not lie in the drum |
+
+**Programs are numbers**, because a radio button gives numbers. Which is which stands in the comment of the command, for example `1 = eco, 2 = quick`. A program keeps its number for good; a new one gets
+the next, and the number of one that is gone is not used again. You need no new file when a program is added. A program that gets another name is a new one.
+
+### The buttons
+
+| Button | When |
+|---|---|
+| Loaded | the load is in the machine. This one is needed, the others make the plan better |
+| I set it | you have set the suggested time as the machine's own delay |
+| It runs, It is finished | see [Started at the machine](#started-at-the-machine) |
+| Not today | you have changed your mind |
+| Taken out | the drum is empty, for a dryer or a washing machine |
+| Program | from a radio button with the numbers above, before or after *Loaded*. `0` changes nothing |
+
+### Start now
+
+Connect *Start now* to a message to your phone, or to the input of whatever can start your machine by itself, such as its own remote start. **Never to a socket**: a dishwasher, washing machine or dryer must
+not lose its power. It only comes on after *Loaded* has been pressed for this load, also for the dryer behind the washing machine.
+
+A `dryer` does not run between 22:00 and 06:00 unless you say otherwise ([why](home-assistant.md#the-dryer-at-night-and-when-nobody-is-home)). With a remote start it may run with nobody at
+home. If Loxone knows whether somebody is there, add that as a condition.
+
+### When flexd is silent
+
+When flexd or the network is gone, a value may stay as it was. Load *Start now holds for* into a countdown: each answer sets it again, and at zero *Start now* counts as off, and your own logic takes over.
+
+### Started at the machine
+
+People press the button on the machine. Tell flexd in one of two ways, from a meter in the circuit:
+
+- **Power (kW)**, the better one: connect the power of the meter. flexd sees by itself when the machine runs and ends, and [learns its programs](../devices.md#let-a-power-meter-find-the-programs).
+- **Runs (signal)**: on while the machine runs, for example the power over a threshold, with a delay before it goes off, because machines pause. On is "it runs", off is "finished". A load
+  that only waits is left alone.
+
+Use one of the two. A run is taken as it is, also when nobody has pressed *Loaded*.
+
+## By hand
+
+Replace `<flexd-host>` with flexd's address in your network. With an API token write the address as `http://flexd:<token>@<flexd-host>:8321`; the Miniserver should turn that into an
+`Authorization` header (not tried on one). [Any automation](any-automation.md) explains the same calls with their answers.
+
+**Buttons.** One virtual output with the address `http://<flexd-host>:8321`, and in it one command per button, method POST:
 
 ```
 POST /simple/devices/dishwasher/announce?source=loxone
@@ -25,15 +82,25 @@ POST /simple/devices/dishwasher/done
 POST /simple/devices/dishwasher/cancel
 ```
 
-| Button | When |
-|---|---|
-| Loaded (`announce`) | the machine is loaded. This one is needed, the others make the plan better |
-| I set it (`set`) | you have set the suggested time as the machine's own delay |
-| It runs (`running`) | you have started it, or a power meter in the circuit says so |
-| Finished (`done`) | optional; a run ends by itself after the length of its program |
-| Not today (`cancel`) | the door was opened again, or you have changed your mind |
+For a dryer that waits for the washing, and for a second load, add `&loaded=true` to `announce` once the load is in. With `&program=any` flexd picks the program
+([which ones](../devices.md#any-program)). Analog commands: `/simple/devices/dishwasher/program?number=<v>` and `/simple/devices/dishwasher/power?kw=<v>`.
 
-**Panel.** One Virtual HTTP Input with the address of flexd, asked every 60 seconds, and a command per value:
+**Values.** One virtual HTTP input with the address `http://<flexd-host>:8321/simple/devices/dishwasher/values`, and in it one command per value, whose search text is the name in the
+answer, such as `start_now=\v`:
+
+```text
+start_now=0
+start_now_for_s=0
+start_at_in_min=600
+latest_start_in_min=630
+ready_at_in_min=840
+program=1
+waiting=1
+running=0
+to_empty=0
+```
+
+A single value as text has an address of its own:
 
 ```
 GET /simple/devices/dishwasher/state
@@ -45,19 +112,9 @@ GET /simple/devices/dishwasher/program
 
 - `state` is a word: `none`, `open` (waits), `set`, `running`, `done`, `cancelled`, `missed`,
   `probably-done` (its time is up, nobody has said more) and `unconfirmed` (a time was taken, nobody has said that it was started).
-- The two `_in_min` values are whole minutes from now, so they are what you set as the machine's delay. `-1`
-  means none. After `announce` it takes some seconds, sometimes minutes, until there is a start.
-- `start_at` is the same time as text with the date, `-` for none.
-- `program` is the one to choose at the machine. With `&program=any` behind the address of `announce` flexd picks it
-  ([which ones](../devices.md#any-program)).
+- After `announce` it takes some seconds, sometimes minutes, until there is a start. `-` is "none".
 
-**A reminder** needs only two of them: when `start_at_in_min` reaches 0 while `state` is `open`, let Loxone send
-a message to start the machine. All machines at once, with buttons, are on
-[flexd's own page](../page.md#on-a-wall-display), for a tablet on the wall.
-
-**A dryer** of `type: dryer` does not run between 22:00 and 06:00 unless you say otherwise
-([why](home-assistant.md#the-dryer-at-night-and-when-nobody-is-home)). flexd does not know whether somebody is at
-home. If Loxone does, press "Loaded" for the dryer only then.
+All machines at once, with buttons, are on [flexd's own page](../page.md#on-a-wall-display), for a tablet on the wall.
 
 A test runs these addresses in this order (`tests/test_clients.py`). A Miniserver has not run them yet.
 

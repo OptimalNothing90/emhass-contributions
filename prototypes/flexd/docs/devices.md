@@ -455,6 +455,9 @@ For clients such as Loxone, always about the newest need of the device:
 | `GET .../state` | a state from above, or `none` |
 | `GET .../latest_start`, `.../start_at`, `.../ready_at` | time with date and offset, `-` for none |
 | `GET .../latest_start_in_min`, `.../start_at_in_min`, `.../ready_at_in_min` | whole minutes until then, `-1` for none or passed |
+| `GET .../values`: all that is a number, one per line, `start_now=0`; off for a machine flexd does not know | for [Loxone](clients/loxone.md) |
+| `POST .../program?number=2` or `?program=eco`: the program of the load that waits and of the next one | `1` |
+| `POST .../power?watts=1500` or `?kw=1.5` | `1` |
 | `GET .../reason`, `GET .../waits_for` | text, `-` for none |
 
 ## Templates

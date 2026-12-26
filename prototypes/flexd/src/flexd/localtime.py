@@ -110,6 +110,15 @@ def quiet_blocks(
     return blocks
 
 
+def minutes_left(at: str | None, now: datetime) -> int:
+    """Whole minutes until this instant; -1 when there is none or it has passed. The minute
+    that has just begun is 0, "now"."""
+    if at is None:
+        return -1
+    left = (datetime.fromisoformat(at) - now).total_seconds()
+    return max(0, int(left // 60)) if left > -60 else -1
+
+
 def is_quiet(blocks, start: datetime, end: datetime) -> bool:
     return any(start < b and a < end for a, b in blocks)
 

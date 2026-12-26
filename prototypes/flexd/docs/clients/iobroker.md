@@ -5,7 +5,7 @@ configuration: point the `mqtt` adapter at the same broker flexd uses, and read/
 `flexd/` topic tree from there.
 
 **Dishwasher, washing machine or dryer?** They are not switched. Announce them and read their start time with
-the addresses of the [Loxone guide](loxone.md#machines-with-a-program), which work the same from a script, or use
+the addresses of the [Loxone guide](loxone.md#by-hand), which work the same from a script, or use
 [flexd's page](../page.md). This guide is about loads that may be switched at any time.
 
 ## 1. `mqtt` adapter instance

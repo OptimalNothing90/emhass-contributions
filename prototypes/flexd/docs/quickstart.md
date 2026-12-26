@@ -141,6 +141,7 @@ What flexd remembers lies in the volume `flexd-data`:
 | `learned.json` | what power meters have found out about them |
 | `mqtt_devices.json` | the machines a broker may still know |
 | `next_programs.json` | the program somebody has chosen for the next load, per machine |
+| `program_numbers.json` | the numbers of the programs for Loxone; without it they may change |
 | `links.json` | the [links](page.md#a-link-for-each-view) you have made, without their keys |
 | `standing_ledger.json` | what needs that return daily have had today |
 | `adopted_plan.json` | the last plan, with the machines' start times |

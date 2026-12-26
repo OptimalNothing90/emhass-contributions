@@ -21,7 +21,7 @@ async function texts() {
 document.getElementById("message").textContent = "";
 
 // -- words and times ---------------------------------------------------------------------
-const stored = (key) => localStorage.getItem(key) ?? sessionStorage.getItem(key);
+export const stored = (key) => localStorage.getItem(key) ?? sessionStorage.getItem(key);
 let language = stored("flexd-language") ?? (navigator.language.startsWith("de") ? "de" : "en");
 
 export const t = (key, ...values) =>
@@ -123,7 +123,7 @@ const refusal = (error) => {
 };
 const PLANNING = 660000; // EMHASS may take five minutes, and another plan may be under way
 
-export async function api(method, path, body, { token = key ?? stored("flexd-token"), headers = {}, patience = 20000, press } = {}) {
+export async function api(method, path, body, { token = key ?? stored("flexd-token"), headers = {}, patience = 20000, press, file = false } = {}) {
   if (press) headers["Flexd-Press"] = press;
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -135,7 +135,7 @@ export async function api(method, path, body, { token = key ?? stored("flexd-tok
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (answer.status === 401) throw new LoggedOut();
-  const said = answer.status === 204 ? null : await answer.json();
+  const said = answer.status === 204 ? null : file && answer.ok ? await answer.blob() : await answer.json();
   if (!answer.ok) {
     const why = Array.isArray(said.detail)
       ? said.detail.map((d) => `${d.loc.slice(1).join(".")}: ${d.msg}`).join("; ")
@@ -143,6 +143,13 @@ export async function api(method, path, body, { token = key ?? stored("flexd-tok
     throw new Refusal(answer.status, why);
   }
   return said;
+}
+
+// a file of flexd, to keep: a plain link would come without the token
+export async function download(path, name) {
+  const url = URL.createObjectURL(await api("GET", path, undefined, { file: true }));
+  h("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 // `seconds` 0: until something else is said
