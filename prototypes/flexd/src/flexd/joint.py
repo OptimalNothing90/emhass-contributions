@@ -45,7 +45,7 @@ from flexd.config import DeviceDefinition
 from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.errors import Invalid
 from flexd.localtime import is_quiet
-from flexd.models import parse_generated_at
+from flexd.models import FORCED, parse_generated_at
 from flexd.needs import JUST_NOW, PLANNING, Program, ProgramNeed, State
 from flexd.plan_check import PlanStartMoved, check_solution
 
@@ -197,6 +197,7 @@ class Shown(NamedTuple):
     others: dict[str, tuple[datetime, float]] = {}
     saves: float | None = None  # by waiting until then
     better_now: bool = False  # see DeviceManager.describe
+    to_set: dict | None = None  # what to set at the machine for it
 
 
 class JointPlanner:
@@ -246,7 +247,9 @@ class JointPlanner:
                 "id": group.id,
                 "max_power_w": group.max_power_w,
                 "one_at_a_time": group.one_at_a_time,
-                "with": sorted(group.members - {name}),
+                "with": sorted(
+                    m for m in group.members - {name} if not m.endswith(FORCED)
+                ),
             }
             for group in self.groups
             if name in group.members
@@ -343,6 +346,10 @@ class JointPlanner:
                 out[need.id] = Shown(None, need.blocked or waiting)
         return out, taken
 
+    def places(self, house: list[ProgramNeed], now: datetime) -> list:
+        """(need, start) of all that have one."""
+        return self._placed(house, now)[1]
+
     def fits_beside(
         self,
         need: ProgramNeed,
@@ -350,12 +357,14 @@ class JointPlanner:
         house: list[ProgramNeed],
         now: datetime,
         loads: list[tuple[str, datetime, datetime, float]] = [],  # noqa: B006
+        placed: list[tuple[ProgramNeed, datetime]] | None = None,
     ) -> bool:
         """May it start at `at` while all others keep the times they are shown with?
-        `loads`: (id, begin, end, watts) of what else keeps its place."""
-        _, placed = self._placed(house, now)
+        `loads`: (id, begin, end, watts) of what else keeps its place. `placed`: from
+        places(), for whoever asks several times."""
+        placed = self.places(house, now) if placed is None else placed
         taken = [(n, begins) for n, begins in placed if n.id != need.id]
-        if any(n.id == need.after for n in house) and not any(
+        if any(n.id == need.after and not n.is_over for n in house) and not any(
             n.id == need.after for n, _ in taken
         ):
             return False  # the one it waits for has no time

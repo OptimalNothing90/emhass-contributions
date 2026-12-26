@@ -43,6 +43,12 @@ the file on GitHub) and make one automation of it per machine.
   step fits, the message has the best start alone.
 - The buttons belong to one message. After a restart of Home Assistant press "loaded" again.
 
+### What the household has to do
+
+[`flexd_household.yaml`](home-assistant/flexd_household.yaml), one automation for all machines, and the only one most houses need for messages. It looks once a
+minute and tells a notify group [what somebody has to do](../devices.md#messages): "Towels is done since 17:10. Next: Dryer", with the answers as buttons. The first
+answer counts for everybody, and the message disappears on the other phones. Faults go to whoever looks after flexd.
+
 ### A message when it is done
 
 [`flexd_is_done.yaml`](home-assistant/flexd_is_done.yaml), for a machine whose [power meter](../devices.md#let-a-power-meter-find-the-programs)

@@ -20,6 +20,7 @@ from tests import house as stand_in  # noqa: E402
 
 MINUTE = timedelta(minutes=1)
 stand_in.STEP = MINUTE
+BASIN = "basin"  # with washing that nobody has taken out
 DRYER = "heat-dryer"  # an id with a hyphen, as `washing-machine` has one
 # where a container finds the programs on this machine
 HOST = "host.docker.internal"
@@ -54,7 +55,10 @@ def make_house(*machines: str) -> House:
         {"id": k, "profile_w": [w], "step_min": 1} for k, w in programs.items()
     ]
     path = Path(tempfile.mkdtemp(prefix="flexd-stand-"))
-    return House(path, devices, timestep_min=1, horizon_steps=60, stale_after_cycles=10)
+    config = {"timestep_min": 1, "horizon_steps": 60, "stale_after_cycles": 10}
+    # somebody is there, whenever this runs
+    config["at_home"] = ["00:00-00:00"]
+    return House(path, devices, **config)
 
 
 def say(text: str) -> None:
@@ -130,11 +134,16 @@ class Client:
 
     def tap(self, message: dict, label: str) -> None: ...
 
+    def is_gone(self, need: str) -> bool:
+        """The message about this need has disappeared from the phones, where it can."""
+        return True
+
     def errors(self, log: str) -> list[str]: ...
 
 
 def run(client: Client) -> None:
-    house = make_house("dishwasher", "washer", DRYER)
+    house = make_house("dishwasher", "washer", DRYER, BASIN)
+    house.devices._defs[BASIN].attended = "end"
     folder = Path(tempfile.mkdtemp(prefix="flexd-client-"))
     flexd = stand_in.served(house, cycles=True)
     address = flexd.__enter__().replace("127.0.0.1", HOST)
@@ -203,7 +212,17 @@ def scenarios(house: House, client: Client, flexd) -> None:
         known(machine, "done")
     say("  both finished, flexd knows")
 
-    say("2. the door is opened while the machine waits")
+    say("2. washing that nobody has taken out: one message for the household")
+    began = datetime.now(UTC) - timedelta(hours=2)
+    how = {"source": "page", "now": house.now, "started_at": began}
+    need = house.devices.running(BASIN, **how).id
+    shown = message("Please take it out")
+    tap(shown, "Taken out")
+    wait_for("it is empty", lambda: not house.devices.full(house.now), 20)
+    assert not house.actions.messages()
+    wait_for("the message is gone", lambda: client.is_gone(need), 20)
+
+    say("3. the door is opened while the machine waits")
     at = house.cheap_in(3)
     for machine in machines:
         hand(machine, "arm")
@@ -218,7 +237,7 @@ def scenarios(house: House, client: Client, flexd) -> None:
     known("dishwasher", "set")
     say("  armed again, set again")
 
-    say("3. any machine: a message with three answers")
+    say("4. any machine: a message with three answers")
     client.loaded()
     tap(message("Set the delay to"), "I set it")
     known(DRYER, "set")
@@ -241,7 +260,7 @@ def scenarios(house: House, client: Client, flexd) -> None:
     tap(message("Latest start"), "Not today")
     known(DRYER, "cancelled")
 
-    say("4. flexd is stopped after the delay was set")
+    say("5. flexd is stopped after the delay was set")
     flexd.__exit__(None, None, None)
     client.loaded()
     message("not answer")

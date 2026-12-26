@@ -48,7 +48,7 @@ class HomeAssistant(Client):
         (self.folder / "automations.yaml").write_text(made, "utf-8")
         self.call("automation.reload")
         loaded = "{{ states.automation | map(attribute='state') | list }}"
-        wait_for("four automations", lambda: self.template(loaded).count("on") == 4)
+        wait_for("five automations", lambda: self.template(loaded).count("on") == 5)
 
     def log_in(self) -> None:
         """The first user of a fresh installation, a test value."""
@@ -102,6 +102,10 @@ class HomeAssistant(Client):
                     "input": {"machine": DRYER},
                 },
             },
+            {
+                "id": "household",
+                "use_blueprint": {"path": "flexd/flexd_household.yaml", "input": {}},
+            },
         ]
 
     def call(self, action: str, **data) -> None:
@@ -131,6 +135,10 @@ class HomeAssistant(Client):
                 return shown
 
         return wait_for(f"a message with {containing!r}", look)
+
+    def is_gone(self, need: str) -> bool:
+        cleared = self.http.get("/api/states/standin.cleared").json()
+        return cleared["state"] == f"flexd-{need}-empty"
 
     def tap(self, message: dict, label: str) -> None:
         (action,) = [a["action"] for a in message["actions"] if a["title"] == label]

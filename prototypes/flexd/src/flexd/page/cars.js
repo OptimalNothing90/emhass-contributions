@@ -25,7 +25,7 @@ function card(car) {
   const withdraw = () => change(() => api("DELETE", `demands/${car.id}?source=${car.source}`), t("removed"));
   const goalText = goal && (goal.charge_pct
     ? t("goal_pct", number(goal.charge_pct, 0), when(goal.ready_by), kwh(goal.energy_wh))
-    : t("still", kwh(goal.energy_wh), when(goal.ready_by)));
+    : t("still", kwh(goal.energy_wh), when(goal.ready_by)) + (goal.reserve_wh ? ` ${t("reserve_now", kwh(goal.reserve_wh))}` : ""));
   return h("section.card", { "aria-labelledby": id("name") },
     h("div.head", {}, h("h2", { id: id("name") }, car.name), h("span.tag", {}, t(`car_${car.state}`))),
     known && charge !== null && h("p.big", {}, t("charged", charge)),
@@ -72,7 +72,7 @@ export function openForm(car) {
   const { goal } = car ?? {};
   draft = {
     car, unit: "kwh", name: car?.name ?? "", energy: goal ? goal.energy_wh / 1000 : "", capacity: "", from: "", to: 80,
-    by: goal ? clock(goal.ready_by) : "07:00", most: (goal?.max_w ?? 11000) / 1000, least: (goal?.min_w ?? 4100) / 1000,
+    reserve: goal?.reserve_wh ? goal.reserve_wh / 1000 : "", by: goal ? clock(goal.ready_by) : "07:00", most: (goal?.max_w ?? 11000) / 1000, least: (goal?.min_w ?? 4100) / 1000,
   };
   if (location.hash !== "#today") location.hash = "today";
   draw();
@@ -99,6 +99,7 @@ function form() {
       ? [amount("energy", "needs_kwh")]
       : [amount("capacity", "capacity"), amount("from", "charge_now", "100"), amount("to", "charge_goal", "100")])), total,
     h("div.row", {}, input("by", "ready_by", { type: "time" }), amount("most", "most_kw"), amount("least", "least_kw")),
+    h("div.row", {}, field(t("reserve"), h("input", { id: "car-reserve", type: "number", min: "0", step: "any", value: String(draft.reserve), oninput: ({ target }) => (draft.reserve = target.value) }))),
     h("p.quiet", {}, t("least_why")),
     h("div.row", {}, h("button.main", { id: "save-car", type: "submit" }, t("save")), h("button", { id: "close-car", type: "button", onclick: close }, t("cancel"))));
 }
@@ -109,7 +110,7 @@ function save(event) {
   const { car, name, by, most, least } = draft, goal = car?.goal;
   // the time as it was carries its date; another one means its next occurrence
   const ready_by = goal && by === clock(goal.ready_by) ? goal.ready_by : by;
-  const body = { name, ready_by, not_before: goal?.not_before ?? null, energy_wh: 1000 * energy(), max_w: 1000 * most, min_w: 1000 * least };
+  const body = { name, ready_by, not_before: goal?.not_before ?? null, energy_wh: 1000 * energy(), max_w: 1000 * most, min_w: 1000 * least, reserve_wh: 1000 * draft.reserve || null };
   const headers = { [car ? "If-Match" : "If-None-Match"]: "*" };
   const known = car && state.status.cars.find((c) => c.id === car.id);
   if (car && JSON.stringify(known?.goal) !== JSON.stringify(car.goal)) { // somebody else has changed or withdrawn it

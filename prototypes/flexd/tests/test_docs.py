@@ -153,7 +153,7 @@ def test_every_topic_is_sent_or_heard():
     heard = [f"flexd/{kind}/[^/]+/[^/]+/{do}" for kind, do in MqttBridge._INTAKE]
     sent = [
         "flexd/availability",
-        "flexd/plan/(state|full)",
+        "flexd/plan/(state|full|messages)",
         "flexd/plan/demands/[^/]+/(on|setpoint|valid_until)",
         f"flexd/plan/devices/[^/]+/(phase|need|queue|event|{'|'.join(DEVICE_LEAVES)})",
         "flexd/(demands|templates|devices)/[^/]+/[^/]+/error",

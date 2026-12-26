@@ -22,6 +22,12 @@ all of them run.
     device brings the night back.
   - A machine that takes over a load (`after`) starts as soon as that is ready, and not hours later.
 - `at_home`: when somebody is there to take the washing out.
+- **Fewer presses** ([guide](docs/devices.md#fewer-presses)): "Loaded, I follow flexd" takes the time at once; "then into the dryer" is one press for both; a task
+  ends when the drum is empty, and "moved over" says it for both machines.
+- **What to set at the machine**: `delay` of a device says what its timer can do, and flexd says "ready in 7 h", or "start it at 16:30" without one.
+- **Messages for the household** ([guide](docs/devices.md#messages)): only what somebody has to do, answered once for all; files for Home Assistant and Node-RED.
+- **Quiet for longer, away, holidays**, each with an end, and "urgent" once.
+- **A reserve in the car** (`reserve_wh`) for cars that evcc does not know: a part that is charged first, whatever it costs. For evcc's cars set the minimum charge in evcc.
 
 ## 0.3.0 (2026-12-26)
 

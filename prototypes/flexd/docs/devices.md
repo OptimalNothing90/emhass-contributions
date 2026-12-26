@@ -222,7 +222,8 @@ Three loads on a Saturday and one machine: announce each one, the later ones wit
   its real time when the machine is free, and its "ready by" from the rule for that hour, unless you have said one.
 - **The machine does not wait for a cheap hour while another load waits for it.** Its suggestion is as soon as possible. When its timer is
   set already, the need says `better_now`: whoever adds the load stands beside the machine.
-- `POST /api/v1/needs/<id>/first` puts a load before the others, also before one that is suggested and that nobody has decided on.
+- `POST /api/v1/needs/<id>/first` says that a load is urgent: before the others, also before one that is suggested and that nobody has decided on, and as
+  soon as it can run.
 - Starting or setting one that waits means that it is in the machine. A load that ran before it is then done; one that had not begun goes back.
 - Nobody has to say that a load is done for the next one to get its turn; the time of the program is enough. A late "done" by the name of
   the machine is about the load that ran. A load whose turn comes at night
@@ -231,6 +232,53 @@ Three loads on a Saturday and one machine: announce each one, the later ones wit
   no other one waits for.
 - `need` of a machine is the load in it, or the first one that waits when it is empty: a dryer whose washing is not washed yet. The others
   are in `queue`, at most ten. Pressing "one more load" twice within five seconds is one load.
+
+## Fewer presses
+
+| What you do | Call | What it saves |
+|---|---|---|
+| "Loaded, I follow flexd" | `announce` with `"take": true` | The first time flexd finds is taken; no second press. At the step your timer has, see below |
+| Wash, then dry | `announce` with `"then": "dryer"` | Both machines in one press |
+| A load that waited is in | `POST /api/v1/needs/<id>/loaded`; with `"moved_over": true` what was in there goes on in the dryer | One press for the way from machine to machine |
+| Moved over | `running` for the dryer | The washing machine is empty and done as well |
+| Taken out | `POST /api/v1/needs/washer/taken-out` | Ends the task; `done` is not needed before |
+
+Nobody has to report `running` or `done` for the plan to go on, and with a [power meter](#let-a-power-meter-find-the-programs) flexd sees both. A time
+that was taken and that nobody has confirmed is shown as such, and never as a run.
+
+**The task ends when the drum is empty.** Until then the machine has `to_empty`: which load, since when, and which need takes it over. Only for machines whose
+load does not keep (`attended: end`, washing machines). The next load in the machine says that it is empty, too.
+
+**What its own timer can do**: `delay` at the device is `start-in` (hours until it starts), `ready-in` (hours until it is ready), `clock` or `none`, and
+`delay_step_min` its steps (60). The need then has `to_set` with exactly what to set, and a time that is taken is one the timer can hit. That works while somebody
+stands there, for 15 minutes: when no step fits, or the time is found later, nothing is taken and the household decides. A machine with `none` gets a message when it
+has to be started, and no time at which nobody is there.
+
+## Messages
+
+`GET /api/v1/messages`, or the topic `flexd/plan/messages`: what somebody has to do now. Mostly nothing.
+
+- For the **household**, not for a person: washing that nobody has taken out 45 minutes after its end, and a machine without a timer whose time has come.
+  One message, one more an hour later (half an hour for a start), and none after that. "Remind me" makes it one more at that time.
+- Never at hours when nobody is there or awake (`at_home`); it waits until somebody is. None while the dryer is still busy, none about prices, plans, or runs that went well.
+- For the **keeper** of flexd: a fault that has lasted for an hour.
+- Each has `answers`. `POST /api/v1/messages/<id>/answer` with `{"do": "taken-out"}`: the first answer counts for everybody. A later one, or one to a message that is
+  no longer true, gets `409` and changes nothing.
+- A client that hands messages on asks `GET /api/v1/messages/news?client=<its-name>` once a minute: `new` since it asked last, `changed` (without ringing again), and
+  `gone`, to take them back. When a phone cannot be reached, that message is lost; the second one comes an hour later.
+- Whoever follows flexd (`take`) and has no time after 15 minutes hears that, with the latest hour to start by hand.
+
+Ready to use for [Home Assistant](clients/home-assistant.md#what-the-household-has-to-do) and [Node-RED](clients/node-red.md#what-the-household-has-to-do).
+
+## When today is different
+
+`PUT /api/v1/exceptions/<kind>` with `{"until": "10:00"}` or a date (until that day is over), and `since` if it begins later. It ends by itself; `DELETE` ends it sooner.
+
+- `quiet`: no machine runs until then.
+- `away`: no machine runs, and the household gets no messages. Cars, heating and other demands go on.
+- `holidays`: every day counts as a Sunday for `at_home`. Without `at_home` it changes nothing.
+
+What waits gets new times at once; what somebody has decided on stays. **Urgent, once:** `POST /api/v1/needs/<id>/first`, and the machine starts as soon as it may.
 
 ## Somebody has to take it out
 
@@ -360,7 +408,10 @@ Of these machines only one runs at a time, from its start to its end, to the min
 | `flexd/devices/<source>/dishwasher/done`, `.../cancel` | empty |
 | `flexd/devices/<source>/dishwasher/error` | from flexd: why it refused |
 | `flexd/plan/devices/dishwasher/phase`, `.../program`, `.../start_at`, `.../latest_start`, `.../waits_for` | from flexd, retained. `phase` is `none` without a need |
+| `flexd/plan/messages` | from flexd, retained: [what somebody has to do](#messages), as a JSON list |
+| `flexd/devices/<source>/washer/taken-out`, `.../remind` | empty; for `remind` the minutes, 20 when empty |
 | `flexd/plan/devices/washer/queue` | from flexd, retained: the loads that wait, as a JSON list |
+| `flexd/devices/<source>/<need>/loaded` | empty or `{"moved_over": true}`: a load that waited is in, by the id of its need |
 | `flexd/devices/<source>/<need>/first` | empty: this load before the others that wait, by the id of its need |
 | `flexd/plan/devices/dishwasher/event` | from flexd, not retained: `{"event": "done", ...}` once, when it is known that a run has finished |
 | `flexd/plan/devices/dishwasher/need` | from flexd, retained: the newest need as JSON, as in REST |
@@ -375,7 +426,10 @@ For clients such as Loxone, always about the newest need of the device:
 | Call | Answer |
 |---|---|
 | `POST /simple/devices/dishwasher/announce?source=loxone`, for the dryer with `&after=washer`, for one more load with `&another=true&load=towels` | `1` |
-| `POST /simple/needs/<need>/first`: this load before the others that wait | `1` |
+| `POST /simple/needs/<need>/first`: this load before the others that wait; `POST /simple/needs/<need>/loaded?moved_over=true`: it is in | `1` |
+| `.../announce` with `&take=true` or `&then=dryer`, `POST .../taken-out`, `POST .../remind?in_min=20` | `1` |
+| `GET .../to_empty` | `1` while the load is still in the machine, else `0` |
+| `POST /simple/exceptions/away?until=2026-07-10`: `quiet`, `away` or `holidays`; without `until` it is over | `1` |
 | `POST .../set?start=02:15` or `?start=suggested`, `POST .../done`, `POST .../cancel` | `1` |
 | `POST .../running?source=loxone` | `1`, or `late` when it will not be ready in time |
 | `GET .../state` | a state from above, or `none` |

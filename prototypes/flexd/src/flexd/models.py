@@ -22,6 +22,8 @@ from pydantic import (
 from flexd.errors import Invalid
 
 ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
+# what a car gets whatever anybody plans is a demand of its own, beside its goal
+FORCED = "-forced"
 
 # Sanity ceilings, not physics: anything above is a client bug (or an Infinity token
 # that json.loads accepted). One bad register would otherwise poison the whole solve
@@ -115,6 +117,9 @@ class Demand(BaseModel):
     # its controller learns of a new plan only minutes later: the step that begins stays as
     # it was planned, else the device starts and stops at every new solution of equal cost
     steady: bool = False
+    # what this car gets first, whatever it costs (Actions.plan_car); nobody else sets it.
+    # In a power group it takes what others leave
+    reserve_of: str | None = Field(default=None, pattern=ID_PATTERN)
     current_power_w: float = Field(default=0, ge=0, le=MAX_POWER_W, allow_inf_nan=False)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
@@ -187,7 +192,7 @@ class Demand(BaseModel):
     @property
     def unused(self) -> set[str]:
         """Fields a file need not name, so that a version before them can still read it."""
-        kept = ("course_w", "quiet", "steady", "name")
+        kept = ("course_w", "quiet", "steady", "name", "reserve_of")
         return {k for k in kept if not getattr(self, k)}
 
     @property
@@ -222,6 +227,12 @@ class Demand(BaseModel):
             return []
         entry = (self.deadline - self.window_start) / len(self.course_w)
         return on_grid(self.course_w, entry, step, self.window_start - origin, most)
+
+    def goes_on_as(self, other: "Demand") -> bool:
+        """As much at the same power, begun at another time; it may have got less since."""
+        mine, its = (d.deadline - d.window_start for d in (self, other))
+        same = self.nominal_power_w, self.p_min_w
+        return mine == its and same == (other.nominal_power_w, other.p_min_w)
 
     def prolongs(self, other: "Demand | None") -> bool:
         """The same demand, at most with more time to live: nothing to plan anew."""

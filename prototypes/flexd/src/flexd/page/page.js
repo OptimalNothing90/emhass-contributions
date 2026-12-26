@@ -158,7 +158,7 @@ async function refresh(redraw) {
   if (asking) return; // the form for the token is open
   const mine = ++newest;
   try {
-    const names = ["status", "devices", "needs", "timeline"];
+    const names = ["status", "devices", "needs", "timeline", "exceptions"];
     if (!state.settings) names.push("settings"); // they only change with a restart
     const all = await Promise.all(names.map((name) => api("GET", name)));
     if (mine !== newest) return;
@@ -311,17 +311,40 @@ function today() {
     energy.length && h("div.cards", {}, ...energy.map((n) =>
       h("section.card", {}, h("div.head", {}, h("h2", {}, n.name ?? n.id), h("span.tag", {}, t(n.on ? "on_now" : "off_now"))),
         h("p", {}, t("still", kwh(n.requirement.remaining_wh), when(n.ready_by)))))),
+    state.devices.length > 0 && differentToday(),
     h("h1", {}, t("next_day")),
     timeline(),
   ];
 }
+
+// exceptions, each with its end
+function differentToday() {
+  const active = state.exceptions ?? {};
+  const line = (kind, type) => {
+    const until = h("input", { id: `until-${kind}`, type, required: true, "data-of": "today" });
+    const send = () => {
+      if (!until.value) return until.focus();
+      delete typed[until.id];
+      change(() => api("PUT", `exceptions/${kind}`, { until: until.value }), t("saved"));
+    };
+    if (type === "date") until.min = state.status.now.slice(0, 10);
+    return active[kind]
+      ? h("p", {}, t(`is_${kind}`, when(active[kind].until)), " ", h("button", { id: `end-${kind}`, onclick: () => change(() => api("DELETE", `exceptions/${kind}`)) }, t("end_it")))
+      : h("div.row", {}, field(t(`until_${kind}`), until), h("button", { id: `set-${kind}`, onclick: send }, t("set_it")));
+  };
+  return h("details", { id: "different", "data-about": "different", open: Object.keys(active).length > 0 }, h("summary", { id: "different-open" }, t("different_today")),
+    line("quiet", "time"), line("away", "date"), line("holidays", "date"));
+}
+
+// what somebody says about a need
+const post = (id, what, body = {}) => () => change(() => api("POST", `needs/${id}/${what}`, body));
 
 function card(device) {
   const need = device.need;
   const live = isLive(need);
   const id = (part) => `${device.id}-${part}`;
   // the run on this card, and not the one somebody else has announced since
-  const report = (what, body = {}) => () => change(() => api("POST", `needs/${live || isGuess(need) ? need.id : device.id}/${what}`, body));
+  const report = (what, body) => post(live || isGuess(need) ? need.id : device.id, what, body);
   const of = `${need?.id} ${need?.state}`;
   const button = (part, kind, onclick) => h(`button${kind}`, { id: id(part), onclick }, t(part));
   // what is shown here may have changed meanwhile
@@ -340,38 +363,53 @@ function card(device) {
     const by = h("input", { id: part("ready_by"), type: "time", "data-of": of });
     const what = h("input", { id: part("load"), maxlength: 60, "data-of": of });
     // the dryer waits for the washing
+    const dryers = device.definition.type === "washing-machine" ? state.devices.filter((d) => d.definition.type === "dryer" && !d.watch_only) : [];
+    const then = h("select", { id: part("then"), "data-of": of }, h("option", { value: "" }, t("no_dryer")), ...dryers.map((d) => h("option", { value: d.id }, d.name)));
     const loads = state.devices.filter((d) => d.id !== device.id).flatMap((d) =>
       [(isLive(d.need) || d.need?.state === "queued") && d.need, ...d.queue].filter(Boolean).map((n) => [n.id, n.load ? `${d.name}: ${n.load}` : d.name]));
     const after = h("select", { id: part("after"), "data-of": of }, h("option", { value: "" }, t("nothing")),
       ...loads.map(([value, name]) => h("option", { value }, name)));
-    const loaded = () => {
+    const loaded = (more) => {
       const wanted = typed[after.id]?.value;
       if (wanted && after.value !== wanted) { // that load is done or has been cancelled meanwhile
         delete typed[after.id];
         after.value = "";
         return say(t("after_gone"));
       }
-      for (const input of [program, by, what, after]) delete typed[input.id];
-      announce({ program: program.value, ready_by: by.value || null, after: after.value || null,
+      for (const input of [program, by, what, after, then]) delete typed[input.id];
+      announce({ program: program.value, ready_by: by.value || null, after: after.value || null, then: then.value || null, ...more,
         ...(another ? { another, load: what.value.trim() || null } : {}) });
     };
     return [program, loaded, h("div.row", {}, field(t("program"), program), another && field(t("load_name"), what),
-      field(t("ready_by_rule"), by), loads.length > 0 && field(t("after"), after))];
+      field(t("ready_by_rule"), by), dryers.length > 0 && field(t("then"), then), loads.length > 0 && field(t("after"), after))];
   };
+
+  const full = device.to_empty;
+  if (full) {
+    // the next one is in the machine, and this one goes on
+    const next = [need, ...device.queue].find((n) => ["open", "queued"].includes(n?.state));
+    lines.push(h("p", {}, h("strong", {}, t(full.is_known ? "is_full" : "should_be_full", full.load ?? t("washing"), when(full.since)))),
+      h("div.row", {},
+        full.then && next && button("moved_and_next", ".main", post(next.id, "loaded", { source: "page", moved_over: true })),
+        full.then && button("moved_over", next ? "" : ".main", post(full.then, "running", { source: "page" })),
+        button("taken_out", full.then ? "" : ".main", post(full.need, "taken-out")), h("button", { id: id("remind"), onclick: post(full.need, "remind") }, t("remind", full.remind_min))));
+  }
 
   if (live) {
     // a condition for the time below it
     if (need.waits_for) lines.push(h("p", {}, `⏳ ${t("waits_for", nameOf(need.waits_for))}`));
-    const chosen = h("input", { id: id("my_time"), type: "time", required: true, value: need.start_at ? clock(need.start_at) : "", "data-of": of });
+    // the one its own timer can hit
+    const best = need.state === "open" && need.to_set && need.to_set.minutes !== null ? need.to_set.start_at : need.start_at;
+    const chosen = h("input", { id: id("my_time"), type: "time", required: true, value: best ? clock(best) : "", "data-of": of });
     // the suggestion carries its date, a time that was typed means its next occurrence
     const take = () => {
       if (!chosen.value) return chosen.focus();
-      const same = need.start_at && chosen.value === clock(need.start_at);
-      const suggested = same && minutesTo(need.start_at) > 0 ? need.start_at : "now";
+      const same = best && chosen.value === clock(best);
+      const suggested = same && minutesTo(best) > 0 ? best : "now";
       // the program as it is shown here, whatever flexd has found since
       report("set", { start: same ? suggested : chosen.value, ...shown })();
     };
-    const takeIt = h("div.row", {}, field(t("my_time"), chosen), button("take_time", need.state === "open" ? ".main" : "", take));
+    const takeIt = h("div.row", {}, field(t("my_time"), chosen), button("take_time", need.state === "open" && !need.just_turned ? ".main" : "", take));
     if (need.state === "open") {
       const at = need.start_at;
       const latest = (need.programs[0] ?? need).latest_start; // of the program shown
@@ -380,19 +418,21 @@ function card(device) {
         at ? h("p.big", {}, need.programs.length ? t("best_program", need.program, soon ? t("now") : when(at))
           : soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : h("p.big", {}, t("no_time")),
         ...need.programs.slice(at ? 1 : 0).map((p) => h("p.quiet", {}, alternative(p))),
-        at && !soon && !gone && h("p", {}, t("delay", span(minutesTo(at)))),
+        at && !gone && (need.to_set ? h("p", {}, atMachine(need.to_set)) : !soon && h("p", {}, t("delay", span(minutesTo(at))))),
         at && gone && h("p", {}, t("old_suggestion", when(state.status.now))),
-        at && h("p", {}, t("ready_at", when(need.ready_at)), need.waiting_saves ? ` ${t("waiting_saves", money(need.waiting_saves))}` : ""),
+        at && h("p", {}, t("ready_at", when(need.ready_at)), need.waiting_saves ? `. ${t("waiting_saves", money(need.waiting_saves))}` : ""),
         !at && reason(need),
         latest && h("p.quiet", {}, `${t("latest_start", when(latest))} (${distance(latest)})`),
-        takeIt, h("div.row", {}, itRuns(), notToday),
+        need.just_turned && h("div.row", {}, button("is_in", ".main", report("loaded", { source: "page" }))),
+        takeIt, h("div.row", {}, itRuns(), !need.urgent && at && !soon && button("urgent", "", report("first")), notToday),
       );
     } else if (need.state === "set") {
       lines.push(
         h("p.big", {}, t("starts", when(need.start_at))),
         h("p", {}, need.execution_unknown ? t("probably") : distance(need.start_at)),
+        need.to_set && !gone && h("p", {}, atMachine(need.to_set)),
         need.better_now && h("p", {}, h("strong", {}, t("better_now"))),
-        ready(need), h("div.row", {}, itRuns(".main"), notToday),
+        ready(need), h("div.row", {}, itRuns(".main"), need.take && !need.urgent && minutesTo(need.start_at) > 1 && button("urgent", "", report("first")), notToday),
         !need.execution_unknown && takeIt,
       );
     } else {
@@ -409,7 +449,7 @@ function card(device) {
   } else {
     if (isGuess(need)) lines.push(
       h("p", {}, need.state === "unconfirmed" ? t("look_at_it", when(need.chosen_start)) : t("should_be_done", when(need.ended_at))),
-      h("div.row", {}, button("finished", "", report("done")), button("did_not_run", "", report("cancel"))));
+      h("div.row", {}, !full && button("finished", "", report("done")), button("did_not_run", "", report("cancel"))));
     const [program, loaded, fields] = form(false);
     lines.push(
       need?.state === "missed" && h("p", {}, t("missed_text", when(need.ready_by), when(need.latest_start))),
@@ -418,7 +458,7 @@ function card(device) {
           onclick: () => announce({ program: p.program, ready_by: need.ready_by, not_before: need.not_before, after: need.after }) },
           `${p.program} (${t("latest_start", when(p.latest_start))})`))),
       fields,
-      h("div.row", {}, button("loaded", ".main", loaded),
+      h("div.row", {}, button("loaded_take", ".main", () => loaded({ take: true })), button("loaded", "", () => loaded()),
         button("it_runs", "", () => report("running", { source: "page", program: program.value === "any" ? null : program.value })())),
     );
   }
@@ -427,23 +467,31 @@ function card(device) {
   if (!device.watch_only && (live || queued.length || need?.state === "missed")) {
     const [, add, fields] = form(true);
     lines.push(h("details", { id: id("another"), "data-about": "another" }, h("summary", { id: id("another-open") }, t("another")),
-      fields, h("div.row", {}, button("add_load", ".main", add))));
+      fields, h("div.row", {}, button("add_load", ".main", () => add()))));
   }
   return h("section.card", { "aria-labelledby": id("name") },
     h("div.head", {}, h("h2", { id: id("name") }, device.name, need?.load && live ? `: ${need.load}` : ""),
       h("span.tag", {}, t(need?.state ?? "none"))), ...lines);
 }
 
+// what to do with its own timer
+function atMachine({ how, minutes, start_at: start, ready_at: ready }) {
+  if (minutes === 0) return t("start_it_now");
+  if (how === "none") return t("by_hand", when(start));
+  if (how === "clock") return t("set_clock", when(start));
+  if (minutes === null) return t("no_step", when(start));
+  return how === "ready-in" ? t("set_ready_in", span(minutes), when(ready)) : t("set_start_in", span(minutes), when(start));
+}
+
 // a load that waits for its machine
 function waiting(need, canGoFirst) {
-  const act = (what, body = {}) => () => change(() => api("POST", `needs/${need.id}/${what}`, body));
   const button = (name, onclick) => h("button", { id: `${need.id}-${name}`, onclick }, t(name));
   return h("li", {}, h("p", {}, need.load ? `${need.load} (${need.program})` : need.program,
       need.expected_start ? `, ${t("about", when(need.expected_start))}` : "",
       need.ready_by && `, ${t("ready_by")} ${when(need.ready_by)}`),
     need.waits_for && h("p.quiet", {}, t("waits_for", nameOf(need.waits_for))),
-    h("div.row", {}, canGoFirst && button("go_first", act("first")), button("it_runs", act("running", { source: "page" })),
-      button("not_today", act("cancel"))));
+    h("div.row", {}, canGoFirst && button("go_first", post(need.id, "first")), button("it_runs", post(need.id, "running", { source: "page" })),
+      button("not_today", post(need.id, "cancel"))));
 }
 
 // another program than the suggested one, in a line

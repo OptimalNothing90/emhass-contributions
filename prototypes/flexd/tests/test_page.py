@@ -1130,3 +1130,80 @@ def test_what_waiting_saves(browser, tmp_path):
         dishwasher = card(page, "dishwasher")
         dishwasher.get_by_role("button", name="It is loaded").click()
         dishwasher.get_by_text(re.compile("Waiting saves about 0")).wait_for()
+
+
+# -- fewer presses -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("language, width", [("en", 1200), ("de", 320)])
+def test_wash_then_dry(browser, tmp_path, language, width):
+    washer = {"type": "washing-machine", "id": "washer", "name": "Washer"}
+    house = House(tmp_path, [washer, {"type": "dryer", "id": "dryer", "name": "Dryer"}])
+    german = language == "de"
+    with visit(browser, house, language=language, width=width) as page:
+        first = card(page, "Washer")
+        first.locator("#washer-then").select_option(label="Dryer")
+        first.locator("#washer-loaded_take").click()
+        first.get_by_text(
+            "Zeit eingestellt" if german else "time taken"
+        ).first.wait_for()
+        assert house.view_of("dryer")["after"] == house.view_of("washer")["id"]
+        house.report("running", "washer", source="home")
+        house.now += timedelta(hours=5)
+        page.reload()
+        done = "müsste fertig sein" if german else "should be done"
+        first.get_by_text(done).wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        first.locator("#washer-moved_over").click()
+        first.get_by_text(done).wait_for(state="detached")
+        assert house.view_of("dryer")["state"] == "running"
+
+
+def test_what_the_timer_can_do(browser, tmp_path):
+    house = House(tmp_path, [])
+    with visit(browser, house, at="#machines") as page:
+        page.get_by_role("button", name="Add a machine").click()
+        page.get_by_label("Its own timer").select_option("ready-in")
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("Saved.").wait_for()
+        house.actions.save_device("dishwasher", {"attended": "end"}, keep=True)
+        page.reload()
+        page.get_by_role("button", name="Change", exact=True).click()
+        page.get_by_label("Name").fill("Dishes")
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("Saved.").wait_for()
+        saved = house.actions.list_devices()[0]["definition"]
+        assert (saved["delay"], saved["attended"]) == ("ready-in", "end")
+        page.get_by_role("link", name="Today").click()
+        dishes = card(page, "Dishes")
+        dishes.get_by_role("button", name="Loaded, I follow flexd").click()
+        dishes.get_by_text(
+            re.compile("Set its timer: ready in|Start it now")
+        ).wait_for()
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_today_is_different(browser, tmp_path, language):
+    house = House(tmp_path, [device("washer", ECO)])
+    with visit(browser, house, language=language) as page:
+        page.locator("#different-open").click()
+        page.locator("#until-quiet").fill("10:00")
+        page.locator("#set-quiet").click()
+        page.locator("#end-quiet").wait_for()
+        assert house.actions.exceptions()["quiet"]["until"].startswith(
+            "2026-07-06T10:00"
+        )
+        page.locator("#end-quiet").click()
+        page.locator("#set-quiet").wait_for()
+        assert house.actions.exceptions() == {}
+
+
+def test_a_reserve_for_the_car(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)], solve_without_demands=True)
+    with visit(browser, house, at="#machines") as page:
+        page.get_by_role("button", name="Add a car").click()
+        page.get_by_label("Name").fill("Blue car")
+        page.locator("#car-energy").fill("20")
+        page.get_by_label("Of it first").fill("5")
+        page.get_by_role("button", name="Save").click()
+        page.get_by_text("Of it 5 kWh first").wait_for()

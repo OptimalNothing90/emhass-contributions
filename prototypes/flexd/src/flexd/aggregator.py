@@ -149,6 +149,22 @@ class PowerGroup:
             return replace(self, max_power_w=tuple(w + extra for w in limit))
         return replace(self, max_power_w=limit + extra)
 
+    def leaves(self, course: list[float], least: float, runs: Many[Sequence]) -> list:
+        """A course that gives way to the `runs` that have no other time; below `least` it
+        waits."""
+        left = list(course)
+        for k in range(len(left)):
+            limit = self.max_power_w
+            if limit is None or not left[k]:
+                continue
+            limit = limit[k] if isinstance(limit, tuple) else limit
+            for run in runs:
+                since = k - run.starts[0]
+                if run.id in self.members and len(run.starts) == 1:
+                    limit -= run.powers[since] if 0 <= since < len(run.powers) else 0.0
+            left[k] = min(left[k], limit) if limit >= max(least, 1.0) else 0.0
+        return left
+
     def is_exceeded(self, watts: float, step: int = 0) -> bool:
         limit = self.max_power_w
         if limit is None:
@@ -237,6 +253,16 @@ def build_runtimeparams(
         ends.append(end)
         currents.append(0)
 
+    courses: dict[str, list[float]] = {}
+    for d in sorted(ordered, key=lambda d: d.reserve_of is not None):
+        course = d.course_from(anchor, step, horizon_steps)
+        if d.reserve_of:  # after all that somebody has given
+            given = [Sequence(i, tuple(c), (0,)) for i, c in courses.items() if c]
+            for group in groups:
+                if d.id in group.members:
+                    course = group.leaves(course, d.p_min_w, [*sequences, *given])
+        courses[d.id] = course
+
     for slot, d in enumerate(ordered, start=fixed_loads):
         # rounded into the window: never past the deadline, never before it opens
         end_raw = math.floor((d.deadline - anchor).total_seconds() / 60 / timestep_min)
@@ -249,7 +275,7 @@ def build_runtimeparams(
             if d.window_start is None
             else min(max(to_step(d.window_start), 0), horizon_steps)
         )
-        course = d.course_from(anchor, step, horizon_steps)
+        course = courses[d.id]
         while course and not course[-1]:  # it ends with power: only one place fits
             course.pop()
         free = [

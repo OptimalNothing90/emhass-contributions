@@ -688,7 +688,7 @@ def test_a_registry_of_the_version_before_can_read_the_devices(tmp_path):
     house = home(tmp_path, WASHER)
     house.actions.save_device("tumbler", {"type": "dryer"})
     (saved,) = json.loads((tmp_path / "devices.json").read_text("utf-8"))
-    assert "attended" not in saved
+    assert not {"attended", "delay", "delay_step_min"} & saved.keys()
     house.actions.save_device("tumbler", {"attended": "no"}, keep=True)
     house.restart()
     (tumbler,) = [d for d in house.actions.list_devices() if d["id"] == "tumbler"]

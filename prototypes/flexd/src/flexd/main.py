@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from flexd.access import AccessGuard
 from flexd.actions import Actions
 from flexd.aggregator import PowerGroup
+from flexd.cars import EVCC
 from flexd.config import (
     FALLBACK,
     FlexdConfig,
@@ -23,7 +24,9 @@ from flexd.config import (
 )
 from flexd.devices import DeviceManager
 from flexd.emhass_driver import EmhassDriver
+from flexd.household import Exceptions
 from flexd.learned import Learned
+from flexd.models import FORCED
 from flexd.joint import JointPlanner, Schedule
 from flexd.plan_view import PlanView
 from flexd.registry import Registry
@@ -114,7 +117,14 @@ class Flexd:
             step=step,
             horizon_steps=cfg.horizon_steps,
             groups=tuple(
-                PowerGroup(g.id, g.max_power_w, frozenset(g.members), g.one_at_a_time)
+                PowerGroup(
+                    g.id,
+                    g.max_power_w,
+                    # what a car gets at once is a demand of its own, on the same line
+                    frozenset(g.members)
+                    | {m + FORCED for m in g.members if not m.startswith(f"{EVCC}-")},
+                    g.one_at_a_time,
+                )
                 for g in cfg.power_groups
             ),
             min_saving=cfg.min_saving,
@@ -166,6 +176,7 @@ class Flexd:
                 planner=planner,
                 on_change=self.scheduler.notify_change,
                 learned=Learned(cfg.data_dir / "learned.json"),
+                exceptions=Exceptions(cfg.data_dir / "exceptions.json"),
             ),
             settings=settings(cfg),
             meters_path=cfg.data_dir / "meters.json",
@@ -173,6 +184,8 @@ class Flexd:
             + [""] * (cfg.fixed_loads - len(cfg.fixed_load_names)),
             default_ttl_s=cfg.default_ttl_s,
         )
+        self.scheduler.on_adopted = self.actions.adopted
+        self.actions.devices.loads = self.actions.loads
         self.mqtt = MqttLink(cfg.mqtt, self.actions)
 
     def web_app(self) -> FastAPI:
@@ -199,6 +212,7 @@ class Flexd:
             await asyncio.sleep(60)
             try:
                 await asyncio.to_thread(self.actions.tick)
+                await self.mqtt.send_messages()
             except Exception:
                 log.exception("reading the meters failed; going on")
 

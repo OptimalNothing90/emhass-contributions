@@ -204,6 +204,10 @@ class DeviceDefinition(BaseModel):
     quiet: list[str] = []  # daily windows in which it must not run, "22:00-06:00"
     # what somebody has to be at home for (`at_home`): the type's when not given
     attended: Literal["no", "end", "run"] = "no"
+    # its own timer: hours until it starts or until it is ready, the time of day, or none.
+    # Not given: nobody has said
+    delay: Literal["start-in", "ready-in", "clock", "none"] | None = None
+    delay_step_min: int = Field(default=60, ge=1, le=180)
 
     @model_validator(mode="before")
     @classmethod

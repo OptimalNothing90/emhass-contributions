@@ -340,6 +340,9 @@ async def test_the_new_start_takes_the_place_of_the_old_one(tmp_path, monkeypatc
     monkeypatch.setattr(main, "Flexd", Flexd)
     monkeypatch.setattr(main, "emhass_differs", lambda c, d: differs(c, d, pause_s=0))
     running = asyncio.create_task(main.run())
+    async with asyncio.timeout(20):
+        while len(starts) < 2:
+            await asyncio.sleep(0.01)
     await asyncio.sleep(0.5)
     assert starts == [30, 15]  # and it stays
     assert not running.done()

@@ -124,6 +124,11 @@ NOTES = {
         "for a few cents, and washing ends when somebody can take it out. In the "
         "simulated week all 55 loads run now, 38 to 42 with 0.2.0. For flexd 0.4.0."
     ),
+    "W2": (
+        'flexd asks for less. "Loaded, I follow flexd" is one press, flexd says what to '
+        "set at the machine, and a task ends when the drum is empty. Messages go to the "
+        "household, the first answer counts, one reminder at most. For flexd 0.4.0."
+    ),
 }
 
 

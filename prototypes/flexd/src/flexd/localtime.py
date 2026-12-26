@@ -132,10 +132,14 @@ def parse_presence(value: str) -> tuple[set[int], str, str]:
 
 
 def absences(
-    present: list[str], tz: ZoneInfo, since: datetime, until: datetime
+    present: list[str],
+    tz: ZoneInfo,
+    since: datetime,
+    until: datetime,
+    sundays: tuple[datetime, datetime] | None = None,
 ) -> list[tuple[datetime, datetime]]:
     """The times that touch [since, until) in which nobody is there or awake, each from its
-    real begin to its real end."""
+    real begin to its real end. `sundays`: holidays, in which every day is one."""
     there = []
     # a weekly window comes back within two weeks, also when the clock change skips it once
     far = timedelta(days=15)
@@ -144,14 +148,27 @@ def absences(
             first, last, tz, since - far, until + far
         ):
             a, b = max(begins), min(ends)
-            if day.weekday() in days and a < b:  # the clock change can skip it
-                there.append((a, b))
-    away, left = [], None
-    for a, b in sorted(there):
-        if left and left < a and left < until and a > since:
+            if a < b:  # the clock change can skip it
+                there += _on_its_days((a, b), day.weekday(), days, sundays)
+    away, left = [], since - far
+    for a, b in [*sorted(there), (until + far, until + far)]:
+        if left < a and left < until and a > since:
             away.append((left, a))
-        left = max(left or b, b)
+        left = max(left, b)
     return away
+
+
+def _on_its_days(window: tuple, weekday: int, days: set[int], sundays) -> list[tuple]:
+    """The parts of a window that count: by the day outside the holidays, and in them as on
+    a Sunday."""
+    a, b = window
+    if sundays is None:
+        return [window] if weekday in days else []
+    begins, ends = sundays
+    parts = [(a, min(b, begins)), (max(a, ends), b)] if weekday in days else []
+    if 6 in days:
+        parts.append((max(a, begins), min(b, ends)))
+    return [(x, y) for x, y in parts if x < y]
 
 
 def _barred(duration: timedelta, blocks, unattended) -> list[tuple[datetime, datetime]]:

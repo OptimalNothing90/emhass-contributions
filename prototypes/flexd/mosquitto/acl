@@ -13,8 +13,11 @@ topic write flexd/demands/+/+/refresh
 topic write flexd/templates/+/+/start
 topic write flexd/devices/+/+/announce
 topic write flexd/devices/+/+/set
+topic write flexd/devices/+/+/taken-out
 topic write flexd/devices/+/+/running
 topic write flexd/devices/+/+/done
 topic write flexd/devices/+/+/cancel
 topic write flexd/devices/+/+/first
+topic write flexd/devices/+/+/loaded
 topic write flexd/devices/+/+/power
+topic write flexd/devices/+/+/remind

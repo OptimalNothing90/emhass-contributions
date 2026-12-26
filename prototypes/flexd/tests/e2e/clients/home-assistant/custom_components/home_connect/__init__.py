@@ -146,6 +146,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.services.async_register(DOMAIN, "hand", hand)
 
     async def notify(call: ServiceCall) -> None:
+        if call.data["message"] == "clear_notification":
+            hass.states.async_set("standin.cleared", call.data["data"]["tag"])
+            return
         hass.states.async_set(
             "standin.phone",
             dt.utcnow().isoformat(),

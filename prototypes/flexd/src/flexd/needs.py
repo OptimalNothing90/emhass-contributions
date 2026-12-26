@@ -133,6 +133,9 @@ class ProgramNeed(BaseModel):
     source: str = Field(pattern=ID_PATTERN)
     load: str | None = Field(default=None, max_length=60)  # "sports kit"
     has_waited: bool = False  # in the queue: nobody may be there when its turn comes
+    urgent: bool = False  # once: no hour is cheap enough to wait for
+    # somebody has said then that they do what flexd says: the first time it finds is taken
+    followed_at: AwareDatetime | None = None
     turn: int = 0  # in the queue of its device the lowest comes first, then the oldest
     program: Program
     chosen: bool = False  # somebody named the program, it is not just the usual one
@@ -141,6 +144,7 @@ class ProgramNeed(BaseModel):
     options: list[Program] = []
     ready_by: AwareDatetime
     not_before: AwareDatetime | None = None
+    wished: AwareDatetime | None = None  # the `ready_by` that somebody has said
     # which of the two somebody has said; the others are from the rules
     said: list[Literal["ready_by", "not_before"]] = []
     # the need this one has to wait for, and the minutes to move the load over
@@ -157,6 +161,8 @@ class ProgramNeed(BaseModel):
     ended_at: AwareDatetime | None = None
     # somebody has said that it is done; else its time was up
     reported_done: bool = False
+    taken_out: bool = False  # somebody has emptied the machine
+    remind_at: AwareDatetime | None = None  # when to say once more that it is full
     # a `set` run whose time has come without a report
     execution_unknown: bool = False
     # What a power meter says about the program of a run (flexd.learned.recognise); None
@@ -183,6 +189,9 @@ class ProgramNeed(BaseModel):
         "actual_start",
         "announced_at",
         "ended_at",
+        "remind_at",
+        "wished",
+        "followed_at",
     )
     @classmethod
     def _utc(cls, v: datetime | None) -> datetime | None:
@@ -199,6 +208,10 @@ class ProgramNeed(BaseModel):
         if missing:
             raise ValueError(f"need {self.id} is {self.state} without its time")
         return self
+
+    @property
+    def take(self) -> bool:
+        return self.followed_at is not None
 
     @property
     def is_live(self) -> bool:
@@ -370,6 +383,11 @@ def in_machine(needs: list[ProgramNeed], device: str) -> ProgramNeed | None:
     return max(own, key=when, default=None)
 
 
+def follower_of(needs: list[ProgramNeed], need_id: str) -> ProgramNeed | None:
+    """What takes this load over."""
+    return next((n for n in needs if n.after == need_id and not n.is_over), None)
+
+
 def is_taken(last: ProgramNeed | None) -> bool:
     """A load that nobody has started in time is still in there."""
     return last is not None and (last.is_live or last.state is State.MISSED)
@@ -385,7 +403,7 @@ def turns(
     free: dict[str, datetime] = {}  # by device
     for need in needs:
         if is_taken(need) and need is in_machine(needs, need.device):
-            begins = need.start or starts.get(need.id) or now
+            begins = need.start or starts.get(need.id) or need.earliest_from(now)
             over = need.latest_end or begins + need.program.duration
             ends[need.id] = max(over, now)
             free[need.device] = ends[need.id] + change
@@ -441,7 +459,8 @@ def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
         by_id[need.id] = need.model_copy(update=known)
     queued = {n.device for n in needs if n.state is State.QUEUED}
     for need in list(by_id.values()):
-        if need.state in (State.OPEN, State.SET) and need.device in queued:
+        hurry = need.urgent or need.device in queued
+        if need.state in (State.OPEN, State.SET) and hurry:
             by_id[need.id] = need.model_copy(update={"is_awaited": True})
     for need in reversed(list(by_id.values())):
         first = by_id.get(need.after) if need.after else None

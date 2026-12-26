@@ -17,9 +17,16 @@ from paho.mqtt.properties import Properties
 from flexd.actions import Actions
 from flexd.config import MqttConfig, secret
 from flexd.errors import Invalid, Refused, Unknown
+from flexd.household import REMIND_MIN
 from flexd.models import CONFIG, Demand, utcnow
 from flexd.needs import JUST_NOW
-from flexd.transports.rest_api import MAX_BODY_BYTES, Announce, Running, SetStart
+from flexd.transports.rest_api import (
+    Announce,
+    Loaded,
+    MAX_BODY_BYTES,
+    Running,
+    SetStart,
+)
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +61,7 @@ class MqttBridge:
         self._timer: asyncio.Task | None = None
         self._state: str | None = None  # the state word last sent
         self._devices: dict[tuple[str, str], str] = {}  # what was last sent
+        self._said: str | None = None  # the messages the broker has
         self._under_way: dict[str, str] = {}  # the runs whose end is news -> device
 
     # -- intake ---------------------------------------------------------------
@@ -145,6 +153,16 @@ class MqttBridge:
     async def _done(self, source: str, device: str, payload: str) -> None:
         self._actions.done(device)
 
+    async def _loaded(self, source: str, need: str, payload: str) -> None:
+        body = Loaded(**(_json_object(payload or "{}") | {"source": source}))
+        self._actions.loaded(need, **body.model_dump())
+
+    async def _taken_out(self, source: str, device: str, payload: str) -> None:
+        self._actions.taken_out(device)
+
+    async def _remind(self, source: str, device: str, payload: str) -> None:
+        self._actions.remind(device, in_min=float(payload or REMIND_MIN))
+
     async def _cancel(self, source: str, device: str, payload: str) -> None:
         self._actions.cancel(device)
 
@@ -162,8 +180,11 @@ class MqttBridge:
         ("devices", "set"): _set_start,
         ("devices", "running"): _running,
         ("devices", "first"): _first,
+        ("devices", "loaded"): _loaded,
         ("devices", "done"): _done,
         ("devices", "cancel"): _cancel,
+        ("devices", "taken-out"): _taken_out,
+        ("devices", "remind"): _remind,
     }
 
     # -- publish ----------------------------------------------------------------
@@ -295,6 +316,18 @@ class MqttBridge:
                 topic = f"{self._base}/plan/devices/{name}/{leaf}"
                 await self._client.publish(topic, value, retain=True)
         self._devices = values
+        await self._send_messages()
+
+    async def send_messages(self) -> None:
+        """Time alone makes one due."""
+        async with self._sending:
+            await self._send_messages()
+
+    async def _send_messages(self) -> None:
+        said = json.dumps(self._actions.messages())
+        if said != self._said:
+            await self._client.publish(f"{self._base}/plan/messages", said, retain=True)
+        self._said = said
 
     async def _say_done(self, device: str, need: dict) -> None:
         """Once and not retained: something to act on, not a state."""
@@ -389,6 +422,10 @@ class MqttLink:
             return
         await self.bridge.clear_expired(gone)
         await self.bridge.publish_plan(state=state, reason=reason)
+
+    async def send_messages(self) -> None:
+        if self.bridge is not None:
+            await self.bridge.send_messages()
 
     async def publish_off(self, demand_id: str) -> None:
         if self.bridge is None:

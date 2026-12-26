@@ -1,0 +1,163 @@
+[
+    {
+        "id": "flexd-house",
+        "type": "tab",
+        "label": "flexd: the household",
+        "disabled": false,
+        "info": "Set the variables: double-click the tab, Environment Variables.",
+        "env": [
+            {
+                "name": "FLEXD",
+                "value": "http://<flexd-host>:8321",
+                "type": "str"
+            },
+            {
+                "name": "FLEXD_TOKEN",
+                "value": "",
+                "type": "str"
+            },
+            {
+                "name": "NTFY",
+                "value": "https://<your-ntfy>",
+                "type": "str"
+            },
+            {
+                "name": "KEEPER",
+                "value": "<topic-of-whoever-looks-after-flexd>",
+                "type": "str"
+            },
+            {
+                "name": "TOPIC",
+                "value": "<your-topic>",
+                "type": "str"
+            },
+            {
+                "name": "NODE_RED",
+                "value": "http://<node-red-host>:1880",
+                "type": "str"
+            },
+            {
+                "name": "TIMEZONE",
+                "value": "Europe/Berlin",
+                "type": "str"
+            }
+        ]
+    },
+    {
+        "id": "flexd-house-note",
+        "type": "comment",
+        "z": "flexd-house",
+        "name": "One flow for all machines: only what somebody has to do. Set the variables in the tab's properties.",
+        "info": "",
+        "x": 350,
+        "y": 40,
+        "wires": []
+    },
+    {
+        "id": "flexd-house-look",
+        "type": "inject",
+        "z": "flexd-house",
+        "name": "every minute",
+        "props": [],
+        "repeat": "60",
+        "once": true,
+        "onceDelay": 5,
+        "topic": "",
+        "x": 130,
+        "y": 120,
+        "wires": [
+            [
+                "flexd-house-next"
+            ]
+        ]
+    },
+    {
+        "id": "flexd-house-next",
+        "type": "function",
+        "z": "flexd-house",
+        "name": "what is new",
+        "func": "// Calls flexd, and comes back here with msg.step\nfunction flexd(step, method, path, payload) {\n    msg.step = step;\n    msg.method = method;\n    msg.url = env.get(\"FLEXD\") + \"/api/v1/\" + path;\n    msg.headers = env.get(\"FLEXD_TOKEN\") ? { Authorization: \"Bearer \" + env.get(\"FLEXD_TOKEN\") } : {};\n    msg.payload = payload;\n    return [msg, null, null];\n}\nconst clock = (iso) => new Date(iso).toLocaleTimeString(\"en-GB\", { hour: \"2-digit\", minute: \"2-digit\", timeZone: env.get(\"TIMEZONE\") });\nfunction tell(message, actions) {\n    msg.method = \"POST\";\n    msg.url = env.get(\"NTFY\");\n    msg.headers = {};\n    msg.payload = { topic: env.get(\"TOPIC\"), title: msg.name || msg.machine, message, actions };\n    return [null, null, msg];\n}\nconst said = msg.payload || {};\n\nconst look = () => flexd(\"news\", \"GET\", \"messages/news?client=node-red\");\nconst answers = flow.get(\"answers\") || {}; // the key of a button -> what it means\n\nif (msg.req) { // a button; flexd takes the first answer only\n    const { id, does } = answers[msg.req.params.key] || {};\n    msg.payload = \"\";\n    const heard = RED.util.cloneMessage({ res: msg.res, payload: \"\" });\n    delete msg.req;\n    delete msg.res;\n    if (!id) return [null, heard, null];\n    const [call] = flexd(\"said\", \"POST\", `messages/${id}/answer`, { do: does });\n    return [call, heard, null];\n}\nif (msg.step !== \"news\") return look(); // every minute, and after an answer\nif (!(msg.statusCode < 400)) return null; // flexd is away; the next look is in a minute\n\nconst { new: fresh, changed, gone } = said;\nconst kept = Object.fromEntries(Object.entries(answers).filter(([, a]) => ![...gone, ...fresh, ...changed].some((m) => m.tag === a.tag)));\n// 2: one that has only changed makes no sound\nconst out = [...fresh.map((m) => [m, 3]), ...changed.map((m) => [m, 2])].map(([news, priority]) => {\n    const actions = news.answers.map(({ label, do: does }) => {\n        const key = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);\n        kept[key] = { tag: news.tag, id: news.id, does };\n        return { action: \"http\", label, method: \"POST\", clear: true, url: `${env.get(\"NODE_RED\")}/flexd/household/${key}` };\n    });\n    const topic = env.get(news.to === \"keeper\" ? \"KEEPER\" : \"TOPIC\");\n    return { method: \"POST\", url: env.get(\"NTFY\"), headers: {}, payload: { topic, title: news.title, message: news.text, priority, actions } };\n});\nflow.set(\"answers\", kept);\nreturn [null, null, out];\n",
+        "outputs": 3,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 350,
+        "y": 120,
+        "wires": [
+            [
+                "flexd-house-flexd"
+            ],
+            [
+                "flexd-house-heard"
+            ],
+            [
+                "flexd-house-phone"
+            ]
+        ]
+    },
+    {
+        "id": "flexd-house-flexd",
+        "type": "http request",
+        "z": "flexd-house",
+        "name": "flexd",
+        "method": "use",
+        "ret": "obj",
+        "paytoqs": "ignore",
+        "url": "",
+        "persist": false,
+        "senderr": false,
+        "x": 570,
+        "y": 80,
+        "wires": [
+            [
+                "flexd-house-next"
+            ]
+        ]
+    },
+    {
+        "id": "flexd-house-phone",
+        "type": "http request",
+        "z": "flexd-house",
+        "name": "message to the phone (ntfy)",
+        "method": "use",
+        "ret": "obj",
+        "paytoqs": "ignore",
+        "url": "",
+        "persist": false,
+        "senderr": false,
+        "x": 630,
+        "y": 160,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "flexd-house-answer",
+        "type": "http in",
+        "z": "flexd-house",
+        "name": "",
+        "url": "/flexd/household/:key",
+        "method": "post",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 130,
+        "y": 200,
+        "wires": [
+            [
+                "flexd-house-next"
+            ]
+        ]
+    },
+    {
+        "id": "flexd-house-heard",
+        "type": "http response",
+        "z": "flexd-house",
+        "name": "",
+        "statusCode": "200",
+        "headers": {},
+        "x": 570,
+        "y": 200,
+        "wires": []
+    }
+]

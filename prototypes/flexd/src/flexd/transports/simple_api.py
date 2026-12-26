@@ -6,6 +6,8 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
 from flexd.actions import Actions
+from flexd.cars import BY_HAND
+from flexd.household import REMIND_MIN
 from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, MAX_TTL_S
 from flexd.needs import JUST_NOW
 
@@ -102,6 +104,8 @@ def create_simple_router(actions: Actions) -> APIRouter:
         transfer_min: float | None = None,
         load: str | None = None,
         another: bool = False,
+        then: str | None = None,
+        take: bool = False,
     ):
         _, new = actions.announce(
             device,
@@ -113,8 +117,16 @@ def create_simple_router(actions: Actions) -> APIRouter:
             transfer_min=transfer_min,
             load=load,
             another=another,
+            then=then,
+            take=take,
         )
         return PlainTextResponse("1", 201 if new else 200)
+
+    @router.post("/needs/{need}/loaded")
+    def loaded(need: str, moved_over: bool = False):
+        """A load that waited is in the machine, and I do what flexd says."""
+        actions.loaded(need, source=BY_HAND, moved_over=moved_over)
+        return "1"
 
     @router.post("/needs/{need}/first")
     def go_first(need: str):
@@ -148,6 +160,22 @@ def create_simple_router(actions: Actions) -> APIRouter:
         actions.done(device)
         return "1"
 
+    @router.post("/devices/{device}/taken-out")
+    def taken_out(device: str):
+        actions.taken_out(device)
+        return "1"
+
+    @router.post("/devices/{device}/remind")
+    def remind(device: str, in_min: float = REMIND_MIN):
+        actions.remind(device, in_min=in_min)
+        return "1"
+
+    @router.post("/exceptions/{kind}")
+    def exception(kind: str, until: str = ""):
+        """Until HH:MM or a date; without one it is over."""
+        actions.set_exception(kind, until=until or None)
+        return "1"
+
     @router.post("/devices/{device}/cancel")
     def cancel(device: str):
         actions.cancel(device)
@@ -173,6 +201,8 @@ def create_simple_router(actions: Actions) -> APIRouter:
             )
         if value == "state":
             return need.get("state") or "none"
+        if value == "to_empty":
+            return "1" if device in actions.devices.full(actions.clock()) else "0"
         if value in ("program", "reason", "waits_for"):
             return need.get(value) or "-"
         raise HTTPException(404, detail="unknown value")

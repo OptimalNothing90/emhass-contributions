@@ -83,6 +83,8 @@ These hold for every package that changes flexd. Report on them in `## Outcome`.
   added and removed.
 - **Comments say why**, not which review found it.
 - **Review** the diff with Codex `gpt-6.3-astra` before the merge, and check each finding yourself.
+  Two rounds at most; a third only when the second finds something severe: lost data, a false "done", a dryer at
+  night, a car that misses its goal, a crash. Everything else goes as a list into `## Outcome` and to a later package.
 - **Both readers.** What a person can do on the page, an agent can do through MCP, and the other way round.
 
 ### Gates

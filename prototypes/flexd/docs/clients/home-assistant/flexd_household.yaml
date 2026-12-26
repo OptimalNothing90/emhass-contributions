@@ -1,0 +1,74 @@
+blueprint:
+  name: "flexd: tell the household what has to be done"
+  description: >-
+    One automation for all machines. A message only when somebody has to do something:
+    washing that nobody has taken out, a machine without a timer that has to be started
+    by hand. Whoever answers first answers for all, and the message disappears everywhere.
+    A fault goes to whoever looks after flexd.
+    Needs the two rest_commands from the flexd guide for Home Assistant.
+  domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    household:
+      name: The household
+      description: A notify group with the phones of everybody who does the washing
+      default: notify.mobile_app_phone
+      selector: {text: {}}
+    keeper:
+      name: Whoever looks after flexd
+      default: notify.mobile_app_phone
+      selector: {text: {}}
+
+mode: queued
+max: 20
+
+triggers:
+  - trigger: time_pattern
+    minutes: "/1"
+  - trigger: event
+    event_type: mobile_app_notification_action
+
+variables:
+  household: !input household
+  keeper: !input keeper
+  # an answer carries what it means: "FLEXD|washer-3-empty-1|remind"
+  said: "{{ (trigger.event.data.action | default('')).split('|', 2) if trigger.platform == 'event' else [] }}"
+
+conditions:
+  - "{{ trigger.platform != 'event' or said[0] == 'FLEXD' }}"
+
+actions:
+  - if: "{{ said | length == 3 }}"
+    then:
+      - action: rest_command.flexd_post
+        data: {path: "messages/{{ said[1] }}/answer", body: "{{ dict(do=said[2]) }}"}
+        continue_on_error: true # somebody was faster, or flexd is away
+  - action: rest_command.flexd_get
+    data: {path: "messages/news?client=home-assistant"}
+    response_variable: answer
+    continue_on_error: true
+  - condition: "{{ answer is defined and answer.status < 400 }}"
+  - repeat:
+      for_each: "{{ answer.content.gone }}"
+      sequence:
+        - action: "{{ household if repeat.item.to == 'household' else keeper }}"
+          continue_on_error: true
+          data: {message: clear_notification, data: {tag: "{{ repeat.item.tag }}"}}
+  - repeat:
+      for_each: "{{ answer.content.new + answer.content.changed }}"
+      sequence:
+        - variables:
+            actions: >-
+              {% set found = namespace(all=[]) %}
+              {% for a in repeat.item.answers %}
+              {% set found.all = found.all + [dict(title=a.label, action='FLEXD|' ~ repeat.item.id ~ '|' ~ a.do)] %}
+              {% endfor %}
+              {{ found.all }}
+        - action: "{{ household if repeat.item.to == 'household' else keeper }}"
+          continue_on_error: true
+          data:
+            title: "{{ repeat.item.title }}"
+            message: "{{ repeat.item.text }}"
+            # one that has only changed does not ring again
+            data: "{{ dict(tag=repeat.item.tag, actions=actions, alert_once=repeat.item in answer.content.changed) }}"

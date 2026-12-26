@@ -21,6 +21,12 @@ The page only uses flexd's [REST API](clients/agents.md), so everything on it is
    other machines around it.
 4. **It runs** and **It is finished** are optional. They make the plan for the other machines better.
 
+**In one press: "Loaded, I follow flexd".** The time flexd finds is taken at once, and the card says what to set at the machine, for example "Set its timer:
+ready in 7 h", when you have chosen its kind of timer under Machines. "Then into the dryer" plans the dryer with it.
+
+When washing is done, its card says so until somebody presses **Taken out**, **Moved over, it dries**, or **Moved over, and the next one is in**.
+**Today is different** at the bottom has quiet for longer, nobody home and holidays, each with an end ([what they do](devices.md#when-today-is-different)).
+
 **One more load** adds the next one while the machine is taken, with a name if you like ("sports kit"). The loads that wait stand
 below, each with about when it can start. **This one first** moves it to the front. While another load waits, flexd does not wait for a
 cheap hour, and says so when the machine's timer is set already. Else the card says what waiting saves
@@ -58,7 +64,7 @@ reached. If not, it says how much will be missing. **Why then?** compares the pl
   measured them at the time shown. evcc asks every five minutes. Goal and mode belong to evcc; the card links there. When
   evcc does not say clearly which car is which, the card is called "evcc 1" and shows no charge.
 - **Other cars**: *Add a car*, here or under Machines. Give the energy, or the battery's size and two percentages, the
-  time, and what the charger can do. flexd does not see how much has been charged and goes on planning the whole amount,
+  time, and what the charger can do. A part of it can be a **reserve** that is charged from the next quarter of an hour on, whatever it costs, for the unexpected. It keeps the power limits of the house: beside a machine that runs it may be less. flexd does not see how much has been charged and goes on planning the whole amount,
   so change the car when it needs less and take it out when it is done. Something of yours has to switch the charger
   by the [setpoint](clients/agents.md#2-read-the-plan-for-that-demand); flexd switches nothing.
 - **Cars that a client has registered** (a demand of `type: ev`) are shown and changed there.

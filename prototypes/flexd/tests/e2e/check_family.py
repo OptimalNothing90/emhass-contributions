@@ -221,7 +221,7 @@ class Home(House):
 
 
 class Week:
-    def __init__(self, path: Path, manner, seed: int, days: int, emhass, worth):
+    def __init__(self, path: Path, manner, seed, days, emhass, worth, meter=False):
         self.manner, self.seed, self.days = manner, seed, days
         self.end = on(BEGIN + timedelta(days=days + 1), 0)
         self.draw = random.Random(
@@ -242,6 +242,9 @@ class Week:
         self.charge, self.car = 0.5, None
         # "one more load", since 0.4.0
         self.can_queue = hasattr(self.home.actions, "go_first")
+        # "I follow flexd", "taken out" and messages, the same
+        self.follows = hasattr(self.home.actions, "taken_out")
+        self.meter, self.told = meter, []  # the day of each message
 
     # -- buttons -----------------------------------------------------------------------
     def press(self, what: str, action, *args, **more):
@@ -270,12 +273,25 @@ class Week:
 
     def take(self, load: Load, start: datetime) -> bool:
         flexd = self.home.actions
+        if self.meter and self.manner == "told":
+            return True  # they set the timer, and the meter sees the start
         took = self.press("set", flexd.set_start, load.need, start.isoformat())
         return took is not None
 
     def says_it_runs(self, load: Load) -> None:
         flexd = self.home.actions
         self.press("running", flexd.running, load.need, source="page")
+
+    def drier_of(self, load: Load) -> Load | None:
+        found = [x for x in self.loads if x.dries == load.id and x.state == "waiting"]
+        return found[0] if found and not found[0].need else None
+
+    def with_dryer(self, load: Load, wishes: dict) -> Load | None:
+        """Wash, then dry: one press for both."""
+        dryer = self.drier_of(load) if self.follows else None
+        if dryer:
+            wishes["then"] = "dryer"
+        return dryer
 
     # -- the life of a load --------------------------------------------------------------
     def put_in(self, load: Load, now: datetime) -> None:
@@ -301,6 +317,11 @@ class Week:
         elif not self.asks:
             late = self.draw.choice([90, 180, 360]) if load.manner == "late" else 0
             load.begins = awake(now + late * MINUTE)
+        elif self.follows and load.need and load.device != "dryer":
+            if self.meter and self.manner == "told":  # it sees the start
+                self.decide(load, now)
+            else:
+                self.is_in(load, now)
         elif load.need:
             need = self.home.actions.need(load.need)
             if need["ready_by"]:
@@ -313,7 +334,12 @@ class Week:
     def correct(self, device: str) -> None:
         """flexd names a load that is not in there any more: they say that it is done."""
         need = self.home.view_of(device)
-        if need and need["state"] in ("open", "set", "running", "missed"):
+        known = (
+            ("open", "set", "missed")
+            if self.meter
+            else ("open", "set", "missed", "running")
+        )
+        if need and need["state"] in known:
             shown = [x for x in self.loads if x.need == need["id"]]
             if shown and shown[0].state == "emptied":
                 self.press("done", self.home.actions.done, need["id"])
@@ -325,11 +351,13 @@ class Week:
             if first.need is None:
                 return
             wishes["after"] = first.need
-        flexd = self.home.actions
+        flexd, dryer = self.home.actions, self.with_dryer(load, wishes)
         got = self.press("queue", flexd.announce, load.device, another=True, **wishes)
         if got is None:
             return
         load.need = got[0]["id"]
+        if dryer:
+            dryer.need = got[0]["then"]
         inside, view = self.inside[load.device], self.home.view_of(load.device)
         if inside and inside.state == "loaded" and view["id"] == inside.need:
             if view["better_now"]:  # they stand beside it
@@ -345,8 +373,14 @@ class Week:
         waits = self.seen(first) if first else None
         if waits and waits["state"] in ("open", "set", "running"):
             wishes["after"] = waits["id"]
-        if self.can_queue:
+        known = self.home.view_of(load.device)
+        if self.can_queue and not (
+            self.follows and (known is None or known["ended_at"])
+        ):
             wishes["another"] = True
+        if self.follows and load.manner not in ("early", "late", "remember"):
+            wishes["take"] = True
+        dryer = self.with_dryer(load, wishes)
         got = self.press("announce", flexd.announce, load.device, **wishes)
         if got is None and "after" in wishes:
             del wishes["after"]
@@ -363,6 +397,8 @@ class Week:
             load.begins = awake(now + 10 * MINUTE)
             return
         load.need = need["id"]
+        if dryer:
+            dryer.need = need["then"]
         if need["ready_by"]:
             load.ready_by = datetime.fromisoformat(need["ready_by"])
         self.solve()  # they wait for the answer
@@ -379,6 +415,14 @@ class Week:
             start = self.suggestion(load)
         if self.can_queue and load.dries:
             return  # they look again when they move it over
+        need = self.home.actions.need(load.need)
+        if need["state"] == "set":  # flexd has taken it for them
+            load.begins = max(datetime.fromisoformat(need["chosen_start"]), now)
+            load.shown.append(load.begins)
+            if load.manner == "off_hour":
+                off = self.draw.choice([-60, 60]) * MINUTE
+                load.begins = max(load.begins + off, now + 5 * MINUTE)
+            return
         if start is None:
             self.wrong["no time after announcing"] += 1
             return
@@ -441,9 +485,36 @@ class Week:
                 return
             if first.emptied is None:
                 self.take_out(first, now)
+            if self.next_one_too(load, now):
+                return
         self.start(load, now)
 
-    def start(self, load: Load, now: datetime) -> None:
+    def next_one_too(self, load: Load, now: datetime) -> bool:
+        """What was washed goes into the dryer, and the next one into the washer: one press."""
+        if not self.follows or self.manner != "told" or self.meter:
+            return False
+        need = self.home.view_of("washer")
+        (then,) = [x for x in self.loads if need and x.need == need["id"]] or [None]
+        if not then or then.state != "waiting" or self.inside["washer"]:
+            return False
+        self.inside["washer"], then.state, then.put_in = then, "loaded", now
+        then.ready_by = self.due(now, then)
+        both = {"source": "page", "moved_over": True}
+        self.start(load, now, says=False)
+        self.is_in(then, now, **both)
+        return True
+
+    def is_in(self, load: Load, now: datetime, **more) -> None:
+        """A load that waited, and they do what flexd says."""
+        more = {"source": "page"} | more
+        self.press("is in", self.home.actions.loaded, load.need, **more)
+        self.solve()
+        need = self.home.actions.need(load.need)
+        if need["state"] == "set":
+            load.begins = max(datetime.fromisoformat(need["chosen_start"]), now)
+            load.shown.append(load.begins)
+
+    def start(self, load: Load, now: datetime, says=True) -> None:
         programs = DEVICE_TYPES[KIND[load.device]]
         (program,) = [p for p in programs if p.id == load.program]
         more = self.draw.uniform(0.9, 1.1)
@@ -458,7 +529,8 @@ class Week:
             course = course[: self.draw.choice([20, 35])]
         load.state, load.start, load.course = "running", now, course
         load.end = now + len(course) * MINUTE
-        if load.manner in ("told", "double", "pause", "early", "late") and load.need:
+        says &= load.manner in ("told", "double", "pause", "early", "late")
+        if says and load.need and not self.meter:
             thorough = self.draw.random() < 0.5 and load.manner != "told"
             need = self.seen(load)
             if self.can_queue:
@@ -469,7 +541,8 @@ class Week:
     def is_finished(self, load: Load, now: datetime) -> None:
         load.state = "finished"
         if load.manner in ("told", "double", "pause") and load.need:
-            if self.draw.random() < (0.9 if self.manner == "told" else 0.5):
+            presses = self.draw.random() < (0.9 if self.manner == "told" else 0.5)
+            if presses and not self.follows:
                 self.press("done", self.home.actions.done, load.need)
         wait = self.draw.choice([5, 10, 20, 60])
         if load.manner == "drum_left":
@@ -494,6 +567,13 @@ class Week:
 
     def take_out(self, load: Load, now: datetime) -> None:
         load.state, load.emptied = "emptied", now
+        if self.follows and self.asks and load.device == "washer" and load.need:
+            need = self.home.view_of("washer")
+            # the next press says it as well: moved over, or the next one is in
+            follows = any(x.dries == load.id and x.need for x in self.loads)
+            follows |= need["id"] != load.need and need["state"] in ("open", "queued")
+            if not follows and (self.manner == "told" or self.draw.random() < 0.5):
+                self.press("taken out", self.home.actions.taken_out, load.need)
         if self.inside[load.device] is load:
             self.inside[load.device] = None
 
@@ -558,6 +638,7 @@ class Week:
                         self.put_in(load, now)
                         home.now = now
                 self.look_after(now)
+                self.listen(now)
                 if home.asked:
                     self.solve()
             self.look_at_the_plan(home.now)
@@ -579,6 +660,20 @@ class Week:
                 is_night(start) or is_night(start + program.duration - MINUTE)
             ):
                 self.wrong["flexd: dry it at night"] += 1
+
+    def listen(self, now: datetime) -> None:
+        """What the meters say, and what flexd tells the household."""
+        if self.meter:
+            for device, load in self.inside.items():
+                runs = load and load.state == "running" and now < load.end
+                minute = int((now - load.start) / MINUTE) if runs else 0
+                watts = load.course[minute] if runs else 1.0
+                self.home.actions.reading(device, watts)
+            self.home.actions.tick()
+        if self.follows and self.asks and now.minute % 5 == 0:
+            for said in self.home.actions.news("phones")["new"]:
+                if said["to"] == "household":
+                    self.told.append(now.date())
 
     def what_happens(self, now: datetime) -> None:
         d = (now.date() - BEGIN.date()).days
@@ -615,6 +710,11 @@ class Week:
         after = self.charge - flow * STEP_H / 10000
         if 0.08 <= after <= 1.02:
             self.charge = after
+
+    def by_day(self, counted: Counter) -> list[str]:
+        days = [(BEGIN + timedelta(days=d)).date() for d in range(self.days)]
+        loads = Counter(x.wanted.date() for x in self.loads)
+        return [f"{counted[d]} for {loads[d]} loads" for d in days]
 
     def due(self, at: datetime, load: Load) -> datetime:
         """Ready by when, for what is loaded at `at`."""
@@ -691,6 +791,9 @@ class Week:
             ),
             "presses a day": round(sum(presses) / max(len(presses), 1), 1),
             "presses": dict(self.pressed),
+            # a normal day of the audit has three loads: dishes, and one washing to dry
+            "presses by day": self.by_day(self.presses),
+            "messages by day": self.by_day(Counter(self.told)),
             "cost": self.cost([(x, x.start) for x in ran]),
             "the same at once": self.cost([(x, x.put_in) for x in ran]),
             "cycles": dict(self.cycles),
@@ -698,9 +801,11 @@ class Week:
         }
 
 
-def play(manner: str, seed: int, days=7, emhass=None, tell=None, worth=None) -> dict:
+def play(
+    manner: str, seed: int, days=7, emhass=None, tell=None, worth=None, meter=False
+) -> dict:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as path:
-        week = Week(Path(path), manner, seed, days, emhass, worth)
+        week = Week(Path(path), manner, seed, days, emhass, worth, meter)
         week.run()
         if tell:
             tell(week.story())
@@ -715,10 +820,13 @@ if __name__ == "__main__":
     ask.add_argument("--days", type=int, default=7)
     ask.add_argument("--loads", action="store_true", help="what became of each")
     ask.add_argument("--worth", type=float, help="worth_waiting, else its default")
+    ask.add_argument(
+        "--meter", action="store_true", help="a power meter at each machine"
+    )
     given = ask.parse_args()
     began = time.monotonic()
     tell = print if given.loads else None
     how = given.manner, given.seed, given.days, tuple(given.emhass) or None
-    found = play(*how, tell, given.worth)
+    found = play(*how, tell, given.worth, given.meter)
     print(json.dumps(found, indent=1))
     print(f"{(time.monotonic() - began) / 60:.0f} min", file=sys.stderr)

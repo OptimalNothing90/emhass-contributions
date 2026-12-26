@@ -140,6 +140,9 @@ class Scheduler:
         # for the REST handlers, which run in threads of their own
         self._loop: asyncio.AbstractEventLoop | None = None
 
+    # what follows from a plan (Actions.adopted)
+    on_adopted: Callable[[datetime], None] = staticmethod(lambda now: None)
+
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
@@ -223,6 +226,7 @@ class Scheduler:
             )
             self._view.adopt(plan, mapping, now=switch_at, schedule=schedule.to_json())
         self.planner.adopted(schedule, switch_at)
+        self.on_adopted(switch_at)
         # without a plan nothing lies within the horizon yet
         return "skipped" if plan is None else "ok"
 

@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import itertools
 import math
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -21,14 +22,16 @@ import httpx
 from pydantic import ValidationError
 
 from flexd import what_if
-from flexd.cars import BY_HAND, EVCC, cars
+from flexd.cars import BY_HAND, EVCC, FORCED, cars
 from flexd.config import DeviceDefinition
 from flexd.device_types import DEVICE_TYPES
-from flexd.devices import DeviceManager, as_json, in_short, past_instant
+from flexd.devices import DeviceManager, as_json, in_short, past_instant, refusing
 from flexd.emhass_driver import NoSolution, PlanRejected
-from flexd.errors import Conflict, Invalid, NoAnswer, Unknown
+from flexd.errors import Conflict, Invalid, NoAnswer, Refused, Unknown
 from flexd.explain import reasons, run_costs
+from flexd.household import REMIND_MIN, for_the_keeper, ring
 from flexd.meters import Meters
+from flexd.joint import EPOCH
 from flexd.localtime import is_quiet
 from flexd.models import (
     CONFIG,
@@ -38,15 +41,22 @@ from flexd.models import (
     is_number,
     utcnow,
 )
-from flexd.needs import PLANNING, ProgramNeed, State
+from flexd.needs import PLANNING, ProgramNeed, State, follower_of
 from flexd.overview import at_the_moment, problem, timeline
-from flexd.plan_view import DemandView
+from flexd.plan_view import DemandView, overlap_wh
 from flexd.runtime_params import StaleInputs
 from flexd.scheduler import Imagined
 
 OFF = DemandView(setpoint_w=0.0, on=False, clamped=False)
 # cycle results that leave the adopted plan as it was
 FAILED = ("rejected", "down", "stale_inputs")
+
+
+MAX_CLIENTS = 20  # that hand messages on
+MAX_HANDED = 200  # messages that are remembered for each of them
+HOUR = timedelta(hours=1)
+MAX_COURSE = 10_000  # steps of a reserve
+ROUNDING_WH = 5.0  # less is no shortage
 
 
 class Actions:
@@ -65,6 +75,10 @@ class Actions:
         default_ttl_s: int = 3600,
         clock: Callable[[], datetime] = utcnow,
     ):
+        self._fault_since: datetime | None = None
+        self._answering = threading.Lock()  # one after the other
+        self._cars = threading.Lock()  # a car and its reserve change together
+        self._handed: dict[str, dict] = {}  # client -> the messages it had last
         self.registry, self.view, self.scheduler = registry, view, scheduler
         self.devices = devices or DeviceManager([], tz="UTC", registry=registry)
         self._driver, self._standing = driver, standing
@@ -93,6 +107,11 @@ class Actions:
     def register(self, demand: Demand, **how: bool | None) -> Demand:
         """A new demand, or new values for one this source owns. `how`: see
         Registry.upsert."""
+        if demand.reserve_of:
+            raise Invalid("reserve_of is flexd's own; use reserve_wh of the car")
+        return self._register(demand, **how)
+
+    def _register(self, demand: Demand, **how: bool | None) -> Demand:
         self._check_id(demand.id)
         before = self.registry.get(demand.id)
         saved = self.registry.upsert(demand, now=self.clock(), **how)
@@ -131,45 +150,142 @@ class Actions:
         not_before: str | None = None,
         name: str | None = None,
         known: bool | None = None,
+        reserve_wh: float | None = None,
     ) -> dict:
         """A car that evcc does not know, entered by a person or an agent; again with other
         values to change it (`known`: see Registry.upsert). flexd does not see what it has
-        charged."""
+        charged. `reserve_wh`: so much of it is charged at once, whatever it costs."""
         now = self.clock()
         if car.startswith(f"{EVCC}-"):
             raise Conflict(f"{car}: names that begin with evcc- are evcc's")
         opens, due = self.devices.times(ready_by, not_before, now)
         if due <= now:
             raise Invalid("ready_by has passed")
-        wanted = {
-            "id": car,
-            "source": BY_HAND,
-            "type": "ev",
-            "name": name,
-            "energy_target_wh": energy_wh,
-            "nominal_power_w": max_w,
-            "p_min_w": min_w,
-            "modulating": True,
-            "window_start": opens,
-            "deadline": due,
-            "expires_at": due,
-        }
-        try:
-            demand = Demand(**wanted)
-        except ValidationError as exc:
-            raise Invalid(in_short(exc)) from exc
-        self.register(demand, known=known)
+        if car.endswith(FORCED):
+            raise Invalid(f"a name cannot end with {FORCED}")
+        with self._cars:
+            before, at_once = self._reserve_of(car), None
+            with refusing():
+                if reserve_wh:
+                    at_once = self._reserve(car, reserve_wh, max_w, min_w, now)
+                    if at_once.energy_target_wh >= energy_wh:
+                        raise Invalid("reserve_wh is a part of energy_wh")
+                    if before and now < before.deadline and before.goes_on_as(at_once):
+                        at_once = before
+                    opens = max(opens or at_once.deadline, at_once.deadline)
+                    energy_wh -= at_once.energy_target_wh
+                demand = Demand(
+                    id=car,
+                    source=BY_HAND,
+                    type="ev",
+                    name=name,
+                    energy_target_wh=energy_wh,
+                    nominal_power_w=max_w,
+                    p_min_w=min_w,
+                    modulating=True,
+                    window_start=opens,
+                    deadline=due,
+                    expires_at=due,
+                )
+            is_new = at_once is not before
+            if is_new and at_once and before is None:
+                self._check_id(at_once.id)
+                if self.registry.get(at_once.id):
+                    raise Conflict(f"{at_once.id} is another demand")
+            goal = self.registry.get(car)
+            if goal is not None and goal.expires_at <= now:
+                goal = None
+            self._register(demand, known=known)
+            if is_new and before is not None:
+                self.registry.delete(before.id, source=BY_HAND)
+            if is_new and at_once is not None:
+                try:
+                    self._register(at_once)
+                except Refused:  # both, or everything as it was
+                    if goal is None:
+                        self.registry.delete(car, source=BY_HAND)
+                    else:
+                        self._register(goal)
+                    raise
         for saved in self.list_cars():
             if saved["id"] == car:
                 return saved
         raise Conflict(f"{car} was withdrawn at the same moment")
+
+    def _reserve(
+        self, car: str, energy_wh: float, max_w: float, min_w: float, now: datetime
+    ) -> Demand:
+        """A demand of its own beside the goal: whole steps of the plan at one power, from the
+        next one on. It is planned like all others and keeps the power limits."""
+        if not (energy_wh > 0 and 0 < max_w < math.inf and energy_wh < math.inf):
+            raise Invalid("reserve_wh and max_w must be above 0")
+        step = self.view.timestep
+        hours = step / timedelta(hours=1)
+        steps = max(1, math.ceil(energy_wh / (max_w * hours) - 1e-6))
+        watts = max(energy_wh / (steps * hours), min_w)
+        begins = now + (EPOCH - now) % step
+        ends = begins + min(steps, MAX_COURSE) * step
+        return Demand(
+            id=car + FORCED,
+            source=BY_HAND,
+            type="ev",
+            energy_target_wh=watts * steps * hours,
+            nominal_power_w=watts,
+            p_min_w=min_w,
+            modulating=True,
+            course_w=[watts],
+            window_start=begins,
+            deadline=ends,
+            expires_at=ends,
+            reserve_of=car,
+        )
+
+    def adopted(self, now: datetime) -> None:
+        """There is a new plan."""
+        with self._cars:
+            for demand in self.registry.list_active(now=now):
+                if demand.reserve_of:
+                    self._pass_on(demand, now)
+        self.devices.take_times(now)
+
+    def _pass_on(self, reserve: Demand, now: datetime) -> None:
+        """What a reserve does not get, because its power group has no room, is charged with
+        the rest of the car."""
+        goal = self.registry.get(reserve.reserve_of)
+        seen = self.view.demand_view(reserve.id, now=now)
+        if goal is None or seen is None or seen.revision != reserve.revision:
+            return
+        step, begins = self.view.timestep, reserve.window_start
+        course = reserve.course_from(begins, step, MAX_COURSE)
+        steps = self.view.intervals(reserve.id)
+        for k in range(len(course)):
+            a, b = begins + k * step, begins + (k + 1) * step
+            if b > now and any(since <= a < until for since, until, *_ in steps):
+                planned = [(since, until, w) for since, until, w, _ in steps]
+                course[k] = min(course[k], overlap_wh(planned, a, b) / (step / HOUR))
+        energy = sum(course) * (step / HOUR)
+        short = reserve.energy_target_wh - energy
+        if short <= ROUNDING_WH:
+            return
+        self._register(
+            goal.model_copy(update={"energy_target_wh": goal.energy_target_wh + short})
+        )
+        if energy > ROUNDING_WH:
+            less = {"energy_target_wh": energy, "course_w": course}
+            self._register(reserve.model_copy(update=less))
+        else:
+            self.registry.delete(reserve.id, source=BY_HAND)
+
+    def _reserve_of(self, car: str) -> Demand | None:
+        found = self.registry.get(car + FORCED)
+        return found if found and found.reserve_of == car else None
 
     def list_cars(self) -> list[dict]:
         """Every car: goal, charge, what the plan has for it (flexd.cars)."""
         now = self.clock()
         reported = self.evcc.cars(now) if self.evcc else []
         demands, iso = self.registry.list_active(now=now), self.devices.iso
-        return cars(demands, reported, self.view, self.setpoint, now, iso)
+        return cars(demands, reported, self.view, self._setpoint_of, now, iso)
 
     def list_demands(self) -> list[Demand]:
         return self.registry.list_active(now=self.clock())
@@ -220,7 +336,10 @@ class Actions:
             self._check_config_owns(demand_id, source)
             self._standing.mark_done(demand_id, now=self.clock())
         else:
-            self.registry.delete(demand_id, source=source)
+            with self._cars:
+                self.registry.delete(demand_id, source=source)
+                if source == BY_HAND and self._reserve_of(demand_id):
+                    self.registry.delete(demand_id + FORCED, source=source)
         if tell_mqtt:
             self.scheduler.notify_off(demand_id)
         self.scheduler.notify_change()
@@ -288,24 +407,23 @@ class Actions:
         found = self.devices.find(need, now)
         answer = self.devices.describe(found, now)
         if delay_step_min and answer["start_at"]:
-            step = timedelta(minutes=delay_step_min)
-            exact = max(datetime.fromisoformat(answer["start_at"]) - now, timedelta(0))
-            below = exact // step
-            steps = sorted((below, below + 1), key=lambda k: abs(k * step - exact))
-            house, planner = self.registry.snapshot(now), self.scheduler.planner
-            loads = [
-                (d.id, begins, ends, watts)
-                for d in house.demands
-                for begins, ends, watts, _ in self.view.intervals(d.id)
-                if watts > 0
-            ]
-            fits = [
-                k
-                for k in steps
-                if planner.fits_beside(found, now + k * step, house.live, now, loads)
-            ]
-            answer["delay_min"] = fits[0] * delay_step_min if fits else None
+            start, step = answer["start_at"], timedelta(minutes=delay_step_min)
+            house, loads = self.registry.snapshot(now), self.loads(now)
+            start = datetime.fromisoformat(start)
+            minutes = self.devices.delay(
+                found, start, step, now, house.live, loads=loads
+            )
+            answer["delay_min"] = None if minutes is None else round(minutes)
         return answer
+
+    def loads(self, now: datetime) -> list[tuple]:
+        """(id, begin, end, watts) of the demands in the plan, for the power limits."""
+        return [
+            (d.id, begins, ends, watts)
+            for d in self.registry.list_active(now=now)
+            for begins, ends, watts, _ in self.view.intervals(d.id)
+            if watts > 0
+        ]
 
     def _costs(self, need: ProgramNeed, shown: str | None, now: datetime) -> dict:
         if need.state not in (State.OPEN, State.SET) or not self.view.usable(now):
@@ -487,14 +605,48 @@ class Actions:
     def announce(self, device: str, *, source: str, **wishes) -> tuple[dict, bool]:
         """(need, is it new). `announced` in it says whether this was `new`, has `changed`
         the need that was there, or left it `unchanged`."""
-        now = self.clock()
+        now, then = self.clock(), wishes.pop("then", None)
+        before = drum = None
+        if then is not None:
+            drum = self.devices.full(now).get(device)
+            before = self.devices.check_follower(device, then, now, **wishes)
         with self._meters.at_rest(device, now) as end_run:
             # one that is refused ends nothing
             wishes["instead_of"] = end_run and end_run.need
             need, how = self.devices.announce(device, source=source, now=now, **wishes)
             if end_run and how == "new":
                 end_run(now)
-        return self.devices.describe(need, now) | {"announced": how}, how == "new"
+        follower = then and self._then(need, then, source, how, before, drum, now)
+        if wishes.get("take") and how != "new":  # there may be a time already
+            self.devices.take_times(now)
+            need = self.devices.find(need.id, now)
+        answer = self.devices.describe(need, now) | {"announced": how}
+        if follower:
+            answer["then"] = follower
+        return answer, how == "new"
+
+    def _then(
+        self, need: ProgramNeed, device: str, source: str, how: str, before, drum, now
+    ) -> str:
+        """The need of the machine that takes the load over; one for each load. `before`:
+        the need as it was, and `drum` the load that was in the machine, for when that is
+        refused: both or none."""
+        known = follower_of(self.registry.program_needs(now), need.id)
+        if known is not None:
+            if known.load != need.load:
+                self.registry.update_program_need(known.id, now, load=need.load)
+            return known.id
+        wishes = {"after": need.id, "load": need.load, "another": True}
+        try:
+            return self.announce(device, source=source, **wishes)[0]["id"]
+        except Refused:
+            if how == "new":
+                self.devices.cancel(need.id, now=now)
+                if drum:
+                    self.registry.update_program_need(drum.id, now, taken_out=False)
+            elif before is not None:
+                self.registry.update_program_need(need.id, now, **before)
+            raise
 
     @staticmethod
     def announced_since(said: dict, now: dict) -> str:
@@ -520,6 +672,7 @@ class Actions:
     def tick(self) -> None:
         """The end of a run a meter saw is only known some minutes later."""
         self._meters.tick(self.clock())
+        self._fault(self.clock())
 
     def name_learned(self, device: str, learned: str, program: str) -> dict:
         """These runs a meter saw were this program."""
@@ -561,12 +714,116 @@ class Actions:
             program=program,
         )
 
+    def loaded(self, need: str, *, source: str, moved_over: bool = False) -> dict:
+        """A load that waited is in the machine now, and whoever put it in does what flexd
+        says. `moved_over`: what was in there before goes on in the next machine at the
+        same moment, washing in the dryer."""
+        now = self.clock()
+        device = self.devices.find(need, now).device
+        before = moved_over and self.devices.full(now).get(device)
+        then = before and follower_of(self.registry.program_needs(now), before.id)
+        self.devices.loaded(need, now=now)  # refused, or all of it
+        if then:
+            self.running(then.id, source=source)
+        return self.need(need)
+
     def go_first(self, need: str) -> dict:
         """Before the other loads that wait for its machine."""
         return self._report(self.devices.go_first, need)
 
     def done(self, need: str) -> dict:
         return self._report(self.devices.done, need)
+
+    def taken_out(self, need: str) -> dict:
+        """The machine is empty again, also when its meter does not know yet that it is
+        over."""
+        found = self.devices.find(need, self.clock())
+        with self._meters.at_rest(found.device, self.clock()) as end_run:
+            if end_run and end_run.need == found.id:
+                end_run(self.clock())
+        return self._report(self.devices.taken_out, need)
+
+    def remind(self, need: str, *, in_min: float = REMIND_MIN) -> dict:
+        if not 0 < in_min <= 12 * 60:
+            raise Invalid("in_min must be more than 0 and at most half a day")
+        return self._report(self.devices.remind, need, in_min=in_min)
+
+    def messages(self) -> list[dict]:
+        """What somebody has to know now, for the `household` or for the `keeper` of flexd.
+        The same id is the same message; one that is not in here any more was answered or is
+        no longer true."""
+        now = self.clock()
+        fault = self._fault(now)
+        told = for_the_keeper(fault, self._fault_since or now, now)
+        return self.devices.messages(now) + told
+
+    def _fault(self, now: datetime) -> dict | None:
+        """What is wrong, and since when it has been seen (`tick` looks every minute)."""
+        evcc = self.evcc and self.evcc.said(now)
+        fault = problem(self.state(now), self.scheduler, evcc)
+        self._fault_since = (self._fault_since or now) if fault else None
+        return fault
+
+    def answer(self, message: str, do: str) -> dict:
+        """What somebody says to a message. The first answer counts; one to a message that
+        was answered, or is no longer true, is refused and changes nothing."""
+        with self._answering:
+            with self.devices.held():  # nobody changes what was read
+                said = self._still_true(message, do)
+                need = said["need"]
+                if do == "moved-over":
+                    return self.running(said["id"].split("~")[1], source=BY_HAND)
+                if do == "running":
+                    return self.running(need, source=BY_HAND)
+                if do == "remind":
+                    return self.remind(need)
+                if do == "cancel":
+                    return self.cancel(need)
+            return self.taken_out(need)  # the meters come first; twice is the same
+
+    def _still_true(self, message: str, do: str) -> dict:
+        current = {ring(m): m for m in self.devices.messages(self.clock())}
+        said = current.get(ring({"id": message}))
+        # who has read of another machine means that one
+        if said is None or do == "moved-over" and said["id"] != message:
+            raise Conflict("somebody has answered already, or it is over")
+        if do not in (a["do"] for a in said["answers"]):
+            raise Invalid(f"{do!r} is no answer to this message")
+        return said
+
+    def news(self, client: str) -> dict:
+        """For a client that hands messages on: `new` ones since it asked last, those that
+        have `changed` (no reason to ring again), and those that are `gone`. After a restart
+        of flexd it gets the ones that still count again."""
+        had = self._handed.setdefault(client, {})  # None: it was there, and is gone
+        while len(self._handed) > MAX_CLIENTS:
+            self._handed.pop(next(iter(self._handed)))
+        current = {ring(m): m for m in self.messages()}
+        if not self.devices.is_anybody_there(self.clock()):  # a client may come late
+            waits = {k for k, m in current.items() if not m["at_night"]}
+            current = {k: m for k, m in current.items() if k in had or k not in waits}
+        tags = {m["tag"] for m in current.values()}
+        gone = {m["tag"]: m["to"] for m in had.values() if m and m["tag"] not in tags}
+        news = {
+            "new": [m for k, m in current.items() if k not in had],
+            "changed": [m for k, m in current.items() if k in had and had[k] != m],
+            "gone": [{"tag": tag, "to": to} for tag, to in gone.items()],
+        }
+        kept = dict.fromkeys([*had, *current])
+        self._handed[client] = dict([*kept.items()][-MAX_HANDED:]) | current
+        return news
+
+    def exceptions(self) -> dict:
+        return self.devices.exceptions(self.clock())
+
+    def set_exception(
+        self, kind: str, *, until: str | None = None, since: str | None = None
+    ) -> dict:
+        """`quiet` until a time (no machine runs), `away` until a date (nor is anybody told
+        anything) or `holidays` (every day is a Sunday for at_home). It ends by itself, or
+        now without `until`."""
+        now = self.clock()
+        return self.devices.set_exception(kind, until=until, since=since, now=now)
 
     def cancel(self, need: str) -> dict:
         return self._report(self.devices.cancel, need)
@@ -660,6 +917,17 @@ class Actions:
 
     def setpoint(
         self, demand_id: str, now: datetime | None = None
+    ) -> tuple[DemandView | None, str]:
+        """What the device behind a demand may do now; a car whose reserve is charged first
+        has one charger with one name."""
+        now = now or self.clock()
+        if self.registry.get(demand_id) and (reserve := self._reserve_of(demand_id)):
+            if now < reserve.deadline:
+                return self._setpoint_of(reserve.id, now)
+        return self._setpoint_of(demand_id, now)
+
+    def _setpoint_of(
+        self, demand_id: str, now: datetime
     ) -> tuple[DemandView | None, str]:
         """What the device behind a demand may do now, for every transport the same.
         The word says why: "unknown", "expired", "pending" (not solved for yet),

@@ -176,6 +176,19 @@ def test_a_fixed_course_stays_where_it_is_and_the_rest_moves_around_it(tmp_path)
     assert house.start("washer") >= start + 4 * quarter
 
 
+def test_the_reserve_of_a_car_gives_way_to_a_machine_that_runs(tmp_path):
+    washer = device("washer", [2000] * 4)
+    group = {"id": "house", "max_power_w": 11000, "members": ["car", "washer"]}
+    house = House(tmp_path, [washer], solver=Real(), power_groups=[group])
+    house.report("running", "washer", source="home")
+    car = {"energy_wh": 16000, "max_w": 11000, "min_w": 4100, "ready_by": "15:00"}
+    house.actions.plan_car("car", **car, reserve_wh=5000)
+    assert house.cycle() == "ok"
+    watts = [w for *_, w, _ in house.view.intervals("car-forced")]
+    assert watts[:3] == pytest.approx([9000, 9000, 0], abs=5)
+    assert house.actions.setpoint("car", house.now)[0].setpoint_w <= 9005
+
+
 def test_a_demand_stays_out_of_its_quiet_windows(tmp_path):
     """A car whose goal gets the slots between those a price limit takes, at 6 A or more."""
     house = House(tmp_path, [], solver=Real())

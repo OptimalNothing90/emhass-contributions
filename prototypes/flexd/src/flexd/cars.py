@@ -9,13 +9,12 @@ from math import ceil
 
 from flexd.explain import mean_price, priced, run_cost
 from flexd.localtime import is_quiet
-from flexd.models import Demand
+from flexd.models import FORCED, Demand
 from flexd.overview import shown_blocks
 from flexd.plan_view import overlap_wh
 
 BY_HAND = "household"  # the source of cars entered on the page or by an agent
 EVCC = "evcc"
-FORCED = "-forced"  # what evcc charges anyway is a demand of its own, beside the goal
 HOUR = timedelta(hours=1)
 
 
@@ -23,7 +22,7 @@ def car_of(demand: Demand) -> str:
     """Known without a word of evcc's: after a restart it is silent for some minutes."""
     if demand.source == EVCC:
         return demand.id.removesuffix(FORCED)
-    return demand.id
+    return demand.reserve_of or demand.id
 
 
 def by_car(demands: list[Demand]) -> dict[str, list[Demand]]:
@@ -140,6 +139,7 @@ def cars(demands: list[Demand], reported: list[dict], view, setpoint, now, iso):
         mine = of.get(car_id, []) if entry.pop("is_planned", True) else []
         goal = next((d for d in mine if d.course_w is None), None)
         source = mine[0].source if mine else EVCC
+        reserve = sum(d.energy_target_wh for d in mine if d.reserve_of)
         car = {
             "id": car_id,
             "name": (goal and goal.name) or car_id,
@@ -149,7 +149,9 @@ def cars(demands: list[Demand], reported: list[dict], view, setpoint, now, iso):
             "reading": None,
             "goal": goal
             and {
-                "energy_wh": round(goal.energy_target_wh),
+                "energy_wh": round(goal.energy_target_wh + reserve),
+                # of a car entered here: charged at once
+                "reserve_wh": round(reserve) or None,
                 "ready_by": iso(goal.deadline),
                 "not_before": iso(goal.window_start),
                 "min_w": goal.p_min_w,

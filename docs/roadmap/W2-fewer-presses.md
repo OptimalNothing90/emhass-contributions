@@ -25,3 +25,63 @@ Branch `feat/fewer-presses` in this repo. Needs W1. Card FLEXD-1. Size M. Part o
 - Presses and messages per day in `check_family.py`: the targets above, with and without a meter.
 - An unanswered message, two answers at once, a late answer to an old message (tests).
 - The rules of "Keep it small".
+
+## Outcome (2026-12-26)
+
+**The family week**, `tests/e2e/check_family.py`, seeds 1 and 2, 55 loads each, everybody follows flexd, EMHASS `v0.21.0`:
+
+| | W1 | now, no meter | now, with a power meter |
+|---|---|---|---|
+| Loads run | 55, 55 | 55, 55 | 55, 55 |
+| Ready in time | 54 of 54, 54 of 54 | 54 of 54, 54 of 54 | 52 of 54, 52 of 54 |
+| Presses a day, mean | 21, 21 | **11.6, 10.6** | **6.5, 6.0** |
+| Presses on the busiest day | | 23 for 11 loads, 20 for 8 | 13 for 11 loads, 10 for 9 |
+| Messages a day, most | none existed | 4, 3 | 4, 4 |
+| Dryers at night | 0, 1 | 0, 1 | 0, 1 |
+
+**The targets are met in part.**
+
+- *At most five on a normal day*: met for the day in the spec's sense (the dishes, and one washing with the dryer: three presses, no message,
+  `test_a_normal_day_takes_five_presses`). This family has five to eleven loads a day. Without a meter that is 7 to 23 presses, about one and a
+  half for each load.
+- *Ten on a big washing day*: only with a meter, and there not always.
+- *At most two messages*: on most days. The days with three or four are the evening on which EMHASS is away (flexd has no time for a load and says
+  so) and days on which several machines are forgotten.
+
+With a meter two dishwashers a week end half an hour late, before this package as well: a meter does not see the last half hour, in which the
+dishes dry at 10 to 20 W, so flexd learns 3.5 h instead of 4 h.
+
+The one dryer at night is the one of W1: EMHASS was away, and somebody started it by hand.
+
+**How it works.** `take` ("I follow flexd") takes the first time flexd finds within 15 minutes, as long as somebody stands at the machine; after
+that a message says so. `then` announces the dryer with the washer. A washing machine is `to_empty` until somebody has taken the load out, or the
+next one is in. Messages are computed and not stored; only what each client has been handed is remembered. An answer names a message, is read and
+carried out under one lock, and the first one counts (`409` for the others).
+
+**The new settings, and why flexd cannot find them out:** `delay` at a device (what its timer can do) and `delay_step_min` (its steps): nothing
+but the front of the machine says so. Empty by default, then everything is as before.
+
+**A reserve in the car** (`reserve_wh`) is a demand of its own beside the goal, in whole steps from the next quarter of an hour on, planned like all others.
+In a power group it gives way to what runs, and what it does not get is charged with the rest.
+
+Checked on the final state: suite 1817 passed, `E2E OK`, `DAY OK`, real EMHASS 10 passed. On the state before the last fix, which only
+touches the reserve of a car: `flexd-stand-ha OK`, `flexd-stand-node-red OK`, the weeks above.
+
+`simplify` first (four reviewers), then `gpt-6.3-astra` in four rounds: 23 findings and small ones, 19 and small ones, 14, and 8. Rounds two to four mostly found
+defects in the fixes of the round before; hence the new limit in "Keep it small". The three severe ones of the fourth round are fixed with tests and
+were not reviewed again. Source +1366/-165, more than "keep it small" would like: messages, exceptions, the timers and the reserve are four features in one package.
+
+**Known and left for W3 or later:**
+
+- Two people at the same second: a refused chain ("washer, then dryer" while ten loads wait for the dryer) can bring back the message about a drum that
+  somebody has just reported as empty.
+- An old "start it now" message still answers for a start that was moved within the same minute.
+- "Urgent" pressed twice on a load without a time asks for no new plan the second time; the next one comes within 15 minutes.
+- Of two cars with a reserve in one power group the one first in the alphabet is served first. The other gets the rest later.
+- `valid_until` of a demand says how long on or off holds, and not how long the power does (older than W2). A charger that loses flexd within a step of less power
+  keeps the higher one until then.
+- MCP reports "loaded" and "moved over" as two calls. The limits of the week are printed and not asserted.
+- A program that ends with almost no power is learned too short by a meter (see above). In 0.3.0 already.
+- After a restart of flexd, messages that still count are handed on once more.
+
+Not checked: real machines, chargers, meters, phones; a Raspberry Pi; a real family.

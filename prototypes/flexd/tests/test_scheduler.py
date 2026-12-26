@@ -33,6 +33,7 @@ class FakeView:
     def __init__(self):
         self.adopted = []
         self.generated_at = None
+        self.adopted_at = None
         self.raw_plan = None
 
     def adopt(self, plan, mapping, now, schedule=None):

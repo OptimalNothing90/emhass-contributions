@@ -1,0 +1,172 @@
+"""What flexd tells the people of the house, and what they tell it once: messages, and
+exceptions that end by themselves.
+
+A message goes to the household and not to a person: whoever answers first has answered for
+all, and it is gone everywhere. There is one, and one more when nobody has answered; none for
+a price, a plan or a run that went as it should. A fault goes to whoever looks after flexd.
+"""
+
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from flexd.errors import Invalid
+from flexd.models import parse_generated_at
+from flexd.needs import ProgramNeed
+from flexd.storage import read_json, write_json
+
+NOBODY_CAME = timedelta(minutes=45)  # after a program has ended
+ONCE_MORE = timedelta(hours=1)  # and this long after the first message
+LATE_START = timedelta(minutes=30)  # the same for a machine that somebody has to start
+NO_TIME = timedelta(minutes=15)  # so long flexd may look for one
+MAY_COME_BACK = timedelta(hours=1)  # a fault that is gone by then is none
+REMIND_MIN = 20
+
+# "quiet": no machine runs. "away": no machine runs, and nobody is told anything; car and
+# heating go on. "holidays": every day is a Sunday for `at_home`.
+KINDS = ("quiet", "away", "holidays")
+LONGEST = timedelta(days=60)
+
+Span = tuple[datetime, datetime]
+
+
+class Exceptions:
+    """At most one of each kind, each with its end; over is gone."""
+
+    def __init__(self, path: Path | None):
+        self._path = path
+
+        def check(raw: dict) -> dict[str, Span]:
+            return {
+                kind: tuple(parse_generated_at(at) for at in raw[kind])
+                for kind in KINDS
+                if kind in raw
+            }
+
+        self._all: dict[str, Span] = (path and read_json(path, check)) or {}
+
+    def at(self, now: datetime) -> dict[str, Span]:
+        return {k: (a, b) for k, (a, b) in self._all.items() if b > now}
+
+    def set(self, kind: str, span: Span | None, now: datetime) -> None:
+        if kind not in KINDS:
+            raise Invalid(f"there is no exception {kind!r}; known: {', '.join(KINDS)}")
+        if span is not None and not max(now, span[0]) < span[1] <= now + LONGEST:
+            raise Invalid("an exception ends after it begins, and within 60 days")
+        kept = {k: v for k, v in self.at(now).items() if k != kind}
+        if span is not None:
+            kept[kind] = span
+        if self._path is not None:
+            content = {k: [t.isoformat() for t in v] for k, v in kept.items()}
+            write_json(self._path, content)
+        self._all = kept
+
+    def without_machines(self, now: datetime) -> list[Span]:
+        return [span for kind, span in self.at(now).items() if kind != "holidays"]
+
+
+ANSWERS = {
+    "taken-out": "Taken out",
+    "moved-over": "Moved over",
+    "remind": f"In {REMIND_MIN} min",
+    "running": "It runs",
+    "cancel": "Not today",
+}
+
+
+def ring(message: dict) -> str:
+    """The same for a message whose words have changed: nobody has to hear it twice."""
+    return message["id"].split("~")[0]
+
+
+def for_the_household(
+    full: list[tuple[ProgramNeed, ProgramNeed | None]],
+    to_start: list[ProgramNeed],
+    without_time: list[ProgramNeed],
+    names: dict[str, str],
+    there: Callable[[datetime], datetime],
+    now: datetime,
+    clock: Callable[[datetime], str],
+) -> list[dict]:
+    """`full`: machines whose load is still in the drum, each with the need that takes it
+    over. `to_start`: those without a timer. `without_time`: somebody does what flexd says,
+    and it had nothing to say while they were there. `there`: the first moment from then on at which
+    somebody is at home and awake."""
+    out = []
+
+    def add(need, kind, about: datetime | None, times, text, *answers, then=None):
+        """`about`: the time that somebody has said or taken; another one makes another
+        message. `times`: of the first message, and of the one that takes its place.
+        `then`: the need it goes into next."""
+        if now < times[0]:
+            return
+        which = sum(at <= now for at in times)
+        of = about.strftime("-%d%H%M") if about else ""
+        out.append(
+            {
+                "id": f"{need.id}-{kind}{of}-{which}" + (then and f"~{then.id}" or ""),
+                "to": "household",
+                "kind": kind,
+                # the same for a message and the one that takes its place
+                "tag": f"flexd-{need.id}-{kind}",
+                "again": which > 1,
+                # somebody has chosen this hour
+                "at_night": kind == "start" and not need.take,
+                "need": need.id,
+                "device": need.device,
+                "title": names.get(need.device, need.device),
+                "text": text,
+                "answers": [{"do": do, "label": ANSWERS[do]} for do in answers],
+            }
+        )
+
+    for need, follower in full:
+        first = there(need.ended_at + NOBODY_CAME)
+        times = [first, there(first + ONCE_MORE)]
+        if need.remind_at:
+            times = [there(need.remind_at)]
+        what = need.load or "Washing"
+        done = "is done" if need.reported_done else "should be done"
+        text = f"{what} {done} since {clock(need.ended_at)}. "
+        if follower is None:
+            text += "Please take it out."
+            add(need, "empty", need.remind_at, times, text, "taken-out", "remind")
+            continue
+        text += f"Next: {names.get(follower.device, follower.device)}."
+        answers = "moved-over", "taken-out", "remind"
+        add(need, "empty", need.remind_at, times, text, *answers, then=follower)
+    for need in to_start:
+        times = [need.chosen_start, need.chosen_start + LATE_START]
+        if need.take:  # else somebody has chosen this time, also at night
+            times = [there(at) for at in times]
+        what = f"{need.load}, " if need.load else ""
+        text = f"Please start it now ({what}{need.program.id})."
+        add(need, "start", need.chosen_start, times, text, "running", "cancel")
+    for need in without_time:
+        latest = need.latest_start
+        text = "flexd found no time while you were there. Please start it yourself"
+        text += f", at the latest at {clock(latest)}." if latest else "."
+        times = [there(need.followed_at + NO_TIME)]
+        add(need, "no-time", need.followed_at, times, text, "running", "cancel")
+    return out
+
+
+def for_the_keeper(problem: dict | None, since: datetime, now: datetime) -> list:
+    """One message for a fault that has lasted. `since`: when it was seen first."""
+    if problem is None or now < since + MAY_COME_BACK:
+        return []
+    return [
+        {
+            "id": f"problem-{problem['code']}-{since:%Y%m%d%H%M}",
+            "to": "keeper",
+            "kind": "problem",
+            "tag": "flexd-problem",
+            "again": False,
+            "at_night": True,
+            "need": None,
+            "device": None,
+            "title": "flexd",
+            "text": f"{problem['text']} {problem['fix']}",
+            "answers": [],
+        }
+    ]

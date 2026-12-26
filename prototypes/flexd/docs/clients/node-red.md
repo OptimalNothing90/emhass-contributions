@@ -35,6 +35,12 @@ hears that it runs when you confirm it. Use this one for a dryer
 Each message has buttons of its own that work once, and only those of a machine's last message. "Loaded" can be pressed by everybody who
 reaches Node-RED, unless you protect its HTTP nodes (`httpNodeAuth`). After a restart of Node-RED press "loaded" again.
 
+### What the household has to do
+
+[`flexd-household.json`](node-red/flexd-household.json), one tab for all machines, and the only one most houses need for messages. It looks once a minute and says
+[what somebody has to do](../devices.md#messages), with the answers as buttons; the first answer counts for everybody. `TOPIC` is for the household, `KEEPER` for whoever
+looks after flexd. ntfy cannot take a message back: an old button does nothing. The buttons call Node-RED, so `NODE_RED` has to be an address the phones reach.
+
 ### A message when it is done
 
 [`flexd-is-done.json`](node-red/flexd-is-done.json), one tab for all machines whose

@@ -107,6 +107,7 @@ def _need(need: dict, now: datetime) -> dict:
         "state": need["state"],
         **said,
         **({"waiting_saves": need["waiting_saves"]} if need["waiting_saves"] else {}),
+        **({"at_the_machine": need["to_set"]} if need["to_set"] else {}),
         **({"reason": need["reason"]} if need["reason"] else {}),
         **({"estimate": True} if need["estimate"] else {}),
         **({"other_programs": others} if others else {}),
@@ -294,6 +295,11 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
                 # nobody has to do anything about it
                 | ({"next": "Nothing."} if d["watch_only"] else {}),
                 **({"queue": [_need(n, at) for n in d["queue"]]} if d["queue"] else {}),
+                **(
+                    {"full": f"since {d['to_empty']['since']}, not taken out yet"}
+                    if d["to_empty"]
+                    else {}
+                ),
             }
             for d in found
         ]
@@ -324,6 +330,7 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
                 else {}
             ),
             **({"evcc_problem": evcc["problem"]} if evcc and evcc["problem"] else {}),
+            **({"exceptions": today} if (today := actions.exceptions()) else {}),
             **({"energy_needs": energy} if energy else {}),
             **(
                 {"planned_now": _house(house, at)} if (house := health["house"]) else {}
@@ -396,12 +403,18 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             bool,
             Field(description="one more load: it waits until the machine is free"),
         ] = False,
+        then: Annotated[
+            str | None, Field(description="dryer that takes this load over")
+        ] = None,
+        take: Annotated[
+            bool, Field(description="the person follows flexd: take the time it finds")
+        ] = False,
     ) -> dict:
         """The machine is loaded and shall run, or will be loaded with what comes out of
         `after`. Waits for the plan and answers with the time to start it."""
         times = {"ready_by": ready_by, "not_before": not_before}
         chain = {"after": after, "transfer_min": transfer_min}
-        chain |= {"load": load, "another": another}
+        chain |= {"load": load, "another": another, "then": then, "take": take}
         need, new = await asyncio.to_thread(
             actions.announce, device, source=SOURCE, program=program, **times, **chain
         )
@@ -428,11 +441,23 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
 
     @tool(CHANGES)
     async def go_first(
-        need: Annotated[str, Field(description="of a load that waits, from overview")],
+        need: Annotated[str, Field(description="from overview, or a device")],
     ) -> dict:
-        """This load before the others that wait for the machine."""
+        """Urgent: this load before the others that wait, and as soon as it can run."""
         run = await asyncio.to_thread(actions.go_first, need)
         return await settled(run["id"])
+
+    @tool(CHANGES)
+    def exception(
+        kind: Annotated[
+            Literal["quiet", "away", "holidays"],
+            Field(description="no machine runs; nobody home; every day a Sunday"),
+        ],
+        until: When = None,
+        since: When = None,
+    ) -> dict:
+        """Once, and it ends by itself. Without `until` it is over now."""
+        return actions.set_exception(kind, until=until, since=since)
 
     @tool(CHANGES)
     async def take_time(
@@ -462,7 +487,7 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
     @tool(CHANGES)
     def report(
         device: Device,
-        state: Literal["running", "done"],
+        state: Literal["loaded", "running", "done", "taken_out", "remind_later"],
         started_at: Annotated[
             str | None, Field(description="ISO 8601 with offset; now when left out")
         ] = None,
@@ -471,11 +496,18 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             Field(description="when it runs, if another one than flexd knows"),
         ] = None,
     ) -> dict:
-        """The machine runs (also right without an announcement), or has finished."""
-        if state == "done":
+        """A load that waited is in the machine; it runs (also right without an announcement), has finished, or is empty
+        again; or tell the household in 20 minutes that it is full."""
+        known = {
+            "loaded": functools.partial(actions.loaded, source=SOURCE),
+            "done": actions.done,
+            "taken_out": actions.taken_out,
+            "remind_later": actions.remind,
+        }
+        if state in known:
             if program is not None:
                 raise Conflict("say the program with running, then done")
-            run = actions.done(device)
+            run = known[state](device)
         else:
             run = actions.running(
                 device, source=SOURCE, started_at=started_at, program=program
@@ -528,6 +560,11 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         quiet: Annotated[
             list[str] | None, Field(description="must not run, e.g. 22:00-06:00")
         ] = None,
+        delay: Annotated[
+            Literal["start-in", "ready-in", "clock", "none"] | None,
+            Field(description="its own timer: hours to the start or end, or a clock"),
+        ] = None,
+        delay_step_min: Annotated[float | None, Field(description="60")] = None,
         watch_only: Annotated[
             bool | None,
             Field(
@@ -550,6 +587,8 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             "deadline_rules": deadline_rules,
             "quiet": quiet,
             "watch_only": watch_only,
+            "delay": delay,
+            "delay_step_min": delay_step_min,
         }
         wanted = {k: v for k, v in given.items() if v is not None}
         saved, new = actions.save_device(id, wanted, keep=True, version=version)
@@ -577,6 +616,10 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         min_w: float = 0,
         not_before: When = None,
         name: str | None = None,
+        reserve_wh: Annotated[
+            float | None,
+            Field(description="part of it to be charged first, whatever it costs"),
+        ] = None,
     ) -> dict:
         """Plan the charging of a car that evcc does not manage, or change it. Give all
         values again. flexd does not see what it has charged."""
@@ -593,6 +636,7 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             ready_by=ready_by,
             not_before=not_before,
             name=name,
+            reserve_wh=reserve_wh,
         )
         return _car(found, actions.clock())
 

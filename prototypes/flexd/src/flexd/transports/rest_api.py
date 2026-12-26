@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from flexd import __version__
 from flexd.actions import Actions
 from flexd.errors import Refused
+from flexd.household import REMIND_MIN
 from flexd.models import ID_PATTERN, MAX_POWER_W, Demand
 from flexd.transports.simple_api import create_simple_router
 
@@ -71,6 +72,8 @@ class Announce(BaseModel):
     transfer_min: float | None = None  # 15 when left out
     load: str | None = None  # what is in it: "sports kit"
     another: bool = False  # one more load, which waits until the machine is free
+    then: str | None = None  # the device that takes it over: wash, then dry
+    take: bool = False  # I do what flexd says: the first time it finds is taken
 
 
 class AnnounceAndWait(Announce):
@@ -99,6 +102,34 @@ class Running(BaseModel):
     program: str | None = None  # when it is another one than suggested or announced
 
 
+class Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    do: str  # one of the message's `answers`
+
+
+class Loaded(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(default="household", pattern=ID_PATTERN)
+    moved_over: bool = False  # what was in there goes on in the next machine now
+
+
+class Remind(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    in_min: float = REMIND_MIN
+
+
+class Until(BaseModel):
+    """Times as in Announce."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    until: str
+    since: str | None = None  # now when left out
+
+
 class Power(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -117,6 +148,7 @@ class Car(BaseModel):
     ready_by: str
     not_before: str | None = None
     name: str | None = None
+    reserve_wh: float | None = None  # so much of it is charged at once
 
 
 class LearnedName(BaseModel):
@@ -269,7 +301,8 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         if body.wait_s:
             await actions.wait_for_times(body.wait_s, need=need["id"])
             later = actions.need(need["id"])
-            need = later | {"announced": actions.announced_since(need, later)}
+            since = {"announced": actions.announced_since(need, later)}
+            need = later | since | ({"then": need["then"]} if "then" in need else {})
         if not new:
             response.status_code = 200
         return need
@@ -292,8 +325,53 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
 
     @app.post("/api/v1/needs/{need}/first")
     def go_first(need: str):
-        """This load before the others that wait for the machine."""
+        """Urgent: before the others that wait for the machine, and as soon as it can."""
         return actions.go_first(need)
+
+    @app.post("/api/v1/needs/{need}/loaded")
+    def loaded(need: str, body: Loaded):
+        """A load that waited is in the machine, and I do what flexd says."""
+        return actions.loaded(need, **body.model_dump())
+
+    @app.post("/api/v1/needs/{need}/taken-out")
+    def taken_out(need: str):
+        """The machine is empty again; its run was done."""
+        return actions.taken_out(need)
+
+    @app.post("/api/v1/needs/{need}/remind")
+    def remind(need: str, body: Remind):
+        """Tell the household later that the machine is full."""
+        return actions.remind(need, in_min=body.in_min)
+
+    @app.get("/api/v1/messages")
+    def messages():
+        """What somebody has to know now, `to` the household or the keeper of flexd, with
+        the `answers` it can have. Send each `id` once, and take it back when it is gone."""
+        return actions.messages()
+
+    @app.get("/api/v1/messages/news")
+    def news(client: str = Query(pattern=ID_PATTERN)):
+        """For a client that hands them on: `new` since it asked last, `changed`, `gone`."""
+        return actions.news(client)
+
+    @app.post("/api/v1/messages/{message}/answer")
+    def answer(message: str, body: Answer):
+        """The first one counts for everybody; 409 when it is settled already."""
+        return actions.answer(message, body.do)
+
+    @app.get("/api/v1/exceptions")
+    def exceptions():
+        return actions.exceptions()
+
+    @app.put("/api/v1/exceptions/{kind}")
+    def set_exception(kind: str, body: Until):
+        """`quiet`, `away` or `holidays`, until a time. It ends by itself."""
+        return actions.set_exception(kind, until=body.until, since=body.since)
+
+    @app.delete("/api/v1/exceptions/{kind}", status_code=204)
+    def end_exception(kind: str):
+        actions.set_exception(kind)
+        return Response(status_code=204)
 
     @app.post("/api/v1/needs/{need}/done")
     def done(need: str):
