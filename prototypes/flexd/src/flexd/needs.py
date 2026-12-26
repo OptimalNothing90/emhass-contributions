@@ -436,6 +436,17 @@ def suggested(
     return need.model_copy(update={"program": (named or fitting)[0]})
 
 
+def goes_on_as(need: ProgramNeed, before: ProgramNeed) -> bool:
+    """Has the machine done nothing since? A turn that has come, or a time that flexd has
+    taken for somebody who follows it, is nothing."""
+    waits = State.QUEUED, State.OPEN
+    if need.reported_done != before.reported_done:
+        return False  # its meter has seen the end
+    if need.state is State.SET and need.followed_at and before.state in waits:
+        return True
+    return need.state is before.state or {need.state, before.state} == {*waits}
+
+
 def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
     """The needs, in order of announcement but each behind the one it waits for, with what
     the ones before and after them in a chain mean for them. While both ends are open the

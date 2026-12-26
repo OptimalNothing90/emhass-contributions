@@ -1,17 +1,19 @@
 """JSON over HTTP. Routes only: what they do is in flexd.actions."""
 
+import re
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Path, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from flexd import __version__
+from flexd import __version__, journal
 from flexd.actions import Actions
 from flexd.errors import Refused
 from flexd.household import REMIND_MIN
+from flexd.links import View
 from flexd.models import ID_PATTERN, MAX_POWER_W, Demand
 from flexd.transports.simple_api import create_simple_router
 
@@ -42,6 +44,22 @@ class BodyLimitMiddleware:
             return
         status, detail = refusal
         await JSONResponse({"detail": detail}, status)(scope, receive, send)
+
+
+class PressMiddleware:
+    """`Flexd-Press: <name>` at a change: `undo` below takes it back by that name."""
+
+    def __init__(self, app):
+        self._app = app
+
+    async def __call__(self, scope, receive, send):
+        headers = dict(scope.get("headers", [])) if scope["type"] == "http" else {}
+        name = headers.get(b"flexd-press", b"").decode("latin-1") or None
+        if name and not re.fullmatch(ID_PATTERN, name):
+            refusal = JSONResponse({"detail": f"Flexd-Press is {ID_PATTERN}"}, 422)
+            return await refusal(scope, receive, send)
+        with journal.pressing(name):
+            await self._app(scope, receive, send)
 
 
 def _lean_errors(errors: list[dict]) -> list[dict]:
@@ -151,6 +169,13 @@ class Car(BaseModel):
     reserve_wh: float | None = None  # so much of it is charged at once
 
 
+class NewLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    view: View
+    name: str = Field(default="", max_length=60)  # "tablet in the kitchen"
+
+
 class LearnedName(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -162,6 +187,7 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     app = FastAPI(
         title="flexd", version=__version__, routes=[*routes], lifespan=lifespan
     )
+    app.add_middleware(PressMiddleware)
     app.add_middleware(BodyLimitMiddleware)
 
     @app.exception_handler(RequestValidationError)
@@ -275,7 +301,8 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
 
     @app.put("/api/v1/devices/{device}/learned/{learned}")
     def name_learned(device: str, learned: str, body: LearnedName):
-        """These runs were this program."""
+        """These runs were this program; the same name as in the path when they were none of
+        those that are described."""
         return actions.name_learned(device, learned, body.program)
 
     @app.delete("/api/v1/devices/{device}/learned/{learned}", status_code=204)
@@ -342,6 +369,13 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     def remind(need: str, body: Remind):
         """Tell the household later that the machine is full."""
         return actions.remind(need, in_min=body.in_min)
+
+    @app.post("/api/v1/undo/{press}", status_code=204)
+    def undo(press: str = Path(pattern=ID_PATTERN)):
+        """Takes back the change that was sent with the header `Flexd-Press: {press}`, for a
+        minute. 409 when somebody has changed the same since, or it is too late."""
+        actions.undo(press)
+        return Response(status_code=204)
 
     @app.get("/api/v1/messages")
     def messages():
@@ -430,6 +464,34 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         `flows` of sun, house, battery and grid in W (battery and grid are positive when
         they give), the battery's charge, and the price."""
         return actions.timeline()
+
+    # -- who may see and do what (flexd.access) ----------------------------------------
+    @app.get("/api/v1/access")
+    def access(request: Request):
+        """The view this client has: `wall`, `family` or `house`, which is everything."""
+        view = request.scope.get("flexd.view", "house")
+        return {"now": actions.devices.iso(actions.clock()), "view": view}
+
+    @app.get("/api/v1/wall")
+    def wall():
+        """For a display that everybody can see: `tasks` for somebody to do now, and what is
+        `running`. Nothing about later, and nothing while everybody is away."""
+        return actions.at_a_glance()
+
+    @app.get("/api/v1/links")
+    def links():
+        return actions.links.all()
+
+    @app.post("/api/v1/links", status_code=201)
+    def make_link(body: NewLink):
+        """The `key` is said this once: `http://<flexd>/#key=<key>` opens the view, and
+        `Authorization: Bearer <key>` has its rights."""
+        return actions.make_link(body.view, body.name)
+
+    @app.delete("/api/v1/links/{link}", status_code=204)
+    def revoke_link(link: str):
+        actions.links.revoke(link)
+        return Response(status_code=204)
 
     @app.post("/api/v1/check-token", status_code=204)
     def check_token():

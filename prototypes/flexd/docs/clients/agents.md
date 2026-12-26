@@ -28,6 +28,7 @@ nobody has said that the machine was started. Say it like that, never "done".
 - One press for a person who does what you say: announce, then `take_time`. "Then into the dryer" is `then`. When `overview` says that a machine is full, ask whether it
   was taken out or moved over (`report`).
 - "Quiet until ten", "we are away until Friday", "holidays": `exception`. It ends by itself. "It is urgent": `go_first`.
+- "No, that was wrong": `undo` takes back your last change, for a minute.
 - flexd says "now" when waiting saves next to nothing, or when another load waits. Pass that on; do not talk people into waiting.
 - Announcing a machine that still waits once more changes its program and times to what you say this time. Once somebody
   has taken a time or it runs, nothing changes, and the answer says so. Ask for the program when the person did not name one and the device has several.
@@ -77,11 +78,12 @@ A client that only starts programs gets `flexd-mcp`, which passes everything on:
 | `take_time` | the person has decided on a start; answers with the other machines' times too |
 | `report` | it runs, or it has finished |
 | `cancel` | not today |
+| `undo` | takes back the last change an agent has made to a machine or an exception, within a minute |
 | `explain` | what a run costs then, now, at the last moment and hour by hour, and why |
 | `choices` | up to three other starts, now, and the best one with up to three other programs, each with its extra cost |
 | `what_if` | the plan with one more amount of energy, for example a car: when, extra cost, what would move |
 | `plan_car` | the charging of a car that evcc does not manage: energy, power, ready by. Changes or withdraws it too |
-| `name_program` | gives a program that a power meter found its name |
+| `name_program` | gives a program that a power meter found its name, or says that it is none of those described |
 | `save_device`, `remove_device` | the machines themselves; those in `flexd.yaml` are read-only |
 
 `overview`, `explain`, `choices` and `what_if` only read. `cancel` and `remove_device` are marked as destructive, so a client can ask

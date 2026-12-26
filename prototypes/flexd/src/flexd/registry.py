@@ -7,16 +7,18 @@ Demand asks for energy, a ProgramNeed for one run of a machine (flexd.needs).
 import logging
 import threading
 import time
-from collections.abc import Callable, Container
+from collections.abc import Callable, Container, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from flexd import journal
 from flexd.errors import Conflict, Unknown
 from flexd.models import Demand, utcnow
 from flexd.needs import (
     ProgramNeed,
     State,
+    goes_on_as,
     in_machine,
     is_taken,
     linked,
@@ -342,6 +344,34 @@ class Registry:
                 self._save()
             return expired
 
+    # -- taking back ---------------------------------------------------------
+    def take_back(self, changes: dict[str, tuple], now: datetime) -> None:
+        """Each need as it was before, or none of them."""
+        with self._lock:
+            self._settle_all(now)
+            needs, back = dict(self._programs), []
+            for need_id, (before, after) in changes.items():
+                current = needs.pop(need_id, None)
+                if current is None or not goes_on_as(current, settle(after, now)):
+                    raise Conflict("the machine has gone on since, so it stays")
+                if before is not None:
+                    back.append(before)
+            gone = changes.keys() - {n.id for n in back}
+            if any(n.after in gone for n in needs.values()):
+                raise Conflict("another load waits for it by now, so it stays")
+            for need in filter(lambda n: n.is_live, back):
+                for other in [n for n in needs.values() if n.device == need.device]:
+                    if other.has_just_turned:
+                        needs[other.id] = self._back_in_line(other, needs.values())
+                    elif other.is_live:
+                        raise Conflict("another load is in the machine by now")
+            needs |= {n.id: n for n in back}
+            # in the order of their announcement
+            self._programs = {
+                n.id: n for n in sorted(needs.values(), key=lambda n: n.revision)
+            }
+            self._save()
+
     # -- program needs --------------------------------------------------------
     def _check_room(self, now: datetime, active: int | None = None) -> None:
         """max_demands bounds what is planned, not how many devices there are. `active`:
@@ -386,9 +416,7 @@ class Registry:
             changed = False
             for need in by_id.values():
                 if need.state is State.OPEN and self._goes_back(need, by_id):
-                    turns = [n.turn for n in needs if n.device == need.device]
-                    back = {"state": State.QUEUED, "turn": min(turns) - 1}
-                    by_id[need.id] = need.model_copy(update=back)
+                    by_id[need.id] = self._back_in_line(need, needs)
                     changed = True
         needs = [*by_id.values()]
         queue, room = queue_of(needs), self._max_demands - self._count(needs, now)
@@ -405,6 +433,11 @@ class Registry:
             need = need.model_copy(update=opened)
             by_id[need.id] = last[need.device] = self.at_its_turn(need, first, now)
         return list(by_id.values())
+
+    @staticmethod
+    def _back_in_line(need: ProgramNeed, needs: Iterable[ProgramNeed]) -> ProgramNeed:
+        turns = [n.turn for n in needs if n.device == need.device]
+        return need.model_copy(update={"state": State.QUEUED, "turn": min(turns) - 1})
 
     @staticmethod
     def _goes_back(need: ProgramNeed, by_id: dict[str, ProgramNeed]) -> bool:
@@ -476,6 +509,7 @@ class Registry:
             need = need.model_copy(update={"id": new_id, "revision": revision})
             self._programs[need.id] = need
             self._save()
+            journal.note(self.take_back, need.id, None, need)
             return self._program_at(need.id, now)
 
     def update_program_need(
@@ -498,9 +532,13 @@ class Registry:
                 if updated[need_id].state is State.SET:
                     after = (self._programs | updated).values()
                     self._check_room(now, self._count([*after], now) - 1)
-            if any(self._programs[i] != need for i, need in updated.items()):
-                self._programs |= updated
+            there = self._programs
+            changed = {i: n for i, n in updated.items() if there[i] != n}
+            if changed:
+                self._programs = there | updated
                 self._save()
+                for i, need in changed.items():
+                    journal.note(self.take_back, i, there[i], need)
             return self._program_at(need_id, now)
 
     def _program_at(self, need_id: str, now: datetime) -> ProgramNeed:

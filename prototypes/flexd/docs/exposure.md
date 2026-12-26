@@ -40,6 +40,11 @@ such questions wait at a time, and the plans of the house go in between.
 With `FLEXD_API_TOKEN_FOR_READS` the reading calls of every guide need it too. In evcc's `OPTIMIZER_URI` the
 token goes into the address in the same way ([guide](evcc.md)).
 
+**Links for people** ([how to make one](page.md#a-link-for-each-view)) are tokens with fewer rights: one for the wall can only read what has to be
+done now, one for the family can also announce and report. They work the same way (`Authorization: Bearer flexd-link-...`), also for a
+client that shall not do more than that, and each can be taken back alone. Over MCP, the simple API and for evcc only a link to the house counts. A link says what its bearer may do. It closes nothing for
+those who come without one: that is what the two settings above are for.
+
 There is no `?token=` in the URL, because addresses end up in logs. The token belongs to the household and not
 to one client: `source` says who owns a demand and proves nothing.
 

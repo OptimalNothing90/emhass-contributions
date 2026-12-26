@@ -10,6 +10,8 @@ dangers:
   flexd's address (DNS rebinding); then `Host` is a name nobody at home uses. Both are
   refused with or without a token.
 
+A link (flexd.links) has the rights of its view and no others, whatever is open without it.
+
 Clients that are not browsers send no Origin and reach flexd by an address or a local
 name, so they notice nothing. The MQTT broker has its own users (mosquitto/).
 """
@@ -22,6 +24,8 @@ import re
 from urllib.parse import urlsplit
 
 from starlette.responses import JSONResponse, PlainTextResponse
+
+from flexd.links import PREFIX, Links
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +40,32 @@ LOCAL_SUFFIXES = (
     "internal",
     "localdomain",
 )
+
+
+# What a link may do, by its view: (methods, path). Whatever is not in here, and so every new
+# route, is for the house. A wall display hears what has to be done now, and nothing about
+# later, about who is away, or about other machines.
+_WALL = [(READING, r"/api/v1/(access|wall)"), (("POST",), r"/api/v1/check-token")]
+_FAMILY = [
+    *_WALL,
+    (READING, r"/api/v1/(devices|exceptions)"),
+    (("POST",), r"/api/v1/devices/[^/]+/announce"),
+    (
+        ("POST",),
+        r"/api/v1/needs/[^/]+/"
+        r"(set|running|first|loaded|taken-out|remind|done|cancel)",
+    ),
+    (("PUT", "DELETE"), r"/api/v1/exceptions/[^/]+"),
+    (("PUT",), r"/api/v1/devices/[^/]+/learned/[^/]+"),  # which program it was
+    (("POST",), r"/api/v1/undo/[^/]+"),
+]
+MAY = {"wall": _WALL, "family": _FAMILY}
+
+
+def may(view: str, method: str, path: str) -> bool:
+    return view not in MAY or any(
+        method in methods and re.fullmatch(route, path) for methods, route in MAY[view]
+    )
 
 
 # a name or IPv4 address, or an IPv6 address in brackets, and a port
@@ -78,10 +108,12 @@ class AccessGuard:
         token: str | None = None,
         token_for_reads: bool = False,
         allowed_hosts: tuple[str, ...] = (),
+        links: Links | None = None,
     ):
         self._app = app
         self._token = None if token is None else token.encode()
         self._reads = token_for_reads
+        self._links = links or Links(None)
         self._any_host = "*" in allowed_hosts
         self._hosts = {normal(h) for h in allowed_hosts}
 
@@ -124,9 +156,28 @@ class AccessGuard:
                 return 403, "a web page of another origin must not change anything here"
         # the page itself says nothing about the house, and it is where the token is typed
         page = not changes and (path == "/" or path.startswith("/page/"))
-        if self._token is not None and (changes or self._reads) and not page:
-            if not self._authorized(headers.get("authorization", [])):
-                return 401, "flexd asks for its API token (FLEXD_API_TOKEN)"
+        if page:
+            return None
+        said = headers.get("authorization", [])
+        if len(said) > 1 and any(
+            (self._given([v]) or "").startswith(PREFIX) for v in said
+        ):
+            return 401, "one Authorization header, please"
+        given = self._given(said)
+        if given is None:
+            given = ""
+        elif self._token and hmac.compare_digest(given.encode(), self._token):
+            return None
+        if given.startswith(PREFIX):
+            view = self._links.view_of(given)
+            if view is None:
+                return 401, "this link does not count any more"
+            if not may(view, scope["method"], path):
+                return 403, f"a link to the view {view!r} may not do that"
+            scope["flexd.view"] = view
+            return None
+        if self._token is not None and (changes or self._reads):
+            return 401, "flexd asks for its API token (FLEXD_API_TOKEN)"
         return None
 
     def _known(self, hosts: list[str]) -> bool:
@@ -157,9 +208,11 @@ class AccessGuard:
         own_port = default if own_port is None else own_port
         return (host, port) == (own, own_port)
 
-    def _authorized(self, values: list[str]) -> bool:
+    @staticmethod
+    def _given(values: list[str]) -> str | None:
+        """The token or the key of a link; None when there is none to be read."""
         if len(values) != 1:
-            return False
+            return None
         kind, _, given = values[0].partition(" ")
         if kind.lower() == "basic":
             try:
@@ -167,7 +220,7 @@ class AccessGuard:
                     base64.b64decode(given, validate=True).decode().partition(":")
                 )
             except ValueError:
-                return False
+                return None
         elif kind.lower() != "bearer":
-            return False
-        return hmac.compare_digest(given.strip().encode(), self._token)
+            return None
+        return given.strip()

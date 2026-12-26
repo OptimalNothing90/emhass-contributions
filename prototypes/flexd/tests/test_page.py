@@ -599,7 +599,7 @@ def test_hours_on_the_night_the_clock_changes(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)], now=late)
     house.announce("washer")
     house.report("set", "washer", start="06:00")
-    with visit(browser, house) as page:
+    with visit(browser, house, at="#house") as page:
         page.locator(".block").wait_for()
         six = page.locator(".hours span", has_text=re.compile("^6$"))
         assert page.locator(".block").bounding_box()["x"] == pytest.approx(
@@ -696,7 +696,7 @@ def whole(tmp_path, monkeypatch):
 def test_a_house_with_everything(browser, whole, language, width, scheme):
     house, request = whole
     german = language == "de"
-    with visit(browser, house, width=width, language=language) as page:
+    with visit(browser, house, width=width, language=language, at="#house") as page:
         page.emulate_media(color_scheme=scheme)
         root = page.url.split("#")[0]
         assert httpx.post(f"{root}optimize/charge-schedule", json=request).is_success
@@ -746,13 +746,17 @@ def test_a_house_with_machines_only_has_none_of_it(browser, tmp_path, language, 
         page.get_by_text("Bester Start" if german else "Best start").wait_for()
         heads = page.get_by_role("heading").all_inner_texts()
         day = "Die nächsten 24 Stunden" if german else "The next 24 hours"
-        assert heads == ["washer", day]
+        assert heads == ["washer"]
+        page.get_by_role("link", name="Haus" if german else "House").click()
+        page.get_by_role("heading", name=day).wait_for()
+        assert page.get_by_role("heading").all_inner_texts() == [day]
         assert page.locator(".flow").count() == 0
 
 
 def test_a_car_by_hand(browser, tmp_path):
     house = House(tmp_path, [])
     with visit(browser, house, at="#machines") as page:
+        page.on("dialog", lambda dialog: dialog.accept())
         page.get_by_role("button", name="Add a car").click()
         page.get_by_label("Name").fill("Blue <b>car</b>")
         page.get_by_label("How much, in").select_option("percent")
@@ -783,7 +787,7 @@ def test_a_car_somebody_else_has_withdrawn_does_not_come_back(browser, tmp_path)
     house.actions.plan_car(
         "blue", name="Blue", energy_wh=9000, max_w=4000, ready_by="16:00"
     )
-    with visit(browser, house) as page:
+    with visit(browser, house, at="#house") as page:
         card(page, "Blue").get_by_role("button", name="Change").click()
         house.actions.withdraw("blue", "household")
         page.evaluate("import('./page/page.js').then((m) => m.load())")
@@ -802,7 +806,7 @@ def test_cars_with_emhass_down(browser, whole, language, width):
     def said(english, translated):
         return translated if german else english
 
-    with visit(browser, house, language=language, width=width) as page:
+    with visit(browser, house, language=language, width=width, at="#house") as page:
         root = page.url.split("#")[0]
         answer = httpx.post(f"{root}optimize/charge-schedule", json=request)
         assert answer.status_code == 500
@@ -930,7 +934,7 @@ def test_a_running_machine_says_how_far_it_is(browser, tmp_path, language, width
     draws(house, "washer", short, SEVEN, 12)
     german = language == "de"
     with visit(browser, house, language=language, width=width) as page:
-        washer = card(page, "washer")
+        washer = card(page, "Waschmaschine" if german else "Washing machine")
         about = "Fertig etwa 08:30 Uhr" if german else "Ready about 08:30"
         washer.get_by_text(about).wait_for()
         far = "12 min von 1 h 30 min" if german else "12 min of 1 h 30 min"
@@ -1117,7 +1121,7 @@ def test_a_timer_is_cut_short_for_the_next_load(browser, tmp_path):
     house.announce("washer", program="cotton")
     house.report("set", "washer", start="11:00")
     with visit(browser, house) as page:
-        washer = card(page, "washer")
+        washer = card(page, "Washing machine")
         assert washer.get_by_text("Better start this one now").count() == 0
         washer.get_by_text("One more load").click()
         washer.get_by_role("button", name="Add this load").click()

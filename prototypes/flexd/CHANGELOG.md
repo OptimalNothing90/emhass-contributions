@@ -28,6 +28,14 @@ all of them run.
 - **Messages for the household** ([guide](docs/devices.md#messages)): only what somebody has to do, answered once for all; files for Home Assistant and Node-RED.
 - A dishwasher whose program was learned from a meter is planned until the dishes are dry, and not half an hour too short.
 - **Quiet for longer, away, holidays**, each with an end, and "urgent" once.
+- **Three views of the page, without accounts** ([guide](docs/page.md#a-link-for-each-view)): the wall says in large letters what somebody has to do now
+  and cannot change anything; the family announces and reports; the house has energy, machines, settings and problems. Links are made on the page and
+  can be taken back, and flexd itself checks what each may do. A link limits whoever uses it; a token closes the page for those without one.
+- **Undo** for a minute after every press, `Flexd-Press` and `POST /api/v1/undo/<press>` over REST, `undo` for agents.
+- **The page has moved**: energy, prices, cars and the next 24 hours are under *House*, and *Today* has the machines alone. `#today` still works.
+- **Plain words**: no English on the German page except in folded details, "Dishwasher" for a machine without a name, and "Was that quick?" when a power meter has seen a
+  program that fits exactly one you have described.
+- New: `GET /api/v1/access`, `/api/v1/wall`, `/api/v1/links`; the file `links.json`. [Fifteen situations](docs/family-scenarios.md) of a family, each with a test.
 - **A reserve in the car** (`reserve_wh`) for cars that evcc does not know: a part that is charged first, whatever it costs. For evcc's cars set the minimum charge in evcc.
 
 ## 0.3.0 (2026-12-26)

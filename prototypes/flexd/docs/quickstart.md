@@ -138,6 +138,7 @@ What flexd remembers lies in the volume `flexd-data`:
 | `demands.json` | what the house needs now |
 | `devices.json` | machines that were added by a client or on the page |
 | `learned.json` | what power meters have found out about them |
+| `links.json` | the [links](page.md#a-link-for-each-view) you have made, without their keys |
 | `standing_ledger.json` | what needs that return daily have had today |
 | `adopted_plan.json` | the last plan, with the machines' start times |
 | `emhass.json` | the step length and rounding EMHASS named last |

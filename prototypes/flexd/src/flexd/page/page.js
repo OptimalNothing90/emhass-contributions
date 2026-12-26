@@ -3,7 +3,9 @@
 import { TEXT } from "./text.js";
 import { carsView } from "./cars.js";
 import { byHour, fixedLoads, flowTable, flowTracks, isMore, loadName, moment } from "./house.js";
+import { forgetLink, links } from "./links.js";
 import { isEditing, machines } from "./machines.js";
+import { wall } from "./wall.js";
 
 // -- words and times ---------------------------------------------------------------------
 const stored = (key) => localStorage.getItem(key) ?? sessionStorage.getItem(key);
@@ -18,11 +20,19 @@ export const money = (value) =>
 export const kwh = (wh) => t("kwh", number(wh / 1000, 2));
 export const power = (w) => (Math.abs(w) < 1000 ? t("watts", number(w, 0)) : t("kw", number(w / 1000)));
 
+// a program as a person would say it: the typical ones in their language, and those only a
+// meter has seen by what they are
+export function called(program) {
+  const [, min, wh, , nth] = /^(\d+)min-(\d+)wh(--(\d+))?$/.exec(program) ?? [];
+  if (min) return t("nameless", span(+min), kwh(+wh)) + (nth ? ` (${nth})` : "");
+  return TEXT[language][`program_${program}`] ?? program;
+}
+
 let ahead = 0; // flexd's clock minus this device's
 const realNow = () => Date.now() + ahead;
 // Without a connection the page is a picture of the last moment: an old suggestion never
 // turns into "now".
-const now = () => (gone ? new Date(state.status.now).getTime() : realNow());
+const now = () => (gone ? new Date(state.now).getTime() : realNow());
 
 export function span(minutes) {
   minutes = Math.round(minutes);
@@ -41,7 +51,7 @@ const day = (iso, plus = 0) => {
   return date;
 };
 export function when(iso) {
-  const today = state.status.now;
+  const today = state.now;
   if (+day(iso) === +day(today)) return t("at", clock(iso));
   if (+day(iso) === +day(today, 1)) return t("tomorrow", clock(iso));
   const name = new Intl.DateTimeFormat(language, { weekday: "short", day: "numeric", month: "numeric", timeZone: "UTC" });
@@ -81,9 +91,27 @@ export const table = (heads, rows) =>
 
 // -- the API -----------------------------------------------------------------------------
 class LoggedOut extends Error {}
+class Refusal extends Error {
+  constructor(status, detail) {
+    super(detail);
+    this.status = status;
+  }
+}
+// flexd's own words are English and technical: for whoever looks after it, and folded where
+// the page speaks another language
+export const technical = (id, said) => h("details", { id, "data-about": said }, h("summary", { id: `${id}-open` }, t("details")), h("span", { lang: "en" }, said));
+const plain = (id, text, said) =>
+  !isHouse() ? h("p", {}, text) : language === "en" ? h("p", {}, said) : h("div", {}, h("p", {}, text), technical(id, said));
+const refusal = (error) => {
+  if (!(error instanceof Refusal)) return [error.message];
+  if (isHouse() && language === "en") return [t("refused", error.message)];
+  const key = `refused_${error.status}`;
+  return [t(key in TEXT.en ? key : "refused_422"), isHouse() && technical("refusal", error.message)].filter(Boolean);
+};
 const PLANNING = 660000; // EMHASS may take five minutes, and another plan may be under way
 
-export async function api(method, path, body, { token = stored("flexd-token"), headers = {}, patience = 20000 } = {}) {
+export async function api(method, path, body, { token = key ?? stored("flexd-token"), headers = {}, patience = 20000, press } = {}) {
+  if (press) headers["Flexd-Press"] = press;
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   // a network that is gone can also just say nothing
@@ -99,34 +127,55 @@ export async function api(method, path, body, { token = stored("flexd-token"), h
     const why = Array.isArray(said.detail)
       ? said.detail.map((d) => `${d.loc.slice(1).join(".")}: ${d.msg}`).join("; ")
       : said.detail;
-    throw new Error(t("refused", why));
+    throw new Refusal(answer.status, why);
   }
   return said;
 }
 
-export function say(text, stays = false) {
-  document.getElementById("message").textContent = text;
+// `seconds` 0: until something else is said
+export function say(what, seconds = 8) {
+  document.getElementById("message").replaceChildren(...[what].flat().filter(Boolean));
   clearTimeout(say.timer);
-  if (text && !stays) say.timer = setTimeout(() => (gone ? sayGone() : say("")), 8000);
+  if (what && seconds) say.timer = setTimeout(() => (gone ? sayGone() : say("")), 1000 * seconds);
 }
 let gone = false; // flexd did not answer the last time
+export const isAway = () => gone;
 const sayGone = () => {
-  const { now: last } = state.status ?? {};
+  const last = state.now;
   const age = last && t("ago", span((realNow() - new Date(last)) / 60000));
-  say(t("offline", last ? `${when(last)} (${age})` : "-"), true);
+  say(t("offline", last ? `${when(last)} (${age})` : "-"), 0);
 };
 
 // -- what is shown -----------------------------------------------------------------------
-export const state = { status: null, needs: [], devices: [], timeline: null, settings: null };
+// `now`: flexd's clock at the last answer, as text
+export const state = { now: null, access: null, status: {}, needs: [], devices: [], timeline: null, settings: null, links: [], wall: null };
 let shown = ""; // the data the view was drawn from
 let asking = null; // the change that waits for the token
 
-const VIEWS = { today, machines, health };
-const view = () => (location.hash.slice(1) in VIEWS ? location.hash.slice(1) : "today");
+const VIEWS = { today, house, machines, health, wall };
+// What each kind of access shows, and asks for; the first answer has the time. The server
+// decides what it gets (flexd.access).
+const ACCESS = {
+  wall: { shows: ["wall"], asks: ["wall"] },
+  family: { shows: ["today"], asks: ["access", "devices", "exceptions"] },
+  house: { shows: Object.keys(VIEWS), asks: ["status", "devices", "needs", "timeline", "exceptions", "links"] },
+};
+const mine = () => ACCESS[state.access?.view ?? "house"];
+// The key of a link stands behind the "#", which no server and no log gets to see. It stays in
+// the address: a page on a phone's home screen has nothing else.
+const inAddress = () => new URLSearchParams(location.hash.slice(1));
+const key = inAddress().get("key");
+export const addressOf = (name) => (key ? `#key=${key}&view=${name}` : `#${name}`);
+export const isHouse = () => state.access?.view === "house";
+export const view = () => {
+  const { shows } = mine();
+  const wanted = key ? inAddress().get("view") : location.hash.slice(1);
+  return shows.includes(wanted) ? wanted : shows[0];
+};
 
 export async function load({ redraw = false } = {}) {
   try {
-    await refresh(redraw);
+    return await refresh(redraw);
   } finally {
     watch(60);
   }
@@ -135,16 +184,16 @@ export async function load({ redraw = false } = {}) {
 // The next look: soon while a time is being planned, and then only at the needs, as EMHASS
 // is busy. After `looks` of them the usual pace is good enough.
 function watch(looks) {
-  const planning = () => state.needs.some((n) => n.phase === "planning" || (n.type === "ev" && n.pending && !state.status.problem));
+  const planning = () => needs().some((n) => n.phase === "planning" || (n.type === "ev" && n.pending && !state.status.problem));
   const soon = looks > 0 && planning();
   clearTimeout(watch.next);
   watch.next = setTimeout(async () => {
     if (document.hidden) return;
     if (!soon) return load();
     try {
-      const asked = newest, needs = await api("GET", "needs");
+      const asked = newest, what = isHouse() ? "needs" : "devices", found = await api("GET", what);
       if (asked !== newest) return; // a full look came in between and set its own timer
-      state.needs = needs;
+      state[what] = found;
     } catch {
       return load(); // says what is wrong
     }
@@ -153,30 +202,45 @@ function watch(looks) {
   }, soon ? 2000 : 15000);
 }
 
+// the family sees those of the machines alone
+const needs = () => (isHouse() ? state.needs : state.devices.flatMap((d) => [d.need, ...d.queue].filter(Boolean)));
+
 let newest = 0; // an answer that was overtaken by a later question is out of date
+// Answers whether flexd did.
 async function refresh(redraw) {
-  if (asking) return; // the form for the token is open
-  const mine = ++newest;
+  if (asking) return false; // the form for the token is open
+  const asked = ++newest;
   try {
-    const names = ["status", "devices", "needs", "timeline", "exceptions"];
-    if (!state.settings) names.push("settings"); // they only change with a restart
+    state.access ??= await api("GET", "access");
+    const names = [...(ACCESS[view()] ?? mine()).asks];
+    if (view() !== "wall" && isHouse() && !state.settings) names.push("settings"); // they only change with a restart
     const all = await Promise.all(names.map((name) => api("GET", name)));
-    if (mine !== newest) return;
+    if (asked !== newest) return true;
     names.forEach((name, i) => (state[name] = all[i]));
-    ahead = new Date(state.status.now) - Date.now();
+    state.now = all[0].now;
+    ahead = new Date(state.now) - Date.now();
     if (gone) say("");
     redraw ||= gone; // whatever could not be used can be used again
     gone = false;
   } catch (error) {
-    if (mine !== newest) return;
-    if (error instanceof LoggedOut) return ask(() => load({ redraw: true }));
+    if (asked !== newest) return true;
+    if (error instanceof LoggedOut) {
+      if (key) isOver();
+      else {
+        leave(); // logged out in another tab, or the token is another one
+        ask(() => load({ redraw: true }));
+      }
+      return false;
+    }
     gone = true;
     state.settings = null; // it may come back with others
+    if (!state.now) state.access = null;
     sayGone();
-    if (state.status) draw();
-    return;
+    if (state.now) draw();
+    return false;
   }
   if (redraw || !(asking || isBusy() || (isEditing() && view() === "machines"))) draw(redraw);
+  return true;
 }
 
 const main = document.getElementById("main");
@@ -192,31 +256,53 @@ main.addEventListener("input", ({ target }) => {
   touched = Date.now();
   if (target.dataset.of) typed[target.id] = { value: target.value, of: target.dataset.of };
 });
+// Whoever comes next may see less: nothing of the house stays on the screen, and nothing that
+// was asked for before comes back to it.
+let visit = 0;
+export const sameVisit = () => { const now = visit; return () => now === visit; };
+function leave() {
+  visit++;
+  Object.assign(state, { now: null, access: null, status: {}, needs: [], devices: [], timeline: null, settings: null, links: [], wall: null });
+  shown = "";
+  forgetLink();
+  say("");
+  document.getElementById("nav").replaceChildren();
+  main.replaceChildren();
+}
+function isOver() {
+  leave();
+  main.replaceChildren(h("p.card", {}, t("link_over")));
+}
+
 function typeAgain() {
   for (const [id, { value, of }] of Object.entries(typed)) {
     const field = document.getElementById(id);
     if (field?.dataset.of === of) field.value = value;
-    else if (view() === "today") delete typed[id];
+    else if (view() === "today" && of !== "links") delete typed[id];
   }
 }
 
+// another view can need what was not asked for yet
+const isThere = () => (view() === "wall" ? state.wall : !isHouse() || state.timeline);
+
 export function draw(always = true) {
-  if (!state.status) return;
+  if (!state.now || !state.access || !isThere()) return;
   // the minute is part of it: "in 3 h 10 min" has to move on
-  const { now: at, ...rest } = state.status;
-  const data = JSON.stringify([language, gone, view(), at.slice(0, 16), rest, { ...state, status: null, timeline: 0 }]);
+  const data = JSON.stringify([language, gone, view(), state.now.slice(0, 16), { ...state, timeline: 0 }], (name, value) => (name === "now" ? 0 : value));
   if (!always && data === shown) return;
   shown = data;
   const focus = document.activeElement?.id;
   const open = [...main.querySelectorAll("details[open]")].map((d) => [d.id, d.dataset.about]);
   document.documentElement.lang = language;
   document.title = `${t(view())} · flexd`;
+  document.body.classList.toggle("wall", view() === "wall");
+  const tabs = mine().shows.filter((name) => name !== "wall");
   document.getElementById("nav").replaceChildren(
-    ...Object.keys(VIEWS).map((name) =>
-      h("a", { id: `to-${name}`, href: `#${name}`, "aria-current": name === view() ? "page" : null }, t(name))),
+    ...(tabs.length > 1 ? tabs : []).map((name) =>
+      h("a", { id: `to-${name}`, href: addressOf(name), "aria-current": name === view() ? "page" : null }, t(name))),
   );
   document.getElementById("corner").replaceChildren(
-    ...(stored("flexd-token") ? [h("button", { id: "log-out", onclick: logOut }, t("log_out"))] : []),
+    ...(stored("flexd-token") && !key ? [h("button", { id: "log-out", onclick: logOut }, t("log_out"))] : []),
     " ",
     h("button", { id: "language", lang: language === "de" ? "en" : "de", onclick: switchLanguage }, t("other_language")),
   );
@@ -239,18 +325,25 @@ function switchLanguage() {
   draw();
 }
 
-// Run a change; ask for the token when flexd wants it, then run it again.
-export async function change(work, done) {
+// Run a change; ask for the token when flexd wants it, then run it again. `undo`: `work` gets
+// a name for it, and for a minute it can be taken back.
+export async function change(work, done, { undo = false } = {}) {
+  const press = undo && `page-${[...crypto.getRandomValues(new Uint8Array(12))].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+  const isMine = sameVisit();
   try {
-    await work();
-    say(done ?? "");
+    await work(press);
+    if (!isMine()) return;
+    if (press && view() !== "wall") say([done ?? t("noted"), " ", h("button", { id: "undo", onclick: () => change(() => api("POST", `undo/${press}`), t("undone")) }, t("undo"))], 60);
+    else say(done ?? "");
     await load({ redraw: true });
   } catch (error) {
-    if (error instanceof LoggedOut) ask(() => change(work, done));
+    if (error instanceof LoggedOut) key ? isOver() : ask(() => change(work, done, { undo }));
     else if (error instanceof TypeError || error.name === "TimeoutError") await load();
-    else say(error.message);
+    else say(refusal(error), 20);
   }
 }
+// a press that can be taken back
+export const press = (method, path, body, done) => change((name) => api(method, path, body, { press: name }), done, { undo: true });
 
 // -- the token ---------------------------------------------------------------------------
 function ask(then) {
@@ -264,22 +357,21 @@ function ask(then) {
     try {
       await api("POST", "check-token", undefined, { token: given });
     } catch (error) {
-      wrong.textContent = error instanceof LoggedOut ? t("token_wrong") : error.message;
+      wrong.replaceChildren(...(error instanceof LoggedOut ? [t("token_wrong")] : refusal(error)));
       return token.focus();
     }
     if (asking !== then) return; // cancelled meanwhile
     forget();
     (keep.checked ? localStorage : sessionStorage).setItem("flexd-token", given);
     asking = null;
-    say("");
-    draw();
-    then();
+    leave(); // this one may see something else
+    if (await load({ redraw: true })) then();
   };
   main.replaceChildren(
     h("form.card", { onsubmit: enter }, h("h1", {}, t("log_in")), h("p", {}, t("token_why")),
       field(t("token"), token), h("label.check", {}, keep, t("keep_token")), wrong,
       h("div.row", {}, h("button.main", { type: "submit" }, t("log_in")),
-        state.status && h("button", { type: "button", onclick: () => { asking = null; draw(); } }, t("cancel")))),
+        state.now && h("button", { type: "button", onclick: () => { asking = null; draw(); } }, t("cancel")))),
   );
   token.focus();
 }
@@ -290,28 +382,33 @@ function forget() {
 
 function logOut() {
   forget();
-  state.status = state.settings = null;
-  main.replaceChildren();
+  leave();
   load({ redraw: true });
 }
 
 // -- today -------------------------------------------------------------------------------
 function today() {
+  return [
+    isHouse() && problem(),
+    state.devices.length
+      ? h("div.cards", {}, ...state.devices.map(card))
+      : h("p", {}, t("no_machines"), " ", isHouse() && h("a", { href: addressOf("machines") }, t("add_first"))),
+    state.devices.length > 0 && differentToday(),
+  ];
+}
+
+// -- the house: its energy, its cars, what everything costs --------------------------------
+function house() {
   const energy = state.needs.filter((n) => n.requirement.kind === "energy" && n.type !== "ev");
   return [
     problem(),
     moment(),
     ...carsView(),
-    isMore() && h("h1", {}, t("machines")),
-    state.devices.length
-      ? h("div.cards", {}, ...state.devices.map(card))
-      : h("p", {}, t("no_machines"), " ", h("a", { href: "#machines" }, t("add_first"))),
     ...fixedLoads(),
     energy.length && h("h1", {}, t("energy")),
     energy.length && h("div.cards", {}, ...energy.map((n) =>
       h("section.card", {}, h("div.head", {}, h("h2", {}, n.name ?? n.id), h("span.tag", {}, t(n.on ? "on_now" : "off_now"))),
         h("p", {}, t("still", kwh(n.requirement.remaining_wh), when(n.ready_by)))))),
-    state.devices.length > 0 && differentToday(),
     h("h1", {}, t("next_day")),
     timeline(),
   ];
@@ -325,11 +422,11 @@ function differentToday() {
     const send = () => {
       if (!until.value) return until.focus();
       delete typed[until.id];
-      change(() => api("PUT", `exceptions/${kind}`, { until: until.value }), t("saved"));
+      press("PUT", `exceptions/${kind}`, { until: until.value }, t("saved"));
     };
-    if (type === "date") until.min = state.status.now.slice(0, 10);
+    if (type === "date") until.min = state.now.slice(0, 10);
     return active[kind]
-      ? h("p", {}, t(`is_${kind}`, when(active[kind].until)), " ", h("button", { id: `end-${kind}`, onclick: () => change(() => api("DELETE", `exceptions/${kind}`)) }, t("end_it")))
+      ? h("p", {}, t(`is_${kind}`, when(active[kind].until)), " ", h("button", { id: `end-${kind}`, onclick: () => press("DELETE", `exceptions/${kind}`) }, t("end_it")))
       : h("div.row", {}, field(t(`until_${kind}`), until), h("button", { id: `set-${kind}`, onclick: send }, t("set_it")));
   };
   return h("details", { id: "different", "data-about": "different", open: Object.keys(active).length > 0 }, h("summary", { id: "different-open" }, t("different_today")),
@@ -337,7 +434,15 @@ function differentToday() {
 }
 
 // what somebody says about a need
-const post = (id, what, body = {}) => () => change(() => api("POST", `needs/${id}/${what}`, body));
+const post = (id, what, body = {}) => () => press("POST", `needs/${id}/${what}`, body);
+
+// what the meter saw, and the one program that it can have been
+function question({ id, asks }) {
+  if (!asks) return null;
+  const answer = (program) => () => press("PUT", `devices/${id}/learned/${asks.learned}`, { program }, t("saved"));
+  return h("div", {}, h("p", {}, t("asks", called(asks.learned), called(asks.program))),
+    h("div.row", {}, h("button", { id: `${id}-yes`, onclick: answer(asks.program) }, t("yes")), h("button", { id: `${id}-no`, onclick: answer(asks.learned) }, t("no"))));
+}
 
 function card(device) {
   const need = device.need;
@@ -350,23 +455,24 @@ function card(device) {
   // what is shown here may have changed meanwhile
   const shown = need?.programs.length && need.state === "open" ? { program: need.program } : {};
   const itRuns = (kind = "") => button("it_runs", kind, report("running", { source: "page", ...shown }));
-  const announce = (wishes) => change(() => api("POST", `devices/${device.id}/announce`, { source: "page", ...wishes }));
-  const notToday = button("not_today", "", report("cancel"));
+  const announce = (wishes) => press("POST", `devices/${device.id}/announce`, { source: "page", ...wishes });
+  // nothing that ends a run stands beside something that is pressed every day
+  const apart = (part) => h("div.row.apart", {}, button(part, "", report("cancel")));
   const lines = [];
   // what is loaded, or will be; `another`: into a machine that somebody else needs first
   const form = (another) => {
     const part = (name) => id(another ? `next-${name}` : name);
     const program = h("select", { id: part("program"), "data-of": of }, ...device.programs.map((p) =>
-      h("option", { value: p, selected: p === device.default_program }, p)),
+      h("option", { value: p, selected: p === device.default_program }, called(p))),
       // a program of the machine that has this name counts as itself
       device.any_programs.length > 1 && !device.programs.includes("any") && h("option", { value: "any" }, t("any_program")));
     const by = h("input", { id: part("ready_by"), type: "time", "data-of": of });
     const what = h("input", { id: part("load"), maxlength: 60, "data-of": of });
     // the dryer waits for the washing
     const dryers = device.definition.type === "washing-machine" ? state.devices.filter((d) => d.definition.type === "dryer" && !d.watch_only) : [];
-    const then = h("select", { id: part("then"), "data-of": of }, h("option", { value: "" }, t("no_dryer")), ...dryers.map((d) => h("option", { value: d.id }, d.name)));
+    const then = h("select", { id: part("then"), "data-of": of }, h("option", { value: "" }, t("no_dryer")), ...dryers.map((d) => h("option", { value: d.id }, nameOf(d.id))));
     const loads = state.devices.filter((d) => d.id !== device.id).flatMap((d) =>
-      [(isLive(d.need) || d.need?.state === "queued") && d.need, ...d.queue].filter(Boolean).map((n) => [n.id, n.load ? `${d.name}: ${n.load}` : d.name]));
+      [(isLive(d.need) || d.need?.state === "queued") && d.need, ...d.queue].filter(Boolean).map((n) => [n.id, n.load ? `${nameOf(d.id)}: ${n.load}` : nameOf(d.id)]));
     const after = h("select", { id: part("after"), "data-of": of }, h("option", { value: "" }, t("nothing")),
       ...loads.map(([value, name]) => h("option", { value }, name)));
     const loaded = (more) => {
@@ -381,7 +487,7 @@ function card(device) {
         ...(another ? { another, load: what.value.trim() || null } : {}) });
     };
     return [program, loaded, h("div.row", {}, field(t("program"), program), another && field(t("load_name"), what),
-      field(t("ready_by_rule"), by), dryers.length > 0 && field(t("then"), then), loads.length > 0 && field(t("after"), after))];
+      field(t("ready_by_rule"), by), dryers.length > 0 && field(t("then"), then), (loads.length > 0 || typed[after.id]) && field(t("after"), after))];
   };
 
   const full = device.to_empty;
@@ -415,16 +521,16 @@ function card(device) {
       const latest = (need.programs[0] ?? need).latest_start; // of the program shown
       const soon = !gone && (need.phase === "now" || (at && isDue(at)));
       lines.push(
-        at ? h("p.big", {}, need.programs.length ? t("best_program", need.program, soon ? t("now") : when(at))
+        at ? h("p.big", {}, need.programs.length ? t("best_program", called(need.program), soon ? t("now") : when(at))
           : soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : h("p.big", {}, t("no_time")),
         ...need.programs.slice(at ? 1 : 0).map((p) => h("p.quiet", {}, alternative(p))),
         at && !gone && (need.to_set ? h("p", {}, atMachine(need.to_set)) : !soon && h("p", {}, t("delay", span(minutesTo(at))))),
-        at && gone && h("p", {}, t("old_suggestion", when(state.status.now))),
-        at && h("p", {}, t("ready_at", when(need.ready_at)), need.waiting_saves ? `. ${t("waiting_saves", money(need.waiting_saves))}` : ""),
+        at && gone && h("p", {}, t("old_suggestion", when(state.now))),
+        at && h("p", {}, t("ready_at", when(need.ready_at)), isHouse() && need.waiting_saves ? `. ${t("waiting_saves", money(need.waiting_saves))}` : ""),
         !at && reason(need),
         latest && h("p.quiet", {}, `${t("latest_start", when(latest))} (${distance(latest)})`),
         need.just_turned && h("div.row", {}, button("is_in", ".main", report("loaded", { source: "page" }))),
-        takeIt, h("div.row", {}, itRuns(), !need.urgent && at && !soon && button("urgent", "", report("first")), notToday),
+        takeIt, h("div.row", {}, itRuns(), !need.urgent && at && !soon && button("urgent", "", report("first"))),
       );
     } else if (need.state === "set") {
       lines.push(
@@ -432,36 +538,37 @@ function card(device) {
         h("p", {}, need.execution_unknown ? t("probably") : distance(need.start_at)),
         need.to_set && !gone && h("p", {}, atMachine(need.to_set)),
         need.better_now && h("p", {}, h("strong", {}, t("better_now"))),
-        ready(need), h("div.row", {}, itRuns(".main"), need.take && !need.urgent && minutesTo(need.start_at) > 1 && button("urgent", "", report("first")), notToday),
+        ready(need), h("div.row", {}, itRuns(".main"), need.take && !need.urgent && minutesTo(need.start_at) > 1 && button("urgent", "", report("first"))),
         !need.execution_unknown && takeIt,
       );
     } else {
-      lines.push(...running(need));
-      if (!device.watch_only) lines.push(ready(need), h("div.row", {}, button("finished", ".main", report("done")), notToday));
+      lines.push(...running(need, device.asks));
+      if (!device.watch_only) lines.push(ready(need), h("div.row", {}, button("finished", ".main", report("done"))));
     }
     if (!device.watch_only) lines.push(
-      h("p.quiet", {}, `${t("program")}: ${need.requirement.program}, ${span(need.requirement.duration_min)}`),
-      need.start_at && why(device, need),
-      need.state === "open" && need.start_at && others(device, need, (start, name) => report("set", { start, program: name })),
+      h("p.quiet", {}, `${t("program")}: ${called(need.requirement.program)}, ${span(need.requirement.duration_min)}`),
+      isHouse() && need.start_at && why(device, need),
+      isHouse() && need.state === "open" && need.start_at && others(device, need, (start, name) => report("set", { start, program: name })),
     );
   } else if (device.watch_only) {
     lines.push(h("p", {}, need?.ended_at ? t("was_ready", when(need.ended_at)) : t("watching")));
   } else {
     if (isGuess(need)) lines.push(
       h("p", {}, need.state === "unconfirmed" ? t("look_at_it", when(need.chosen_start)) : t("should_be_done", when(need.ended_at))),
-      h("div.row", {}, !full && button("finished", "", report("done")), button("did_not_run", "", report("cancel"))));
+      !full && h("div.row", {}, button("finished", "", report("done"))), apart("did_not_run"));
     const [program, loaded, fields] = form(false);
     lines.push(
       need?.state === "missed" && h("p", {}, t("missed_text", when(need.ready_by), when(need.latest_start))),
       need?.programs.length > 0 && h("div.row", {}, h("span", {}, t("still_fits")), ...need.programs.map((p) =>
         h("button", { id: id(`with-${p.program}`),
           onclick: () => announce({ program: p.program, ready_by: need.ready_by, not_before: need.not_before, after: need.after }) },
-          `${p.program} (${t("latest_start", when(p.latest_start))})`))),
+          `${called(p.program)} (${t("latest_start", when(p.latest_start))})`))),
       fields,
       h("div.row", {}, button("loaded_take", ".main", () => loaded({ take: true })), button("loaded", "", () => loaded()),
         button("it_runs", "", () => report("running", { source: "page", program: program.value === "any" ? null : program.value })())),
     );
   }
+  lines.push(question(device));
   const queued = need?.state === "queued" ? [need, ...device.queue] : device.queue;
   if (queued.length) lines.push(h("h3", {}, t("queue")), h("ol.queue", {}, ...queued.map((n, i) => waiting(n, live || i > 0))));
   if (!device.watch_only && (live || queued.length || need?.state === "missed")) {
@@ -469,8 +576,9 @@ function card(device) {
     lines.push(h("details", { id: id("another"), "data-about": "another" }, h("summary", { id: id("another-open") }, t("another")),
       fields, h("div.row", {}, button("add_load", ".main", () => add()))));
   }
+  if (live && !device.watch_only) lines.push(apart("not_today"));
   return h("section.card", { "aria-labelledby": id("name") },
-    h("div.head", {}, h("h2", { id: id("name") }, device.name, need?.load && live ? `: ${need.load}` : ""),
+    h("div.head", {}, h("h2", { id: id("name") }, nameOf(device.id), need?.load && live ? `: ${need.load}` : ""),
       h("span.tag", {}, t(need?.state ?? "none"))), ...lines);
 }
 
@@ -486,32 +594,36 @@ function atMachine({ how, minutes, start_at: start, ready_at: ready }) {
 // a load that waits for its machine
 function waiting(need, canGoFirst) {
   const button = (name, onclick) => h("button", { id: `${need.id}-${name}`, onclick }, t(name));
-  return h("li", {}, h("p", {}, need.load ? `${need.load} (${need.program})` : need.program,
+  return h("li", {}, h("p", {}, need.load ? `${need.load} (${called(need.program)})` : called(need.program),
       need.expected_start ? `, ${t("about", when(need.expected_start))}` : "",
       need.ready_by && `, ${t("ready_by")} ${when(need.ready_by)}`),
     need.waits_for && h("p.quiet", {}, t("waits_for", nameOf(need.waits_for))),
     h("div.row", {}, canGoFirst && button("go_first", post(need.id, "first")), button("it_runs", post(need.id, "running", { source: "page" })),
-      button("not_today", post(need.id, "cancel"))));
+      ), h("div.row.apart", {}, button("not_today", post(need.id, "cancel"))));
 }
 
 // another program than the suggested one, in a line
 const alternative = (p) =>
-  `${p.program}: ${t("latest_start", when(p.latest_start))}` +
-  (p.start_at ? `; ${t("would_cost", when(p.start_at), money(p.extra_cost))}` : "");
+  `${called(p.program)}: ${t("latest_start", when(p.latest_start))}` +
+  (p.start_at && isHouse() ? `; ${t("would_cost", when(p.start_at), money(p.extra_cost))}` : "");
 
 // How far it is, by its program or by what its power meter has made of it.
-function running(need) {
-  const { start_at: start, ready_at: end, maybe, seen, announced_as: named } = need;
+// `asks`: a question that names both, so that they are not two possibilities.
+function running(need, asks) {
+  const { start_at: start, ready_at: end, seen, announced_as: named } = need;
+  const same = [asks?.learned, asks?.program];
+  const isAsked = same.includes(need.program);
+  const maybe = need.maybe.filter((m) => !isAsked || !same.includes(m.program));
   const { program } = need.requirement;
   const sofar = -minutesTo(start), whole = end && need.requirement.duration_min;
   return [
     h("p.big", {}, end ? t(maybe.length ? "ready_about" : "ready_at", when(end)) : t("no_end_yet")),
     end && h("progress", { max: whole, value: Math.min(sofar, whole), "aria-label": t("so_far") }),
     h("p", {}, t("runs_since", when(start)), ", ", end ? t("of_minutes", span(sofar), span(whole)) : span(sofar)),
-    seen && seen !== "unknown" && h("p", {}, t("seems", program)),
-    maybe.length > 0 && h("p.quiet", {}, t("or_until", maybe.map((m) => `${when(m.ready_at)} (${m.program})`).join(", "))),
+    seen && seen !== "unknown" && !isAsked && h("p", {}, t("seems", called(program))),
+    maybe.length > 0 && h("p.quiet", {}, t("or_until", maybe.map((m) => `${when(m.ready_at)} (${called(m.program)})`).join(", "))),
     seen === "unknown" && h("p", {}, t(end ? "seen_unknown" : "still_learning")),
-    named && h("p", {}, t("not_the_announced", named)),
+    named && h("p", {}, t("not_the_announced", called(named))),
   ];
 }
 
@@ -533,7 +645,7 @@ function onDemand(device, need, name, path, show) {
       }
       asked[key] = { ...answer, at: now() };
     } catch (error) {
-      asked[key] = { failed: error.message };
+      asked[key] = { failed: error };
     }
     draw();
   };
@@ -542,7 +654,7 @@ function onDemand(device, need, name, path, show) {
   const answer = asked[key];
   return h("details", { id, "data-about": key, ontoggle: opened }, h("summary", { id: `${id}-open` }, t(name)),
     !answer ? h("p", {}, t("calculating"))
-      : answer.failed ? h("p", {}, answer.failed, " ", h("button", { id: `${id}-again`, onclick: retry }, t("again")))
+      : answer.failed ? h("div", {}, ...refusal(answer.failed), " ", h("button", { id: `${id}-again`, onclick: retry }, t("again")))
         : show(answer));
 }
 
@@ -563,24 +675,35 @@ const why = (device, need) => onDemand(device, need, "why", "explain", ({ costs,
     ? h("div", {}, costTable("start", costs, [["planned", "start_planned", when(need.start_at)], ["now", "start_now", t("now")],
         need.latest_start && ["latest", "start_latest", when(need.latest_start)]].filter(Boolean)),
       same && h("p", {}, t("same_cost", when(same.from), when(same.until))))
-    : h("div", {}, ...because.map((said) => h("p", { lang: "en" }, said)));
+    : plain(`${device.id}-because`, t("no_costs"), because.join(" "));
 });
 
 // other starts, each planned with everything else in the house
 const others = (device, need, take) => onDemand(device, need, "other_times", "choices", (answer) =>
   answer.others.length
     ? table(["start", "costs_more", "moves", "choose"], answer.others.map((o, i) => [o, i, o.start && new Date(o.start) - answer.at < 60000]).map(([o, i, atOnce]) => h("tr", {},
-        h("td", {}, need.programs.length ? `${o.program}: ` : "", atOnce ? t("now") : o.start ? when(o.start) : t("empty")),
-        h("td", {}, o.fits ? (o.extra_cost === null ? "?" : money(o.extra_cost)) : h("span", { lang: "en" }, o.reason)),
+        h("td", {}, need.programs.length ? `${called(o.program)}: ` : "", atOnce ? t("now") : o.start ? when(o.start) : t("empty")),
+        h("td", {}, o.fits ? (o.extra_cost === null ? "?" : money(o.extra_cost)) : language === "en" ? o.reason : t("does_not_fit")),
         h("td", {}, (o.moved ?? []).map((m) => nameOf(m.device ?? m.id)).join(", ") || t("empty")),
         // a price for "now" is one for the next minutes, and a time that has passed is none
         h("td", {}, o.fits && (atOnce ? now() - answer.at < 15 * 60000 : !isDue(o.start))
           && h("button", { id: `${device.id}-other-${i}`, onclick: take(atOnce ? "now" : o.start, o.program) }, t("take_time"))))))
     : h("p", {}, t("no_others")));
-const nameOf = (id) => state.devices.find((d) => d.id === id)?.name ?? id;
+// What a machine or a car is called. Without a name of its own it is what it is, and has its id
+// only when there are several of the kind.
+export function nameOf(id, otherwise = id) {
+  const { cars = [] } = state.status, isNameless = (c) => c.name === c.id;
+  const car = cars.find((c) => c.id === id);
+  if (car) return title({ id, name: isNameless(car) ? null : car.name, type: "car", twin: cars.filter(isNameless).length > 1 });
+  const device = state.devices.find((d) => d.id === id);
+  if (!device) return otherwise;
+  const { name, type } = device.definition;
+  return title({ id, name, type, twin: state.devices.filter((d) => d.definition.type === type && !d.definition.name).length > 1 });
+}
+export const title = ({ id, name, type, twin }) => name ?? (!type ? id : twin ? `${t(type)} (${id})` : t(type));
 
 const reason = (need) =>
-  need.phase === "planning" ? h("p", {}, t("planning")) : need.reason && h("p", { lang: "en" }, need.reason);
+  need.phase === "planning" ? h("p", {}, t("planning")) : need.reason && plain(`${need.id}-reason`, t("no_time_why"), need.reason);
 const ready = (need) =>
   need.misses_ready_by
     ? h("p.bad", {}, t("late", when(need.ready_at), when(need.ready_by)))
@@ -681,15 +804,23 @@ function health() {
     h("table", {}, h("tbody", {},
       line(t("emhass"), t(emhass === "down" ? "silent" : "answers")),
       line(t("last_plan"), plan ? `${when(plan.made_at)} (${distance(plan.made_at)}), ${t("usable_until", when(plan.usable_until))}` : t("never")),
-      line(t("last_try"), cycle.at ? `${when(cycle.at)} (${distance(cycle.at)}): ${cycle.result}` : t("never")))),
+      line(t("last_try"), cycle.at ? `${when(cycle.at)} (${distance(cycle.at)}): ${t(`result_${cycle.result}`)}` : t("never")))),
     h("div.row", {}, h("button", { id: "solve", onclick: solve }, t("solve_now"))),
     h("details", { id: "settings" }, h("summary", {}, t("settings")),
-      table(["setting", "value", "origin", "what"], settings.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.name)),
-        h("td", {}, value(s), s.unit && s.value !== null ? ` ${s.unit}` : ""), h("td", {}, t(s.origin)), h("td", { lang: "en" }, s.what))))),
+      // what each one is for comes in English, and stands in docs/settings.md
+      table(["setting", "value", "origin", ...(language === "en" ? ["what"] : [])], settings.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.name)),
+        h("td", {}, value(s), s.unit && s.value !== null ? ` ${s.unit}` : ""), h("td", {}, t(s.origin)), language === "en" && h("td", {}, s.what))))),
+    links(),
   ];
 }
 
 // -- begin -------------------------------------------------------------------------------
-addEventListener("hashchange", () => { if (!asking) draw(); });
+addEventListener("hashchange", () => {
+  if (inAddress().get("key") !== key) return location.reload(); // another link
+  if (asking) return;
+  if (view() === "wall") say(""); // it has nothing to press
+  draw();
+  load(); // it may show what was not asked for
+});
 document.addEventListener("visibilitychange", () => document.hidden || load());
 load();

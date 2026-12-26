@@ -29,7 +29,7 @@
 body { margin: 0; background: var(--ground); color: var(--ink); font: 1rem/1.45 system-ui, sans-serif; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .5rem 1rem;
   background: var(--surface); border-bottom: 1px solid var(--line); }
-nav { display: flex; gap: .25rem; flex: 1 1 auto; }
+nav { display: flex; flex-wrap: wrap; gap: .25rem; flex: 1 1 auto; }
 nav a { padding: .6rem .7rem; color: inherit; text-decoration: none; border-bottom: 3px solid transparent; }
 nav a[aria-current] { border-color: var(--button); font-weight: 600; }
 main { max-width: 80rem; margin: auto; padding: 1rem; outline: none; }
@@ -48,7 +48,9 @@ p { margin: .3rem 0; }
 .quiet { color: var(--quiet-ink); }
 .bad { color: var(--bad); font-weight: 600; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; margin-top: .7rem; }
-button, input, select, textarea { font: inherit; color: inherit; min-height: 2.75rem; border-radius: .4rem;
+/* what ends or removes something, away from what is pressed every day */
+.apart { margin-top: 1.5rem; justify-content: flex-end; }
+button, input, select, textarea { font: inherit; color: inherit; min-height: 3rem; border-radius: .4rem;
   border: 1px solid var(--quiet-ink); background: var(--surface); padding: .4rem .8rem; max-width: 100%; }
 button { cursor: pointer; }
 button.main { background: var(--button); border-color: var(--button); color: var(--on-button); font-weight: 600; }
@@ -93,5 +95,18 @@ th, td { text-align: left; vertical-align: top; padding: .4rem .8rem .4rem 0; bo
 .now dd { margin: 0; font-weight: 600; }
 .now dd .quiet { font-weight: 400; }
 progress { width: 100%; height: .8rem; accent-color: var(--planned); }
+.links { padding-left: 1.2rem; }
+.links li { margin: .6rem 0; }
+#link { width: 40rem; }
+#message button { margin-left: .5rem; color: var(--ink); }
+#message summary { padding: 0; }
+/* read from the other side of the kitchen */
+body.wall { font-size: clamp(1.4rem, 3.2vw, 2.6rem); }
+body.wall header { font-size: 1rem; }
+body.wall main { max-width: none; }
+body.wall h1 { font-size: 1.5em; margin: 0; }
+.task { margin-bottom: 1rem; border-left: .5rem solid var(--button); }
+.nothing { margin-top: 20vh; text-align: center; font-size: 1.4em; }
+.running { list-style: none; padding: 0; color: var(--quiet-ink); }
 .old { color: var(--quiet-ink); }
 .old button, .old input, .old select { opacity: .5; cursor: default; }

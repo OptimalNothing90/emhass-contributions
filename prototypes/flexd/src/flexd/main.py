@@ -26,6 +26,7 @@ from flexd.devices import DeviceManager
 from flexd.emhass_driver import EmhassDriver
 from flexd.household import Exceptions
 from flexd.learned import Learned
+from flexd.links import Links
 from flexd.models import FORCED
 from flexd.joint import JointPlanner, Schedule
 from flexd.plan_view import PlanView
@@ -183,6 +184,7 @@ class Flexd:
             fixed_loads=cfg.fixed_load_names
             + [""] * (cfg.fixed_loads - len(cfg.fixed_load_names)),
             default_ttl_s=cfg.default_ttl_s,
+            links=Links(cfg.data_dir / "links.json"),
         )
         self.scheduler.on_adopted = self.actions.adopted
         self.actions.devices.loads = self.actions.loads
@@ -204,6 +206,7 @@ class Flexd:
             token=secret(cfg.api_token),
             token_for_reads=cfg.api_token_for_reads,
             allowed_hosts=tuple(cfg.allowed_hosts),
+            links=self.actions.links,
         )
         return app
 

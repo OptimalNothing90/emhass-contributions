@@ -1,6 +1,6 @@
 // The house itself, as EMHASS plans it: this moment, its own loads, and sun, battery and
 // grid over the next hours.
-import { clock, h, number, period, power, state, steps, svg, t, when } from "./page.js";
+import { clock, h, nameOf, number, period, power, state, steps, svg, t, when } from "./page.js";
 
 // A house with machines only needs none of this.
 export const isMore = () => {
@@ -11,7 +11,7 @@ export const isMore = () => {
 const HOUR = 3600000;
 // up or down in a track: what is bought and what goes into the battery is up
 const UP = { sun: 1, house: 1, battery: -1, grid: 1 };
-export const loadName = (row) => (row.number ? t("fixed_load", row.number) : row.name);
+export const loadName = (row) => (row.number ? t("fixed_load", row.number) : nameOf(row.id, row.name));
 
 export function moment() {
   const { house } = state.status;
@@ -25,8 +25,8 @@ export function moment() {
       "battery_w" in house && item("flow_battery", signed("battery", house.battery_w), charge),
       "grid_w" in house && item("flow_grid", signed("grid", house.grid_w)),
       house.price !== null && item("price", number(house.price, 3))),
-    ...state.devices.filter(({ need }) => need?.state === "running").map(({ name, need }) =>
-      h("p", {}, need.ready_at ? t("runs", name, when(need.start_at), when(need.ready_at)) : `${name}: ${t("runs_since", when(need.start_at))}`)),
+    ...state.devices.filter(({ need }) => need?.state === "running").map(({ id, need }) =>
+      h("p", {}, need.ready_at ? t("runs", nameOf(id), when(need.start_at), when(need.ready_at)) : `${nameOf(id)}: ${t("runs_since", when(need.start_at))}`)),
     house.next && h("p", {}, `${t("next")}: ${when(house.next.at)} ${loadName(house.next)}`));
 }
 

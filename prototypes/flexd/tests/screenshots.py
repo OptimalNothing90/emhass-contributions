@@ -44,11 +44,18 @@ def main() -> None:
     with served(house) as address, sync_playwright() as p:
         httpx.post(f"{address}/optimize/charge-schedule", json=request, timeout=60)
         browser = p.chromium.launch(channel="chrome")
-        for view, width in (("today", 1000), ("machines", 1000), ("health", 390)):
+        wide = "today", "house", "machines"
+        for view, width in (*((v, 1000) for v in wide), ("health", 390), ("wall", 800)):
+            if view == "wall":
+                house.report("running", "washing-machine", source="page")
+                house.report("done", "washing-machine")
             page = browser.new_page(
                 locale="en", viewport={"width": width, "height": 600}
             )
-            page.goto(f"{address}/#{view}")
+            place = view
+            if view == "wall":
+                place = f"key={house.actions.make_link('wall', 'kitchen')['key']}"
+            page.goto(f"{address}/#{place}")
             page.locator("main > *").first.wait_for()
             page.screenshot(path=OUT / f"page-{view}.png", full_page=True)
         browser.close()

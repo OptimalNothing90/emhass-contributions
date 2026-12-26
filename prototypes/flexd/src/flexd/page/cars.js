@@ -1,5 +1,5 @@
 // The cars: a card for each, and a form for those that evcc does not know.
-import { api, change, clock, costTable, draw, field, h, kwh, money, number, period, power, say, state, t, when } from "./page.js";
+import { addressOf, api, change, clock, costTable, draw, field, h, kwh, money, nameOf, number, period, power, say, state, t, technical, view, when } from "./page.js";
 
 const LOST = 0.1; // of what a car draws, about a tenth does not reach its battery
 let draft = null; // what the form holds; null: it is closed
@@ -9,7 +9,7 @@ export function carsView() {
   if (!cars.length && !draft && !evcc?.problem) return [];
   return [
     h("h1", {}, t("cars")),
-    evcc?.problem && h("p", {}, h("strong.bad", {}, `⚠ ${t("evcc_refused")} `), h("span", { lang: "en" }, evcc.problem)),
+    evcc?.problem && h("p", {}, h("strong.bad", {}, `⚠ ${t("evcc_refused")} `), technical("evcc-problem", evcc.problem)),
     draft && form(),
     cars.length > 0 && h("div.cards", {}, ...cars.map(card)),
     !draft && h("div.row", {}, h("button", { id: "add-car", onclick: () => openForm() }, t("add_car"))),
@@ -22,12 +22,12 @@ function card(car) {
   const charge = reading?.charge_pct ?? null;
   const blocks = plan?.blocks ?? [];
   const known = !["away", "silent"].includes(car.state);
-  const withdraw = () => change(() => api("DELETE", `demands/${car.id}?source=${car.source}`), t("removed"));
+  const withdraw = () => confirm(t("really_remove", nameOf(car.id))) && change(() => api("DELETE", `demands/${car.id}?source=${car.source}`), t("removed"));
   const goalText = goal && (goal.charge_pct
     ? t("goal_pct", number(goal.charge_pct, 0), when(goal.ready_by), kwh(goal.energy_wh))
     : t("still", kwh(goal.energy_wh), when(goal.ready_by)) + (goal.reserve_wh ? ` ${t("reserve_now", kwh(goal.reserve_wh))}` : ""));
   return h("section.card", { "aria-labelledby": id("name") },
-    h("div.head", {}, h("h2", { id: id("name") }, car.name), h("span.tag", {}, t(`car_${car.state}`))),
+    h("div.head", {}, h("h2", { id: id("name") }, nameOf(car.id)), h("span.tag", {}, t(`car_${car.state}`))),
     known && charge !== null && h("p.big", {}, t("charged", charge)),
     goalText && h(charge === null ? "p.big" : "p", {}, goalText),
     !goal && known && h("p", {}, t(blocks.length ? "charges_anyway" : "no_goal")),
@@ -44,8 +44,8 @@ function card(car) {
     plan?.costs.planned && why(car, plan.costs),
     car.source === "evcc" ? inEvcc() : car.editable
       ? h("div", {}, h("p.quiet", {}, t("not_seen")),
-          h("div.row", {}, h("button", { id: id("change"), onclick: () => openForm(car) }, t("edit")),
-            h("button", { id: id("withdraw"), onclick: withdraw }, t("withdraw"))))
+          h("div.row", {}, h("button", { id: id("change"), onclick: () => openForm(car) }, t("edit"))),
+          h("div.row.apart", {}, h("button", { id: id("withdraw"), onclick: withdraw }, t("withdraw"))))
       : h("p.quiet", {}, car.source === "config" ? t("from_file") : t("comes_from", car.source)));
 }
 
@@ -71,10 +71,10 @@ const why = (car, costs) =>
 export function openForm(car) {
   const { goal } = car ?? {};
   draft = {
-    car, unit: "kwh", name: car?.name ?? "", energy: goal ? goal.energy_wh / 1000 : "", capacity: "", from: "", to: 80,
+    car, unit: "kwh", name: car && car.name !== car.id ? car.name : "", energy: goal ? goal.energy_wh / 1000 : "", capacity: "", from: "", to: 80,
     reserve: goal?.reserve_wh ? goal.reserve_wh / 1000 : "", by: goal ? clock(goal.ready_by) : "07:00", most: (goal?.max_w ?? 11000) / 1000, least: (goal?.min_w ?? 4100) / 1000,
   };
-  if (location.hash !== "#today") location.hash = "today";
+  if (view() !== "house") location.hash = addressOf("house");
   draw();
   document.getElementById("car-name")?.focus();
 }

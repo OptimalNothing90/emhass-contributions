@@ -6,9 +6,19 @@ changes the language.
 
 The page only uses flexd's [REST API](clients/agents.md), so everything on it is open to your own automations as well.
 
+There are three views, and nobody needs an account:
+
+| View | For | Shows |
+|---|---|---|
+| **Wall** | a display in the kitchen that everybody can touch, also a child or a guest | what somebody has to do now, in large letters, and what runs. Nothing on it changes anything |
+| **Family** | everybody's phone | Today: loaded, taken out, one more load, exceptions |
+| **House** | whoever looks after flexd | Today, the house and its energy, machines, settings, problems |
+
+Opened without a link, the page is the house. [Make a link](#a-link-for-each-view) for the other two.
+
 ## Today
 
-![Today: a card for each machine and the next 24 hours](images/page-today.png)
+![Today: a card for each machine](images/page-today.png)
 
 1. Load the machine and press **It is loaded**. The program and the time by which it has to be ready can be changed
    first.
@@ -43,10 +53,22 @@ names what it can still be instead. A machine that is started by hand and
 **Not today** takes the machine out of the plan. flexd switches nothing; whoever stands in front of the machine
 does.
 
-Below are other needs such as a pump, and the next 24 hours: machines, cars and needs in blue, the loads that
+**Undo** stands at the top for a minute after every press that concerns a machine or an exception. It is refused when somebody else has changed the
+same since. A message that has gone out to other apps stays there.
+
+**"Was that quick?"** When a [power meter](devices.md#let-a-power-meter-find-the-programs) has seen a program and exactly one that you have described can
+have been it, the card asks. *Yes*, and flexd plans with what the machine really draws. *No*, and it stays a program of its own.
+
+A machine without a name of its own is called what it is: "Dishwasher".
+
+## House
+
+![House: the cars, the house now and the next 24 hours](images/page-house.png)
+
+Here are other needs such as a pump, and the next 24 hours: machines, cars and needs in blue, the loads that
 EMHASS plans by itself in grey, and the price. "As a table" has the same as text.
 
-A house with a car, sun or a battery has more on this view:
+A house with a car, sun or a battery has more here:
 
 - **Now, as planned**: sun, house, battery, grid and price as EMHASS's plan has them for this moment, and what begins next.
   These are no measurements. The battery's charge is that at the end of the running step.
@@ -63,17 +85,22 @@ reached. If not, it says how much will be missing. **Why then?** compares the pl
 - **Cars in evcc** come by themselves when [flexd plans for evcc](evcc.md), with their name, charge and power as evcc
   measured them at the time shown. evcc asks every five minutes. Goal and mode belong to evcc; the card links there. When
   evcc does not say clearly which car is which, the card is called "evcc 1" and shows no charge.
-- **Other cars**: *Add a car*, here or under Machines. Give the energy, or the battery's size and two percentages, the
+- **Other cars**: *Add a car*, under Machines, or here when there is one already. Give the energy, or the battery's size and two percentages, the
   time, and what the charger can do. A part of it can be a **reserve** that is charged from the next quarter of an hour on, whatever it costs, for the unexpected. It keeps the power limits of the house: beside a machine that runs it may be less. flexd does not see how much has been charged and goes on planning the whole amount,
   so change the car when it needs less and take it out when it is done. Something of yours has to switch the charger
   by the [setpoint](clients/agents.md#2-read-the-plan-for-that-demand); flexd switches nothing.
 - **Cars that a client has registered** (a demand of `type: ev`) are shown and changed there.
 
-### On a wall display
+## On a wall display
 
-Open `http://<flexd-host>:8321/#today` in the display's browser. It refreshes itself. flexd refuses to be shown
-inside another page (a frame), because a foreign page could put something over the buttons: link to it from a
-dashboard instead of embedding it.
+![Wall: the washing is done](images/page-wall.png)
+
+Make a link for the wall and open it in the display's browser. It refreshes itself. It says what somebody has to do now: take the
+washing out, start a machine that has no timer. "Nothing to do right now" is the usual picture. It knows nothing about later, and while
+[everybody is away](devices.md#when-today-is-different) it shows nothing at all, so nobody can read from it that the house is empty.
+
+flexd refuses to be shown inside another page (a frame), because a foreign page could put something over the buttons: link to
+it from a dashboard instead of embedding it.
 
 ## Machines
 
@@ -90,9 +117,21 @@ When something is wrong, this view and Today say what, and what to do about it. 
 last plan and all settings with where each value comes from. Secrets are only shown as "set".
 `GET /api/v1/status`, `/api/v1/timeline` and `/api/v1/settings` give the same to a program.
 
+### A link for each view
+
+Under **Is it working?**, "Links for a tablet and the family": choose the view, give it a name ("tablet in the kitchen") and open the
+address on that device, once. It is shown only when it is made. **Take back** ends it at once, also on a screen that is open.
+
+flexd itself checks what a link may do; hiding buttons would not be enough. What each one may call is in
+[`access.py`](../src/flexd/access.py), and everything new is for the house until somebody decides otherwise. The key stands behind the `#` of the address, which a browser sends to no
+server. Whoever has the address has its rights, so treat the one for the house like the token.
+
+**Without a token a link limits only whoever uses it**: at the tablet somebody can still type the plain address and is in the house. Set
+`FLEXD_API_TOKEN` and `FLEXD_API_TOKEN_FOR_READS=true` to close that ([how](exposure.md#the-api-token)). The page says so as long as it is open.
+
 ## Who can use it
 
 Everybody who reaches flexd, until you set a token: [who can reach what](exposure.md). With
 `FLEXD_API_TOKEN` the page asks for it at the first change, with `FLEXD_API_TOKEN_FOR_READS` before it shows
-anything. It keeps the token until the browser is closed, or longer on a device where you tick the box. For a
-wall display that everybody can touch, that means everybody can use flexd there.
+anything. It keeps the token until the browser is closed, or longer on a device where you tick the box. Never log in with it on
+a display that everybody can touch; give that one a [link](#a-link-for-each-view).

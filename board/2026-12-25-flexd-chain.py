@@ -129,6 +129,12 @@ NOTES = {
         "set at the machine, and a task ends when the drum is empty. Messages go to the "
         "household, the first answer counts, one reminder at most. For flexd 0.4.0."
     ),
+    "W3": (
+        "A page for everybody in the house. The wall says what has to be done now and "
+        "can change nothing, the family announces and reports, the house has energy and "
+        "settings. Each view is a link that can be taken back, and flexd itself keeps "
+        "the rights. Every press can be undone for a minute. For flexd 0.4.0."
+    ),
 }
 
 

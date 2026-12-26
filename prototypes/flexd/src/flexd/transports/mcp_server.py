@@ -20,6 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import ConfigDict, Field
 
+from flexd import journal
 from flexd.actions import Actions
 from flexd.cars import BY_HAND
 from flexd.device_types import DEVICE_TYPES, DeviceType
@@ -28,6 +29,7 @@ from flexd.errors import Conflict, Refused
 
 GUIDE = files("flexd").joinpath("guide.md").read_text(encoding="utf-8")
 SOURCE = "agent"
+PRESS = "last change of an agent"  # no name that a client over REST can have
 WAIT_S = 45.0  # for the plan after an announcement; clients give up after a minute
 
 READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -229,12 +231,12 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         def add(action):
             @functools.wraps(action)
             async def waiting_call(*args, **kw):
-                with _refusals():
+                with _refusals(), journal.pressing(PRESS):
                     return await action(*args, **kw)
 
             @functools.wraps(action)
             def call(*args, **kw):
-                with _refusals():
+                with _refusals(), journal.pressing(PRESS):
                     return action(*args, **kw)
 
             made = Tool.from_function(
@@ -514,6 +516,13 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             )
         return _need(run, actions.clock())
 
+    @tool(CHANGES)
+    def undo() -> str:
+        """Take back the last announce, take_time, go_first, report, cancel, exception or
+        name_program of an agent, within a minute."""
+        actions.undo(PRESS)
+        return "It is as it was before."
+
     @tool(REMOVES)
     def cancel(device: Device) -> dict:
         """The machine shall not run after all."""
@@ -645,7 +654,11 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         device: Device,
         learned: Annotated[str, Field(description="id under `unnamed`, see overview")],
         program: Annotated[
-            str | None, Field(description="what it was, such as eco; null: forget it")
+            str | None,
+            Field(
+                description="what it was, such as eco; the same as learned: none of "
+                "those described; null: forget it"
+            ),
         ],
     ) -> dict:
         """Say which program a run was that a power meter has seen. flexd then plans with

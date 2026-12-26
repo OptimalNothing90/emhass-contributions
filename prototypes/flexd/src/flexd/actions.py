@@ -10,6 +10,7 @@ send a demand, a standing demand one that flexd.yaml repeats every day.
 
 import asyncio
 import contextlib
+import functools
 import itertools
 import math
 import threading
@@ -21,7 +22,7 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from flexd import what_if
+from flexd import journal, what_if
 from flexd.cars import BY_HAND, EVCC, FORCED, cars
 from flexd.config import DeviceDefinition
 from flexd.device_types import DEVICE_TYPES
@@ -32,6 +33,7 @@ from flexd.explain import reasons, run_costs
 from flexd.household import REMIND_MIN, for_the_keeper, ring
 from flexd.meters import Meters
 from flexd.joint import EPOCH
+from flexd.links import Links
 from flexd.localtime import is_quiet
 from flexd.models import (
     CONFIG,
@@ -52,11 +54,28 @@ OFF = DemandView(setpoint_w=0.0, on=False, clamped=False)
 FAILED = ("rejected", "down", "stale_inputs")
 
 
+CAN_UNDO = timedelta(minutes=1)
+LATE_PRESS = timedelta(seconds=5)  # the button was still there when it was pressed
+MAX_PRESSES = 200
 MAX_CLIENTS = 20  # that hand messages on
 MAX_HANDED = 200  # messages that are remembered for each of them
 HOUR = timedelta(hours=1)
 MAX_COURSE = 10_000  # steps of a reserve
 ROUNDING_WH = 5.0  # less is no shortage
+
+
+def undoable(action):
+    """Something the household says. What it changes can be taken back when the press has a
+    name, and nobody can take back any more what was pressed before about the same."""
+
+    @functools.wraps(action)
+    def call(self, *args, **details):
+        # one after the other, until it is written down: else the later one could be taken
+        # for the earlier
+        with self._saying, journal.noting(self._keep_press):
+            return action(self, *args, **details)
+
+    return call
 
 
 class Actions:
@@ -74,9 +93,12 @@ class Actions:
         fixed_loads: list[str] = [],  # noqa: B006 - names, empty for one without
         default_ttl_s: int = 3600,
         clock: Callable[[], datetime] = utcnow,
+        links: Links | None = None,
     ):
+        self.links = links or Links(None)
+        self._presses: dict[str, tuple[datetime, dict]] = {}
+        self._saying = threading.RLock()  # before those of the meters and the devices
         self._fault_since: datetime | None = None
-        self._answering = threading.Lock()  # one after the other
         self._cars = threading.Lock()  # a car and its reserve change together
         self._handed: dict[str, dict] = {}  # client -> the messages it had last
         self.registry, self.view, self.scheduler = registry, view, scheduler
@@ -602,6 +624,7 @@ class Actions:
             "others": others,
         }
 
+    @undoable
     def announce(self, device: str, *, source: str, **wishes) -> tuple[dict, bool]:
         """(need, is it new). `announced` in it says whether this was `new`, has `changed`
         the need that was there, or left it `unchanged`."""
@@ -615,7 +638,10 @@ class Actions:
             wishes["instead_of"] = end_run and end_run.need
             need, how = self.devices.announce(device, source=source, now=now, **wishes)
             if end_run and how == "new":
-                end_run(now)
+                with journal.follows():  # its meter knew already
+                    end_run(now)
+            if how == "new":
+                self.devices.note_drum(need, now)
         follower = then and self._then(need, then, source, how, before, drum, now)
         if wishes.get("take") and how != "new":  # there may be a time already
             self.devices.take_times(now)
@@ -674,15 +700,18 @@ class Actions:
         self._meters.tick(self.clock())
         self._fault(self.clock())
 
+    @undoable
     def name_learned(self, device: str, learned: str, program: str) -> dict:
         """These runs a meter saw were this program."""
         return self.devices.name_learned(device, learned, program)
 
+    @undoable
     def forget_learned(self, device: str, learned: str) -> None:
         self.devices.forget_learned(device, learned)
 
     # `need` is the id of a need, or of a device for its newest one
 
+    @undoable
     def set_start(
         self,
         need: str,
@@ -697,6 +726,7 @@ class Actions:
             start = (self.clock() + timedelta(minutes=in_min)).isoformat()
         return self._report(self.devices.set, need, start=start, program=program)
 
+    @undoable
     def running(
         self,
         need: str,
@@ -714,6 +744,7 @@ class Actions:
             program=program,
         )
 
+    @undoable
     def loaded(self, need: str, *, source: str, moved_over: bool = False) -> dict:
         """A load that waited is in the machine now, and whoever put it in does what flexd
         says. `moved_over`: what was in there before goes on in the next machine at the
@@ -727,22 +758,27 @@ class Actions:
             self.running(then.id, source=source)
         return self.need(need)
 
+    @undoable
     def go_first(self, need: str) -> dict:
         """Before the other loads that wait for its machine."""
         return self._report(self.devices.go_first, need)
 
+    @undoable
     def done(self, need: str) -> dict:
         return self._report(self.devices.done, need)
 
+    @undoable
     def taken_out(self, need: str) -> dict:
         """The machine is empty again, also when its meter does not know yet that it is
         over."""
         found = self.devices.find(need, self.clock())
         with self._meters.at_rest(found.device, self.clock()) as end_run:
             if end_run and end_run.need == found.id:
-                end_run(self.clock())
+                with journal.follows():
+                    end_run(self.clock())
         return self._report(self.devices.taken_out, need)
 
+    @undoable
     def remind(self, need: str, *, in_min: float = REMIND_MIN) -> dict:
         if not 0 < in_min <= 12 * 60:
             raise Invalid("in_min must be more than 0 and at most half a day")
@@ -764,22 +800,22 @@ class Actions:
         self._fault_since = (self._fault_since or now) if fault else None
         return fault
 
+    @undoable
     def answer(self, message: str, do: str) -> dict:
         """What somebody says to a message. The first answer counts; one to a message that
         was answered, or is no longer true, is refused and changes nothing."""
-        with self._answering:
-            with self.devices.held():  # nobody changes what was read
-                said = self._still_true(message, do)
-                need = said["need"]
-                if do == "moved-over":
-                    return self.running(said["id"].split("~")[1], source=BY_HAND)
-                if do == "running":
-                    return self.running(need, source=BY_HAND)
-                if do == "remind":
-                    return self.remind(need)
-                if do == "cancel":
-                    return self.cancel(need)
-            return self.taken_out(need)  # the meters come first; twice is the same
+        with self.devices.held():  # nobody changes what was read
+            said = self._still_true(message, do)
+            need = said["need"]
+            if do == "moved-over":
+                return self.running(said["id"].split("~")[1], source=BY_HAND)
+            if do == "running":
+                return self.running(need, source=BY_HAND)
+            if do == "remind":
+                return self.remind(need)
+            if do == "cancel":
+                return self.cancel(need)
+        return self.taken_out(need)  # the meters come first; twice is the same
 
     def _still_true(self, message: str, do: str) -> dict:
         current = {ring(m): m for m in self.devices.messages(self.clock())}
@@ -816,6 +852,7 @@ class Actions:
     def exceptions(self) -> dict:
         return self.devices.exceptions(self.clock())
 
+    @undoable
     def set_exception(
         self, kind: str, *, until: str | None = None, since: str | None = None
     ) -> dict:
@@ -825,6 +862,45 @@ class Actions:
         now = self.clock()
         return self.devices.set_exception(kind, until=until, since=since, now=now)
 
+    def at_a_glance(self) -> dict:
+        """For a wall display: what somebody has to do now, and what runs."""
+        now = self.clock()
+        return {"now": self.devices.iso(now)} | self.devices.at_a_glance(now)
+
+    def _keep_press(self, name: str | None, noted: dict) -> None:
+        now = self.clock()
+
+        def is_settled(at: datetime, before: dict) -> bool:
+            too_late = now - at > CAN_UNDO + LATE_PRESS
+            return too_late or any(
+                changes.keys() & noted.get(put_back, {}).keys()
+                for put_back, changes in before.items()
+            )
+
+        self._presses.pop(name, None)
+        kept = {k: p for k, p in self._presses.items() if not is_settled(*p)}
+        if name is not None:
+            kept[name] = now, noted
+        self._presses = dict([*kept.items()][-MAX_PRESSES:])
+
+    def undo(self, name: str) -> None:
+        """What a press has changed for a machine or as an exception, for a minute. Not what a
+        machine has done meanwhile, nor what was sent to others. Refused when somebody has
+        changed the same since."""
+        with self._saying:
+            at, noted = self._presses.pop(name, (None, None))
+            now = self.clock()
+            if at is None or now - at > CAN_UNDO + LATE_PRESS:
+                raise Conflict(
+                    "there is nothing to take back: a minute has passed, or somebody has "
+                    "said something else since"
+                )
+            self.devices.take_back(noted, now)
+
+    def make_link(self, view: str, name: str) -> dict:
+        return self.links.make(view, name, self.devices.iso(self.clock()))
+
+    @undoable
     def cancel(self, need: str) -> dict:
         return self._report(self.devices.cancel, need)
 

@@ -10,7 +10,7 @@ import math
 import re
 import threading
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import cached_property
 from itertools import takewhile
 from pathlib import Path
@@ -24,7 +24,8 @@ from pydantic import (
     model_validator,
 )
 
-from flexd.errors import Invalid, Unknown
+from flexd import journal
+from flexd.errors import Conflict, Invalid, Unknown
 from flexd.metering import BIN, BIN_H, STANDBY_W, Run, apart_wh, may_be_apart_wh
 from flexd.models import ID_PATTERN
 from flexd.needs import MAX_DURATION_MIN, Program
@@ -40,6 +41,7 @@ SAID = (0.8, 1.35), (0.5, 2.0)
 WHOLE = (0.9, 1.2), (0.6, 1.7)
 NOISE_WH = 10.0  # less does not tell two programs apart
 NEARLY_MIN = 10.0
+MADE_UP = r"\d+min-\d+wh(--\d+)?"  # a name that flexd gave, see Learned._new_id
 GROUPS = 20  # per device; the one not seen for longest makes room
 
 
@@ -192,8 +194,14 @@ class Group(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(pattern=ID_PATTERN)  # the program's name once somebody gave one
+    # somebody has said which program it is, or, with a name of flexd's, that it is none of
+    # those that are described. No field of its own: 0.3.0 could not read the file
     named: bool = False
     runs: list[SeenRun] = Field(min_length=1)
+
+    @property
+    def is_nameless(self) -> bool:
+        return not self.named or bool(re.fullmatch(MADE_UP, self.id))
 
     @cached_property
     def typical(self) -> SeenRun:
@@ -288,7 +296,15 @@ class Learned:
                 others[others.index(same)] = same.with_runs(group.runs)
             else:
                 others.append(Group(id=program, named=True, runs=group.runs))
-            self._write(device, others)
+            self._write_as_said(device, others)
+
+    def take_back(self, changes: journal.Changes, now: datetime) -> None:
+        """As it was, unless there is something new."""
+        with self._lock:
+            for device, (before, after) in changes.items():
+                if self.of(device) != after:
+                    raise Conflict("the machine has run since, so the name stays")
+                self._write(device, before)
 
     def forget(self, device: str, learned: str | None = None) -> None:
         """One group, or everything about a device that was removed."""
@@ -298,7 +314,7 @@ class Learned:
                 gone = self._find(device, learned)
                 left = [g for g in self.of(device) if g is not gone]
             if device in self._groups:
-                self._write(device, left)
+                self._write_as_said(device, left)
 
     def _find(self, device: str, learned: str) -> Group:
         for group in self.of(device):
@@ -306,6 +322,11 @@ class Learned:
                 return group
         known = ", ".join(g.id for g in self.of(device)) or "nothing yet"
         raise Unknown(f"{device} has learned no {learned!r}; it has: {known}")
+
+    def _write_as_said(self, device: str, groups: list[Group]) -> None:
+        before = self.of(device)
+        self._write(device, groups)
+        journal.note(self.take_back, device, before, groups)
 
     def _write(self, device: str, groups: list[Group]) -> None:
         after = {k: v for k, v in self._groups.items() if k != device}

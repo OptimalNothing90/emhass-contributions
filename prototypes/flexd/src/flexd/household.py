@@ -48,18 +48,21 @@ class Exceptions:
     def at(self, now: datetime) -> dict[str, Span]:
         return {k: (a, b) for k, (a, b) in self._all.items() if b > now}
 
-    def set(self, kind: str, span: Span | None, now: datetime) -> None:
+    def set(self, kind: str, span: Span | None, now: datetime) -> Span | None:
+        """Answers what it was before."""
         if kind not in KINDS:
             raise Invalid(f"there is no exception {kind!r}; known: {', '.join(KINDS)}")
         if span is not None and not max(now, span[0]) < span[1] <= now + LONGEST:
             raise Invalid("an exception ends after it begins, and within 60 days")
-        kept = {k: v for k, v in self.at(now).items() if k != kind}
+        before = self.at(now)
+        kept = {k: v for k, v in before.items() if k != kind}
         if span is not None:
             kept[kind] = span
         if self._path is not None:
             content = {k: [t.isoformat() for t in v] for k, v in kept.items()}
             write_json(self._path, content)
         self._all = kept
+        return before.get(kind)
 
     def without_machines(self, now: datetime) -> list[Span]:
         return [span for kind, span in self.at(now).items() if kind != "holidays"]
@@ -77,6 +80,11 @@ ANSWERS = {
 def ring(message: dict) -> str:
     """The same for a message whose words have changed: nobody has to hear it twice."""
     return message["id"].split("~")[0]
+
+
+def no_time_since(need: ProgramNeed) -> datetime:
+    """So long flexd has looked for one, for somebody who follows it."""
+    return need.followed_at + NO_TIME
 
 
 def for_the_household(
@@ -146,7 +154,7 @@ def for_the_household(
         latest = need.latest_start
         text = "flexd found no time while you were there. Please start it yourself"
         text += f", at the latest at {clock(latest)}." if latest else "."
-        times = [there(need.followed_at + NO_TIME)]
+        times = [there(no_time_since(need))]
         add(need, "no-time", need.followed_at, times, text, "running", "cancel")
     return out
 

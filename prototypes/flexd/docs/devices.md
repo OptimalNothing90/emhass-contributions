@@ -94,7 +94,7 @@ Never let such a socket switch the machine.
   took between 0.8 and 1.35 times as long and between half and twice the energy, and when it is not nearer to another program. Is the
   course of that program known, it has to be like it. Else it was stopped, or something else was chosen at the machine: it is
   kept without a name, and the program stays as it was.
-- **Say once which program it was**, on [the page](page.md#machines), with `PUT /api/v1/devices/dishwasher/learned/135min-1200wh` and
+- **Say once which program it was**, when the card of the machine asks, on [the page](page.md#machines), with `PUT /api/v1/devices/dishwasher/learned/135min-1200wh` and
   `{"program": "eco"}`, or through an agent. What a person says counts, however odd the run looks. Until then it can be
   announced under the name flexd gave it.
 - **Dishes dry at the end with next to no power, and a meter takes that for the end.** For a `type: dishwasher` a learned program therefore

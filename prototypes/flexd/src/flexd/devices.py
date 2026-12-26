@@ -19,10 +19,17 @@ from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
+from flexd import journal
 from flexd.config import DeadlineRule, DeviceDefinition, TemplateDefinition
 from flexd.device_types import ATTENDED, SMALL_LOADS
 from flexd.errors import ChangedSince, Conflict, Invalid, Refused, Unknown
-from flexd.household import NO_TIME, REMIND_MIN, Exceptions, for_the_household
+from flexd.household import (
+    NO_TIME,
+    REMIND_MIN,
+    Exceptions,
+    for_the_household,
+    no_time_since,
+)
 from flexd.joint import Shown
 from flexd.learned import Group, Learned, SeenRun, choose, is_like, recognise
 from flexd.localtime import (
@@ -376,7 +383,7 @@ class DeviceManager:
                 {
                     "id": g.id,
                     # nobody has said yet which program it was
-                    "needs_name": not g.named,
+                    "needs_name": g.is_nameless,
                     "runs": len(g.runs),
                     "duration_min": round(g.typical.minutes),
                     "energy_wh": round(g.typical.energy_wh),
@@ -385,12 +392,25 @@ class DeviceManager:
                 }
                 for g in groups
             ],
+            # is what the meter saw that program? See name_learned()
+            "asks": self._question(d, groups),
             # "file": described in flexd.yaml and read-only here
             "origin": "file" if d.id in self._from_file else "saved",
             "definition": as_json(d),
             "version": version_of(d),
             "safety": d.safety,
         }
+
+    @staticmethod
+    def _question(d: DeviceDefinition, groups: list[Group]) -> dict | None:
+        """When what was seen last can have been exactly one of the programs that are
+        described, and nobody has said so."""
+        known = {g.id for g in groups if g.named}
+        for group in reversed([g for g in groups if not g.named]):
+            can_be = [p.id for p in d.programs if group.typical.may_be(p)]
+            if len(can_be) == 1 and can_be[0] not in known:
+                return {"learned": group.id, "program": can_be[0]}
+        return None
 
     def held(self) -> threading.RLock:
         """Nobody changes a need meanwhile."""
@@ -843,7 +863,7 @@ class DeviceManager:
         self, defn: DeviceDefinition, groups: list[Group]
     ) -> list[Program]:
         """What `any` may use, the default first: a tie goes to it."""
-        nameless = {g.id for g in groups if not g.named}
+        nameless = {g.id for g in groups if g.is_nameless}
         there = self._programs(defn, groups)
         wanted = defn.any_programs
         if wanted is None:
@@ -1116,7 +1136,7 @@ class DeviceManager:
             # the plan in force has it there already, unless time or its timer has moved it
             planned = self._planner and self._planner.schedule.starts.get(need.id)
             tell = planned is None or abs(max(at, now) - planned) > JUST_NOW
-            with contextlib.suppress(Refused):  # somebody was faster
+            with contextlib.suppress(Refused), journal.follows():  # somebody was faster
                 self.set(need.id, start=start, now=now, by_flexd=need, tell=tell)
 
     def running(
@@ -1435,6 +1455,7 @@ class DeviceManager:
         return name if SeenRun.of(run).is_rightly(name, known) else None
 
     def name_learned(self, device_id: str, learned: str, program: str) -> dict:
+        """`program` the same as `learned`: it is none of those that are described."""
         defn = self._device(device_id)
         self.learned.name(device_id, learned, program)
         return self._describe_device(defn)
@@ -1442,6 +1463,18 @@ class DeviceManager:
     def forget_learned(self, device_id: str, learned: str) -> None:
         self._device(device_id)
         self.learned.forget(device_id, learned)
+
+    def take_back(self, noted: dict[journal.PutBack, journal.Changes], now) -> None:
+        with self._changing(now):
+            for put_back, changes in noted.items():
+                for before, _ in changes.values():
+                    if isinstance(before, ProgramNeed) and not self.knows(
+                        before.device
+                    ):
+                        raise Conflict(f"{before.device} is not there any more")
+                put_back(changes, now)
+            # there may be another exception since
+            self._date_anew(now, {key for changes in noted.values() for key in changes})
 
     def done(self, target: str, *, now: datetime) -> ProgramNeed:
         with self._changing(now):
@@ -1467,6 +1500,13 @@ class DeviceManager:
         others = changes.get("others", {})
         if last and last.id != need.id and not last.taken_out and last.id not in others:
             changes["others"] = others | {last.id: {"taken_out": True}}
+
+    def note_drum(self, need: ProgramNeed, now: datetime) -> None:
+        """`need` is a new load in the machine. That the one before is out is written down
+        later, when it gets its time, and belongs to it all the same."""
+        last = self._last_run(need.device, now)
+        if need.state is State.OPEN and last and not last.taken_out:
+            journal.note(self._registry.take_back, last.id, last, last)
 
     def full(self, now: datetime, house: list[ProgramNeed] | None = None) -> dict:
         """device -> the need whose load is still in it, for machines whose load does not
@@ -1522,17 +1562,33 @@ class DeviceManager:
             if until is not None:
                 begins = parse_when(since, now, self._tz) if since else now
                 span = begins, self._until(until, begins)
-            self._exceptions.set(kind, span, now)
-            house = {n.id: n for n in self._registry.program_needs(now)}
-            changes = {}
-            for need in house.values():
-                if need.state in (State.OPEN, State.QUEUED):
-                    dated = self._at_its_turn(need, house.get(need.after), now)
-                    changes[need.id] = {k: getattr(dated, k) for k in TIMES}
-            if changes:
-                one, its = changes.popitem()
-                self._registry.update_program_need(one, now, others=changes, **its)
+            self._except(kind, span, now)
         return self.exceptions(now)
+
+    def _except(self, kind: str, span: tuple | None, now: datetime) -> None:
+        before = self._exceptions.set(kind, span, now)
+        journal.note(self._put_back_exception, kind, before, span)
+        self._date_anew(now)
+
+    def _date_anew(self, now: datetime, only: Container[str] | None = None) -> None:
+        """What waits, by the exceptions of now."""
+        house = {n.id: n for n in self._registry.program_needs(now)}
+        changes = {}
+        for need in house.values():
+            waits = need.state in (State.OPEN, State.QUEUED)
+            if waits and (only is None or need.id in only):
+                dated = self._at_its_turn(need, house.get(need.after), now)
+                changes[need.id] = {k: getattr(dated, k) for k in TIMES}
+        if changes:
+            one, its = changes.popitem()
+            with journal.follows():
+                self._registry.update_program_need(one, now, others=changes, **its)
+
+    def _put_back_exception(self, changes: journal.Changes, now: datetime) -> None:
+        for kind, (before, after) in changes.items():
+            if self._exceptions.at(now).get(kind) != after:
+                raise Conflict("somebody has changed it since")
+            self._except(kind, before, now)
 
     def is_anybody_there(self, at: datetime) -> bool:
         day = timedelta(days=1)
@@ -1557,9 +1613,31 @@ class DeviceManager:
 
     def messages(self, now: datetime) -> list[dict]:
         """What the household has to know now (flexd.household)."""
-        if "away" in (active := self._exceptions.at(now)) and active["away"][0] <= now:
+        if self._is_away(now):
             return []
         house = self._registry.program_needs(now)
+        full, started, without = self._to_do(now, house)
+
+        day = timedelta(days=1)
+        away = self._nobody_there(now - 2 * day, now + 8 * day, now)
+
+        def there(at: datetime) -> datetime:
+            return next((b for a, b in away if a <= at < b), at)
+
+        def clock(at: datetime) -> str:
+            there_and_then = at.astimezone(self._tz)
+            today = there_and_then.date() == now.astimezone(self._tz).date()
+            return f"{there_and_then:{'%H:%M' if today else '%a %H:%M'}}"
+
+        told = self.names(), there, now, clock
+        return for_the_household(full, started, without, *told)
+
+    def _is_away(self, now: datetime) -> bool:
+        away = self._exceptions.at(now).get("away")
+        return away is not None and away[0] <= now
+
+    def _to_do(self, now: datetime, house: list[ProgramNeed]) -> tuple[list, ...]:
+        """What for_the_household() is about."""
         full = [
             (n, then)
             for n in self.full(now, house).values()
@@ -1577,20 +1655,50 @@ class DeviceManager:
             for n in house
             if n.device in by_hand and n.state is State.SET and n.chosen_start <= now
         ]
+        return full, started, without
 
-        day = timedelta(days=1)
-        away = self._nobody_there(now - 2 * day, now + 8 * day, now)
+    def at_a_glance(self, now: datetime) -> dict:
+        """For a display that everybody can see: what somebody has to do now, and what runs.
+        Nothing about later, and nothing at all while the house is empty: that it is empty
+        is nobody's business."""
+        if self._is_away(now):
+            return {"tasks": [], "running": []}
+        house = self._registry.program_needs(now)
 
-        def there(at: datetime) -> datetime:
-            return next((b for a, b in away if a <= at < b), at)
+        def about(need: ProgramNeed) -> dict:
+            defn = self._defs.get(need.device)
+            named = {"name": defn and defn.name, "type": defn and defn.type}
+            # another one of the kind has no name either
+            named["twin"] = len([d for d in self._defs.values() if not d.name and d.type == named["type"]]) > 1  # fmt: skip
+            return {"id": need.device, **named, "load": need.load}
 
-        def clock(at: datetime) -> str:
-            there_and_then = at.astimezone(self._tz)
-            today = there_and_then.date() == now.astimezone(self._tz).date()
-            return f"{there_and_then:{'%H:%M' if today else '%a %H:%M'}}"
-
-        told = self.names(), there, now, clock
-        return for_the_household(full, started, without, *told)
+        full, to_start, without = self._to_do(now, house)
+        tasks = [
+            {
+                "kind": "empty",
+                **about(need),
+                "since": self.iso(need.ended_at),
+                "is_known": need.reported_done,
+                "then": then and about(then),
+            }
+            for need, then in full
+        ]
+        waiting = [n for n in without if no_time_since(n) <= now]
+        tasks += [
+            {"kind": "start", **about(n), "program": n.program.id}
+            for n in [*to_start, *waiting]
+        ]
+        running = [
+            {
+                **about(n),
+                "ready_at": self.iso(n.latest_end)
+                if n.program.origin != "unknown"
+                else None,
+            }
+            for n in house
+            if n.state is State.RUNNING
+        ]
+        return {"tasks": tasks, "running": running}
 
     def cancel(self, target: str, *, now: datetime) -> ProgramNeed:
         with self._changing(now):
