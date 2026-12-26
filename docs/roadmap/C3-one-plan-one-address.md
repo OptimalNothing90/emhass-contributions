@@ -1,6 +1,6 @@
 # C3: one plan for the whole house, by changing one address
 
-Branch `feat/emhass-door` in this repo. Needs C1. Card FLEXD-1. Size L. flexd 0.6.0.
+Branch `feat/emhass-door` in this repo. Needs B2. Card FLEXD-1. Size L. flexd 0.6.0.
 
 ## Why
 
