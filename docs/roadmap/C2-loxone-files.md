@@ -47,3 +47,9 @@ Config imports templates for virtual inputs and outputs as XML files. flexd know
 the Miniserver signs in with `http://flexd:<token>@...`, and whether a value goes back or stays when flexd does not answer.
 
 **Known and left**: a machine with a program that is really called `any`, added later, takes over the number of "any program".
+
+## In a real Loxone Config (2026-12-27)
+
+The owner imported the files into Loxone Config 17.2.8, and his Miniserver asks flexd every 30 seconds. **The folder `VirtualIn` was missing** in `Documents/Loxone/Loxone Config/Templates`; it was made
+by hand before the import, because Loxone Config is said to refuse the file for inputs without it (Loxforum, 2021). With the files in `VirtualIn` and `VirtualOut` they are under the predefined devices.
+Not checked yet: a button pressed in the Loxone app. While nothing is announced the values are `-1` and `0`, which he took for "no values": the guide should say so.

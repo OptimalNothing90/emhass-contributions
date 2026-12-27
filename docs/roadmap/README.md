@@ -51,7 +51,7 @@ person), `parked`, `done`.
 | [W4](W4-german-messages.md) | Messages in the household's language (0.4.1) | this | W3 | none | done (2026-12-26, `270431e`) |
 | [C1](C1-home-assistant-by-itself.md) | A machine created in flexd is there in Home Assistant (0.5.0) | this | W4 | none | done (2026-12-26, `b9611a5`) |
 | [C4](C4-two-calls-for-anything.md) | Two calls for any automation: ask, report a start (0.5.0) | this | C1 | none | done (2026-12-26, `5b6a39e`) |
-| [C2](C2-loxone-files.md) | A machine created in flexd is quick to have in Loxone (0.5.0) | this | C4 | owner | gate (code on main 2026-12-26, `5016a0e`; the owner imports the files into a real Loxone Config) |
+| [C2](C2-loxone-files.md) | A machine created in flexd is quick to have in Loxone (0.5.0) | this | C4 | owner | done (2026-12-27, `5016a0e`; imported into Loxone Config 17.2, the Miniserver reads) |
 | [B2](B2-page-says-what-it-knows.md) | The page says what flexd knows (0.5.1) | this | C2 | none | done (2026-12-26, `c5ecef2`) |
 | [C3](C3-one-plan-one-address.md) | One plan for the whole house, by changing one address (0.6.0) | this | B2 | owner | gate (code on main 2026-12-26, `d3b3c8b`; the owner puts the first real house behind it) |
 | [Q2](Q2-less-to-maintain.md) | Less to maintain (0.7.0) | this | C3 | none | done (2026-12-26, `2f3c137`) |
