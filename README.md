@@ -4,6 +4,9 @@ EMHASS contribution workspace: audits, design RFCs, board source-of-truth, and t
 
 > **Important:** This is **not** an alternative EMHASS distribution. The canonical project is [`davidusb-geek/emhass`](https://github.com/davidusb-geek/emhass). For general EMHASS development see [`upstream/docs/develop.md`](upstream/docs/develop.md). This repo complements upstream — it doesn't replace or fork it.
 
+**Looking for [flexd](prototypes/flexd/)?** Try the [local dishwasher demo](prototypes/flexd/docs/quickstart.md#1-try-it).
+It runs separately from the production build and needs no Home Assistant or existing EMHASS.
+
 ## What's here
 
 - **`audits/`** — schema and plan-output audits with reproducer scripts. Each audit is pinned to a specific upstream commit (recorded via the submodule).

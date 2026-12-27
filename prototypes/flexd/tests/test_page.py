@@ -126,9 +126,12 @@ def card(page, name):
     return page.get_by_role("region", name=name)
 
 
-def add_dishwasher(page):
-    page.get_by_role("link", name="Machines").click()
-    page.get_by_role("button", name="Add a machine").click()
+def add_dishwasher(page, *, first=False):
+    if first:
+        page.get_by_role("button", name="Add the first machine").click()
+    else:
+        page.get_by_role("link", name="Machines").click()
+        page.get_by_role("button", name="Add a machine").click()
     page.get_by_label("Kind").select_option("dishwasher")
     page.get_by_role("button", name="Save").click()
 
@@ -149,7 +152,7 @@ def test_from_a_new_machine_to_a_running_one(browser, tmp_path, width):
     house = House(tmp_path, [])
     with visit(browser, house, width=width) as page:
         page.get_by_text("No machine yet.").wait_for()
-        add_dishwasher(page)
+        add_dishwasher(page, first=True)
         card(page, "Dishwasher").get_by_text("eco").wait_for()
         load_and_run(page)
         assert house.view_of("dishwasher")["state"] == "running"

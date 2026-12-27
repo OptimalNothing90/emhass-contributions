@@ -15,7 +15,9 @@ CODES = "down", "token", "rejected", "stale_inputs", "caller", "stale", "car"
 PROBLEMS = {c: (TEXT["en"][f"text_{c}"], TEXT["en"][f"fix_{c}"]) for c in CODES}
 
 
-def problem(state: str, scheduler, evcc: dict | None = None) -> dict | None:
+def problem(
+    state: str, scheduler, evcc: dict | None = None, token_problem: str | None = None
+) -> dict | None:
     """What somebody has to look at, None when nothing. "no-run" is a flexd that has just
     started, "skipped" one that nobody asked for anything. `evcc`: what it was told last;
     the house can have a plan and the car none."""
@@ -23,7 +25,9 @@ def problem(state: str, scheduler, evcc: dict | None = None) -> dict | None:
     if state in ("ok", "skipped") and (error := scheduler.planner.unanswered):
         # the cycle went well, but without the machines that wait for a time
         state, reason = "rejected", str(error) or "EMHASS took too long"
-    if state == "rejected" and isinstance(error, TokenProblem):
+    if token_problem and state != "down":
+        state, reason = "token", token_problem
+    elif state == "rejected" and isinstance(error, TokenProblem):
         state = "token"
     if state == "stale_inputs" and scheduler.follows:
         state = "caller"

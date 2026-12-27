@@ -88,6 +88,15 @@ def no_time_since(need: ProgramNeed) -> datetime:
     return need.followed_at + NO_TIME
 
 
+def reminders(need: ProgramNeed, there: Callable) -> list[datetime]:
+    """When it is said that this load has to come out: once and once more, or when somebody
+    has asked for it. `there`: as below."""
+    if need.remind_at:
+        return [there(need.remind_at)]
+    first = there(need.ended_at + NOBODY_CAME)
+    return [first, there(first + ONCE_MORE)]
+
+
 def for_the_household(
     full: list[tuple[ProgramNeed, ProgramNeed | None]],
     to_start: list[tuple[ProgramNeed, datetime]],
@@ -141,10 +150,7 @@ def for_the_household(
         )
 
     for need, follower in full:
-        first = there(need.ended_at + NOBODY_CAME)
-        times = [first, there(first + ONCE_MORE)]
-        if need.remind_at:
-            times = [there(need.remind_at)]
+        times = reminders(need, there)
         done = "done_since" if need.reported_done else "should_be_done_since"
         load = need.load or words.load(kinds.get(need.device))
         text = words(done, load, clock(need.ended_at)) + " "

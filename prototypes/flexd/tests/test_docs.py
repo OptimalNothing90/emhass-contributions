@@ -97,7 +97,7 @@ def test_every_environment_name_is_read_by_somebody():
 
     known = {env_name(path) for path, _ in _leaves()} | {"FLEXD_CONFIG", "FLEXD_URL"}
     known |= {"FLEXD_TOKEN"}  # a name inside Node-RED, see its guide
-    for name in ("docker-compose.yml", ".env.example", "mosquitto/entrypoint.sh"):
+    for name in ("docker-compose.yml", "docker-compose.demo.yml"):
         file = FLEXD / name
         if file.exists():
             known |= set(re.findall(r"FLEXD_[A-Z_]+", file.read_text("utf-8")))

@@ -562,6 +562,7 @@ class Scheduler:
         task = asyncio.ensure_future(logged())
         self._tasks.add(task)  # the loop itself keeps no reference
         task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda _: work.close())  # it may end before it began
         return task
 
     def notify_change(self) -> None:

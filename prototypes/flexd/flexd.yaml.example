@@ -10,16 +10,16 @@ emhass_url: http://emhass:5000
 timezone: Europe/Berlin
 
 # MQTT for Home Assistant, ioBroker and others. With the broker of the bundle nothing is
-# needed here, see docs/quickstart.md. This is for a broker of your own.
+# needed here. For your own broker set FLEXD_MQTT_HOST in .env (docs/quickstart.md).
 #mqtt:
 #  enabled: true
-#  host: homeassistant.local
 
 # -- machines ------------------------------------------------------------------------------
 # docs/devices.md. flexd says when to start them, the household starts them. A type brings
 # typical programs; your own ones are better.
-devices:
-  - type: dishwasher
+# Start on the Machines page. Devices defined here can only be edited here.
+#devices:
+#  - type: dishwasher
 #  - id: washer
 #    name: Washing machine
 #    programs:

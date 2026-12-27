@@ -215,6 +215,7 @@ class LiveDriver:
         self.solver, self.house = solver, house
         self.live: list[dict] = []
         self.live_errors: list = []
+        self.token_problem = None
         self.answers = "ok"
 
     async def dry_run(self, payload, *, timeout_s):

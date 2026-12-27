@@ -22,6 +22,8 @@ EMHASS = {"optimization_time_step": 15, "method_ts_round": "first"}
 class Emhass:
     """An EMHASS that is starting: `answers` are what it says about its settings."""
 
+    token_problem = None
+
     def __init__(self, *answers):
         self.answers = list(answers)
 
@@ -84,6 +86,19 @@ def test_a_type_brings_programs_and_a_name(tmp_path, kind):
         assert 200 < program.mean_w * program.duration / timedelta(hours=1) < 2000
 
 
+def test_the_demo_leaves_room_for_both_programs_all_day(tmp_path):
+    demo = yaml.safe_load((FLEXD / "flexd.demo.yaml").read_text("utf-8"))
+    house = House(tmp_path, demo["devices"], deadline_rules=demo["deadline_rules"])
+    for hour in range(24):
+        house.at(hour, 59)
+        house.announce("dishwasher", program="any")
+        assert house.cycle() == "ok"
+        need = house.view_of("dishwasher")
+        assert need["start_at"], hour
+        assert {p["program"] for p in need["programs"]} == {"auto", "eco"}
+        house.report("cancel", "dishwasher")
+
+
 def test_a_dryer_does_not_run_at_night(tmp_path):
     house = House(tmp_path, [{"type": "dryer"}, {"type": "washing-machine"}])
     for hour, day in ((9, 6), (16, 6), (18, 6), (23, 6), (2, 7)):
@@ -121,6 +136,13 @@ def test_step_and_rounding_come_from_emhass(tmp_path):
     origins = {s["name"]: s["origin"] for s in settings(cfg)}
     assert origins["timestep_min"] == origins["ts_round"] == "EMHASS"
     assert origins["data_dir"] == "file" and origins["port"] == "default"
+
+
+def test_a_refused_token_does_not_hold_up_the_page(tmp_path, no_waiting):
+    driver = Emhass(None)
+    driver.token_problem = "refused"
+    asyncio.run(main.ask_emhass(bare(tmp_path), driver))
+    assert not no_waiting
 
 
 def test_flexd_waits_for_an_emhass_that_is_starting(tmp_path, no_waiting):
@@ -208,7 +230,7 @@ def test_the_example_works_with_and_without_its_switched_off_parts(tmp_path):
     file = tmp_path / "flexd.yaml"
     file.write_text((FLEXD / "flexd.yaml.example").read_text("utf-8"), "utf-8")
     cfg = load_config(file)
-    assert [d.id for d in cfg.devices] == ["dishwasher"]
+    assert not cfg.devices  # the first machine belongs to the page
     assert not cfg.mqtt.enabled  # the first start has no broker
     everything = yaml.safe_load(switched_on())
     file.write_text(yaml.safe_dump(everything), "utf-8")

@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -1025,3 +1026,12 @@ async def test_a_stopped_scheduler_leaves_emhass_alone(registry):
     scheduler.notify_change()
     await asyncio.sleep(0.3)
     assert called == ["begun"] and view.adopted == [] and waiting.done()
+
+
+async def test_work_that_is_stopped_before_it_begins(registry):
+    """Else Python says that it was never awaited."""
+    s = make_scheduler(registry, FakeDriver(result=PLAN), FakeView())
+    work = s.run_once()
+    s._background(work, "a cycle")
+    await s.stop()
+    assert inspect.getcoroutinestate(work) == inspect.CORO_CLOSED

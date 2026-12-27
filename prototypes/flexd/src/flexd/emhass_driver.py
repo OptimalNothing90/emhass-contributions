@@ -85,6 +85,9 @@ async def _post(client: httpx.AsyncClient, url: str, body: dict) -> httpx.Respon
 
 class EmhassDriver:
     def __init__(self, base_url: str, *, token: str | None = None):
+        # /healthz is public. Remember refusals on authenticated calls even before
+        # the first demand, without polling a protected endpoint from every page.
+        self.token_problem: str | None = None
         self._base = base_url.rstrip("/")
         self._has_token = token is not None
         self._headers = {} if token is None else {"Authorization": f"Bearer {token}"}
@@ -115,10 +118,13 @@ class EmhassDriver:
                 "or a published placeholder); see the EMHASS log"
             )
         else:
+            if resp.is_success:
+                self.token_problem = None
             return
-        raise TokenProblem(
+        self.token_problem = (
             f"EMHASS API token problem (HTTP {resp.status_code}): {detail}"
         )
+        raise TokenProblem(self.token_problem)
 
     async def _get(self, client: httpx.AsyncClient, what: str) -> dict:
         resp = await client.get(f"{self._base}/api/v1/{what}", timeout=10.0)

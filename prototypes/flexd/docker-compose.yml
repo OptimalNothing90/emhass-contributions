@@ -8,16 +8,25 @@
 # FLEXD_MQTT_HOST_PORT.
 services:
   flexd:
+    restart: unless-stopped
     build: .
     ports: ["${FLEXD_BIND_ADDR:-127.0.0.1}:${FLEXD_HOST_PORT:-8321}:8321"]
     volumes:
-      - ./flexd.yaml:/config/flexd.yaml:ro
+      - type: bind
+        source: ./flexd.yaml
+        target: /config/flexd.yaml
+        read_only: true
+        bind:
+          create_host_path: false
       - flexd-data:/data
     environment:
+      FLEXD_CONFIG: /config/flexd.yaml
       # your own EMHASS: set the URL in .env and start with `docker compose up -d flexd`
       FLEXD_EMHASS_URL: ${FLEXD_EMHASS_URL:-http://emhass:5000}
       FLEXD_EMHASS_TOKEN: ${EMHASS_API_TOKEN:-}
       FLEXD_TIMEZONE: ${FLEXD_TIMEZONE:-}
+      FLEXD_EVCC_OPTIMIZER_ENABLED: ${FLEXD_EVCC_OPTIMIZER_ENABLED:-}
+      FLEXD_EVCC_OPTIMIZER_EVCC_URL: ${FLEXD_EVCC_OPTIMIZER_EVCC_URL:-}
       FLEXD_LANGUAGE: ${FLEXD_LANGUAGE:-}
       FLEXD_API_TOKEN: ${FLEXD_API_TOKEN:-}
       FLEXD_API_TOKEN_FOR_READS: ${FLEXD_API_TOKEN_FOR_READS:-}
@@ -25,14 +34,17 @@ services:
       # your own broker: set the host, and user name and password if it asks for them
       FLEXD_MQTT_ENABLED: ${FLEXD_MQTT_ENABLED:-}
       FLEXD_MQTT_HOST: ${FLEXD_MQTT_HOST:-mosquitto}
+      FLEXD_MQTT_PORT: ${FLEXD_MQTT_PORT:-}
       FLEXD_MQTT_USERNAME: ${FLEXD_MQTT_USERNAME:-}
       FLEXD_MQTT_PASSWORD: ${FLEXD_MQTT_PASSWORD:-}
 
   emhass:
+    restart: unless-stopped
     image: ghcr.io/davidusb-geek/emhass:v0.21.0  # release tag of the upstream/ submodule pin; bump together
     ports: ["${FLEXD_EMHASS_BIND_ADDR:-127.0.0.1}:${FLEXD_EMHASS_HOST_PORT:-5000}:5000"]
     volumes:
       - emhass-data:/data
+      - emhass-config:/share  # what you save on EMHASS's pages
     environment:
       EMHASS_API_TOKEN: ${EMHASS_API_TOKEN:-}
       # where EMHASS reads your sensors (quickstart, step 3)
@@ -41,6 +53,7 @@ services:
       TIME_ZONE: ${FLEXD_TIMEZONE:-Europe/Paris}
 
   mosquitto:
+    restart: unless-stopped
     image: eclipse-mosquitto:2
     profiles: ["mqtt"]
     ports: ["${FLEXD_MQTT_BIND_ADDR:-127.0.0.1}:${FLEXD_MQTT_HOST_PORT:-1883}:1883"]
@@ -71,3 +84,9 @@ services:
 volumes:
   flexd-data:
   emhass-data:
+  # You create this one (quickstart, step 3). Without it Docker stops before it touches a
+  # container, so an EMHASS from before 0.8.0 keeps its settings until they are copied
+  # (quickstart, Update); and `down -v` leaves it alone.
+  emhass-config:
+    name: ${COMPOSE_PROJECT_NAME}_emhass-config
+    external: true

@@ -9,6 +9,20 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.8.0 (2026-12-27)
+
+For whoever sees flexd for the first time.
+
+- **Before you update a bundle with its own EMHASS**: its settings move into a volume, [once, in a few commands](docs/quickstart.md#once-from-a-version-before-080-with-the-emhass-of-the-bundle). Until that is done Docker refuses to
+  start, and the old EMHASS keeps running with its settings. With an EMHASS of your own there is nothing to do.
+- The services of the bundle start again after the computer does, unless you have stopped them.
+- The demo needs one port only, 8322 (`FLEXD_DEMO_PORT`), and its times leave room for both programs at any hour.
+- `flexd.yaml.example` brings no dishwasher any more. The first machine is added on the page, with a button on *Today*. Machines in your `flexd.yaml` stay.
+- When EMHASS refuses flexd's token, the page says so at once, and not only after the first load.
+- A machine whose load is still inside says when the next reminder comes. In the evening it waits until somebody is awake: `at_home`, or 06:00 when that is empty. New field `reminds_at` in `to_empty`.
+- Fixed: `docker stop` ends flexd properly. Before, its web server ended and the rest was killed, and what it was about to save was lost.
+- New [quickstart](docs/quickstart.md): who asks EMHASS, a first week by hand, and how to go back.
+
 ## 0.7.1 (2026-12-26)
 
 - Fixed: the delay to set at a machine could belong to another plan than the start beside it, when flexd planned just while it answered. With a power limit or "one at a time" the machine could then begin while the other

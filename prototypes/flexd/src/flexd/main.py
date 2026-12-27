@@ -57,7 +57,7 @@ async def ask_emhass(cfg: FlexdConfig, driver: EmhassDriver) -> None:
     waits = None in (cfg.timestep_min, cfg.ts_round) and known is None
     answer = await driver.config()
     for _ in range(EMHASS_TRIES if waits else 0):
-        if answer is not None:
+        if answer is not None or driver.token_problem:
             break
         await asyncio.sleep(EMHASS_RETRY_S)
         answer = await driver.config()
@@ -276,28 +276,34 @@ async def _run_once() -> bool:
             # who calls is who is connected, not what a header says (evcc's address)
             proxy_headers=False,
             log_level=cfg.log_level.lower(),
+            # somebody may be waiting for a plan; Docker gives flexd ten seconds to end
+            timeout_graceful_shutdown=5,
             # clients poll every few seconds, and the log is on the disk
             access_log=cfg.log_level.upper() == "DEBUG",
         )
     )
-    web = asyncio.create_task(server.serve())
-    mqtt = [flexd.mqtt.run()] if cfg.mqtt.enabled else []
-    parts = asyncio.gather(
-        web, flexd.scheduler.run_forever(), flexd.watch_meters(), *mqtt
-    )
+    work = [server.serve(), flexd.scheduler.run_forever(), flexd.watch_meters()]
+    if cfg.mqtt.enabled:
+        work.append(flexd.mqtt.run())
+    web, *_ = parts = [asyncio.create_task(part) for part in work]
     watch = asyncio.create_task(emhass_differs(cfg, driver))
     try:
-        await asyncio.wait({parts, watch}, return_when=asyncio.FIRST_COMPLETED)
-        if watch.done() and watch.result():
+        await asyncio.wait({*parts, watch}, return_when=asyncio.FIRST_COMPLETED)
+        if not web.done() and watch.done() and watch.result():
             server.should_exit = True
             await web
             return True
-        await parts
+        # The web server ends when flexd is told to stop. As the only process of a container
+        # flexd gets no second signal, so the rest has to end with it.
+        ended, _ = await asyncio.wait(parts, return_when=asyncio.FIRST_COMPLETED)
+        for part in ended:
+            part.result()  # or what it failed with
         return False
     finally:
-        watch.cancel()
-        parts.cancel()  # MQTT says goodbye
-        await asyncio.gather(parts, return_exceptions=True)
+        for task in (*parts, watch):
+            task.cancel()
+        # all of them, to the end: MQTT says goodbye
+        await asyncio.gather(*parts, watch, return_exceptions=True)
         await flexd.scheduler.stop()  # or it goes on beside the next one
         # a refresh inside the debounce window must reach the disk
         flexd.actions.registry.flush()

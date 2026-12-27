@@ -350,6 +350,42 @@ async def test_the_new_start_takes_the_place_of_the_old_one(tmp_path, monkeypatc
     await asyncio.gather(running, return_exceptions=True)
 
 
+async def test_flexd_ends_with_its_web_server(tmp_path, monkeypatch):
+    """`docker stop`: the web server gets the signal, and nothing else does."""
+
+    class Server:
+        def __init__(self, cfg):
+            self.should_exit = False
+
+        async def serve(self):
+            await asyncio.sleep(0.2)
+
+    class Driver(Emhass):
+        def __init__(self, url, token=None):
+            super().__init__(EMHASS)
+
+        async def healthy(self):
+            return True
+
+    bare(tmp_path)
+    monkeypatch.setenv("FLEXD_CONFIG", str(tmp_path / "flexd.yaml"))
+    monkeypatch.setattr(main.uvicorn, "Server", Server)
+    monkeypatch.setattr(main, "EmhassDriver", Driver)
+
+    async def says_goodbye(self):
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0.1)
+            said.append("goodbye")
+
+    said = []
+    monkeypatch.setattr(main.Flexd, "watch_meters", says_goodbye)
+    async with asyncio.timeout(10):
+        await main.run()
+    assert said == ["goodbye"]
+
+
 def test_every_environment_name_in_the_reference_is_read(tmp_path, monkeypatch):
     for entry in settings(FlexdConfig()):
         assert (entry["env"] in config._ENV_MAP) == (entry["env"] is not None)

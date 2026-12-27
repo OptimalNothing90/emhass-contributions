@@ -1,6 +1,6 @@
 // The machines of the house: the list, and one form to add or change one.
 import { freeId, openForm, slug } from "./cars.js";
-import { api, called, change, download, draw, field, h, kwh, nameOf, press, span, state, stored, t } from "./page.js";
+import { addressOf, api, called, change, download, draw, field, h, kwh, nameOf, press, span, state, stored, t } from "./page.js";
 
 let types = {}; // kind -> the definition it brings
 let draft = null; // what the form holds; null: the list is shown
@@ -11,10 +11,15 @@ const energy = (p) => (p.profile_w ? (p.profile_w.reduce((a, b) => a + b, 0) * p
 const isTypical = (programs) => programs.every((p) => p.origin === "typical");
 const size = (min, wh) => `${span(min)}, ${kwh(wh)}`;
 
+export function addMachine() {
+  location.hash = addressOf("machines");
+  if (!draft) return edit(null);
+}
+
 export function machines() {
   if (draft) return [form()];
   return [
-    h("div.row", {}, h("button.main", { id: "add", onclick: () => edit(null) }, t("add_machine")),
+    h("div.row", {}, h("button.main", { id: "add", onclick: addMachine }, t("add_machine")),
       h("button", { id: "add-a-car", onclick: () => openForm() }, t("add_car"))),
     state.devices.length ? h("div.cards", {}, ...state.devices.map(card)) : h("p", {}, t("no_machines")),
   ];

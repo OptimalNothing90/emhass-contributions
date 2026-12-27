@@ -23,6 +23,25 @@ def rows(house):
     return {r["id"]: r for r in house.actions.timeline()["rows"]}
 
 
+@respx.mock
+async def test_bad_token_is_visible_before_anyone_asks_for_a_plan(tmp_path):
+    house = House(tmp_path, [])
+    base = "http://emhass:5000"
+    driver = EmhassDriver(base)
+    house.actions._driver = driver
+    respx.get(f"{base}/healthz").respond(200, json={"status": "ok"})
+    config = respx.get(f"{base}/get-config").respond(401, text="private response")
+    assert await driver.config() is None
+    status = await house.actions.overview()
+    assert status["emhass"] == "ok" and status["plan"] is None
+    assert status["problem"]["code"] == "token"
+    assert "HTTP 401" in status["problem"]["details"]
+    assert "private response" not in str(status)
+    config.respond(200, json={"optimization_time_step": 15})
+    assert await driver.config()
+    assert (await house.actions.overview())["problem"] is None
+
+
 def test_a_house_that_works(tmp_path):
     house = House(tmp_path, [device("dishwasher", ECO)])
     fresh = status(house)

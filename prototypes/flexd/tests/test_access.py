@@ -248,6 +248,16 @@ def test_the_broker_only_lets_flexd_write_a_plan():
     assert "allow_anonymous false" in conf
 
 
+def test_bundle_survives_recreation():
+    bundle = yaml.safe_load((FLEXD / "docker-compose.yml").read_text("utf-8"))
+    services = bundle["services"]
+    # it has to be there already: else an old EMHASS would lose its settings
+    assert bundle["volumes"]["emhass-config"]["external"] is True
+    assert "emhass-config:/share" in services["emhass"]["volumes"]
+    assert "flexd-data:/data" in services["flexd"]["volumes"]
+    assert all(service["restart"] == "unless-stopped" for service in services.values())
+
+
 def test_one_switch_per_port():
     compose = yaml.safe_load((FLEXD / "docker-compose.yml").read_text("utf-8"))
     binds = {

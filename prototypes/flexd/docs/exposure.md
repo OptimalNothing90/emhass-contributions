@@ -1,6 +1,6 @@
 # Who can reach what
 
-flexd decides when devices run, and its plan shows when a house is empty. This page says what is open in
+flexd recommends when devices run, and its plan shows when a house is empty. This page says what is open in
 each setup.
 
 | Setup | flexd's API (8321) | EMHASS (5000) | Broker (1883) |
@@ -20,8 +20,8 @@ internet. For access from outside use a VPN.
 
 ## EMHASS behind flexd
 
-Under `/emhass/` flexd passes requests on to EMHASS ([one address](one-address.md)), so whoever reaches flexd reaches these addresses of EMHASS, too. EMHASS asks for **its own** token there, and flexd's is not needed; without
-the right one it answers `401`. EMHASS's pages are not passed on, and nothing that changes its settings; `get-config`, with which its settings are read, is.
+Under `/emhass/` flexd passes requests on to EMHASS ([one address](one-address.md)), so whoever reaches flexd reaches these addresses of EMHASS, too. With EMHASS authentication enabled, EMHASS asks for **its own** token there, and flexd's is not needed; without
+the right one it answers `401`. If authentication is disabled on EMHASS, keep flexd local too. EMHASS's pages are not passed on, and nothing that changes its settings; `get-config`, with which its settings are read, is.
 
 ## The API token
 

@@ -30,6 +30,7 @@ from flexd.household import (
     Exceptions,
     for_the_household,
     no_time_since,
+    reminders,
 )
 from flexd.joint import Placement, Shown
 from flexd.learned import Group, Learned, SeenRun, choose, is_like, recognise
@@ -99,6 +100,10 @@ RUN_FIELDS = {  # of a need: what became of it
     "announced_as",
 }
 LIES_AT_MOST = timedelta(days=1)  # a drum that nobody has emptied since is no news
+
+
+def lies_since(need: ProgramNeed) -> datetime:
+    return max(need.ended_at, need.remind_at or need.ended_at)
 
 
 _FILE = TypeAdapter(dict[str, str])
@@ -1785,8 +1790,7 @@ class DeviceManager:
                 for n in house
                 if n.device == defn.id
             )
-            since = max(last.ended_at, last.remind_at or last.ended_at)
-            if not newer and now - since < LIES_AT_MOST:
+            if not newer and now - lies_since(last) < LIES_AT_MOST:
                 found[defn.id] = last
         return found
 
@@ -1885,18 +1889,18 @@ class DeviceManager:
         if starts:
             said += self._best_starts(now, house)
 
-        day = timedelta(days=1)
-        away = self._nobody_there(now - 2 * day, now + 8 * day, now)
-
-        def there(at: datetime) -> datetime:
-            return next((b for a, b in away if a <= at < b), at)
-
         def clock(at: datetime) -> str:
             return self.words.at(at.astimezone(self._tz), now.astimezone(self._tz))
 
         kinds = {d.id: d.type for d in self._defs.values()}
-        told = self.names(), kinds, there, now, clock, self.words
+        told = self.names(), kinds, self._there(now), now, clock, self.words
         return for_the_household(full, said, without, *told)
+
+    def _there(self, now: datetime) -> Callable[[datetime], datetime]:
+        """The first moment from a time on at which somebody is at home and awake."""
+        day = timedelta(days=1)
+        away = self._nobody_there(now - 2 * day, now + 8 * day, now)
+        return lambda at: next((b for a, b in away if a <= at < b), at)
 
     def _best_starts(self, now: datetime, house: list[ProgramNeed]) -> list[tuple]:
         """(need, since when flexd says so). When it changes its mind, the next time is
@@ -2000,13 +2004,14 @@ class DeviceManager:
     def devices(self, now: datetime) -> list[dict]:
         house = self._registry.program_needs(now)
         times, full = self._start_times(house, now), self.full(now, house)
+        there = self._there(now) if full else None
         return [
             {
                 **self._describe_device(d),
                 # when it is ready when nobody says a time; None: somebody has to
                 "usual_ready_by": self.iso(self._usual_ready_by(d, now)),
                 # its load is still in the drum, as far as anybody has said
-                "to_empty": self._describe_full(full.get(d.id), house),
+                "to_empty": self._describe_full(full.get(d.id), house, now, there),
                 "need": need and self.describe(need, now, times),
                 # the loads that wait for it, the next one first
                 "queue": [
@@ -2019,10 +2024,15 @@ class DeviceManager:
             for need in [self._newest(d.id, now, house)]
         ]
 
-    def _describe_full(self, need: ProgramNeed | None, house: list) -> dict | None:
+    def _describe_full(
+        self, need: ProgramNeed | None, house: list, now: datetime, there
+    ) -> dict | None:
         if need is None:
             return None
         then = follower_of(house, need.id)
+        # as in _to_do(): nobody is told while the dryer is busy
+        is_told = then is None or then.state is not State.QUEUED
+        reminds_at = self._next_reminder(need, now, there) if is_told else None
         return {
             "need": need.id,
             "load": need.load,
@@ -2033,7 +2043,21 @@ class DeviceManager:
             # the need that takes it over, when its machine is free
             "then": then and then.state is not State.QUEUED and then.id or None,
             "remind_min": REMIND_MIN,
+            # the next message about it, which waits until somebody is awake; None: none
+            "reminds_at": self.iso(reminds_at),
         }
+
+    def _next_reminder(
+        self, need: ProgramNeed, now: datetime, there
+    ) -> datetime | None:
+        """When messages() will say next that this load has to come out."""
+        away = self._exceptions.at(now).get("away")
+        for at in reminders(need, there):
+            if away and away[0] <= at < away[1]:
+                at = away[1]  # it says nothing until then
+            if at > now and at - lies_since(need) < LIES_AT_MOST:
+                return at
+        return None
 
     def find(self, target: str, now: datetime) -> ProgramNeed:
         """By the id of a need, or of a device for its newest one."""

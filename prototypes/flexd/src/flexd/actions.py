@@ -827,10 +827,14 @@ class Actions:
         told = for_the_keeper(fault, self._fault_since or now, now, self.devices.words)
         return self.devices.messages(now, starts=starts) + told
 
+    def _problem(self, state: str, evcc: dict | None) -> dict | None:
+        token_problem = self._driver.token_problem if self._driver else None
+        return problem(state, self.scheduler, evcc, token_problem)
+
     def _fault(self, now: datetime) -> dict | None:
         """What is wrong, and since when it has been seen (`tick` looks every minute)."""
         evcc = self.evcc and self.evcc.said(now)
-        fault = problem(self.state(now), self.scheduler, evcc)
+        fault = self._problem(self.state(now), evcc)
         self._fault_since = (self._fault_since or now) if fault else None
         return fault
 
@@ -1107,7 +1111,7 @@ class Actions:
             "currency": self._currency or (evcc and evcc["currency"]),
             "state": state,
             "emhass": emhass,
-            "problem": problem(wrong, cycle, evcc),
+            "problem": self._problem(wrong, evcc),
             "cycle": {
                 "at": iso(cycle.last_at),
                 "result": cycle.last_result,

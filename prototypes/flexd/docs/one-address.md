@@ -14,7 +14,8 @@ Tried in simulation only, a day against EMHASS 0.21.0 with a heat pump, hot wate
 
 ## Before you begin
 
-- flexd knows [your EMHASS](emhass.md) (`FLEXD_EMHASS_URL`, `FLEXD_EMHASS_TOKEN`), and its page says that EMHASS answers.
+- flexd knows [your EMHASS](emhass.md). With Compose set `FLEXD_EMHASS_URL` and `EMHASS_API_TOKEN` in `.env`.
+  Check **Is it working?** for connection and token errors. Keep the house empty in flexd until the first call arrives.
 - `runtime_params_provider`, `fixed_loads` and `extra_runtime_params` are not set in `flexd.yaml`. They are for a house in which flexd does the asking; then this address answers `409`.
 - Your automation asks `naive-mpc-optim`, at least every two steps (`optimization_time_step`). `dayahead-optim` goes on to EMHASS as it is, without the machines.
 - It waits long enough. When a machine has no time yet, flexd tries some starts first, for a minute and a half at most. When that brings no plan, EMHASS's own time for your request comes on top. In Home Assistant take
@@ -65,5 +66,9 @@ The automation gets a connection error, as with EMHASS itself. To be safe, let i
 
 ## How to go back
 
-Put the old address back. Then press **It does not ask any more: flexd shall ask by itself** under *Is it working?*, or `DELETE /api/v1/caller`. From then on flexd asks EMHASS for the machines by itself, as before; mind that
-EMHASS has [one caller](emhass.md#which-emhass-does-flexd-talk-to) at a time. If flexd shall not ask at all, stop it.
+Stop flexd and restore the old address in the automation. Verify the next plan and your sensors.
+Leave flexd stopped while your automation calls EMHASS directly.
+
+Only if the automation has stopped asking and you have [moved its inputs](emhass.md#which-emhass-does-flexd-talk-to)
+to flexd, use **It does not ask any more: flexd shall ask by itself** under *Is it working?* or `DELETE /api/v1/caller`.
+That makes flexd the sole caller.

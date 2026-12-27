@@ -2,12 +2,12 @@
 
 ## Machines by themselves
 
-flexd names the best time, and the machine or you start it. **Home Assistant and flexd never switch the machine, and nobody should cut its power.**
+flexd names the best time, and the machine or you start it. **Discovery and messages alone do not start a machine.** The optional remote-start automations below can. Never cut power to control a program.
 
 Every machine in flexd is a device in Home Assistant, with its name and its programs. Made, renamed or removed in flexd means the same there. It needs Home Assistant
 2024.11 or newer and an MQTT broker that both reach, with `mqtt.enabled: true` in flexd ([settings](../settings.md)).
 
-1. **Add the broker** in Home Assistant: Settings, Devices & services, Add integration, *MQTT*. With the broker of the bundle the user is `client` and the password
+1. **Use the broker already connected to Home Assistant** [in flexd](../quickstart.md#mqtt). If you have none, add the bundled broker in Home Assistant: Settings, Devices & services, Add integration, *MQTT*. With the broker of the bundle the user is `client` and the password
    `FLEXD_MQTT_CLIENT_PASSWORD`. The machines appear at once.
 2. **Import one blueprint**, [`flexd_messages.yaml`](home-assistant/flexd_messages.yaml) (Settings, Automations & scenes, Blueprints, Import blueprint; paste the address of the file on
    GitHub), and make one automation of it.
@@ -51,7 +51,7 @@ actions:
 
 - Use the machine's own remote start, never a socket.
 - "unavailable" is not "on": do not start anything on it.
-- **A dryer** with a remote start may then run with nobody at home. Read [the warning](#the-dryer-at-night-and-when-nobody-is-home) first, and add a condition that somebody is there.
+- **Not for a dryer.** It would run with nobody there to notice a fire. Use its messages and start it in person: [why](#the-dryer-at-night-and-when-nobody-is-home).
 - For Home Connect there is a file that gives the machine its own timer instead, which goes on when Home Assistant is off: [below](#home-connect-bosch-siemens-neff-gaggenau).
 
 **Washer and dryer, or a second load:** press *Loaded* at the machine when the load is in it. That the washing was taken out is not enough, it may hang on a line. Until then *Start now* stays off.
@@ -96,7 +96,7 @@ the file on GitHub) and make one automation of it per machine.
 [`flexd_tell_me.yaml`](home-assistant/flexd_tell_me.yaml). You need the companion app and something that says
 "loaded": a button on the dashboard (helper of the type Button), a real one, or a sensor.
 
-> **Dryer.** Best start 13:15. Set the delay to 3 h. Latest start 16:40.
+> **Dishwasher.** Best start 13:15. Set the delay to 3 h. Latest start 16:40.
 > *I set it* · *I start it now* · *Cancel this load*
 
 - **I set it**: flexd plans the other machines around it. The delay counts from the moment you answer, as it does in the machine.
@@ -123,12 +123,13 @@ same is an event at `flexd/plan/devices/<device>/event`.
 
 ### Home Connect (Bosch, Siemens, Neff, Gaggenau)
 
-[`flexd_home_connect.yaml`](home-assistant/flexd_home_connect.yaml). Needs the `home_connect` integration. What you
+[`flexd_home_connect.yaml`](home-assistant/flexd_home_connect.yaml), for dishwashers and washing machines,
+[not for a dryer](#the-dryer-at-night-and-when-nobody-is-home). Needs the `home_connect` integration. What you
 do: load the machine, choose the program, close the door, press **remote start** on the machine. What happens:
 
 1. flexd gets the need and answers with a time.
 2. The machine gets it as its own delay, with `home_connect.start_selected_program`. Dishwashers count to the
-   start, washing machines and dryers to the end; choose that in the automation.
+   start, washing machines to the end; choose that in the automation.
 3. **From here on the machine keeps the timer.** Home Assistant and flexd may be switched off.
 4. flexd hears when it runs and when it has finished.
 
@@ -149,9 +150,8 @@ A `type: dryer` in flexd is quiet from 22:00 to 06:00 unless you say otherwise, 
 to that. The loss institute of the German insurers has advised against running such machines
 at night or with nobody at home, because of the risk of fire
 ([IFS, 2018](https://www.ifs-ev.org/archiv/pressemitteilungen/1805_PM_IFS_Brandursachen_Elektrogeraete.pdf)). flexd does not know who is
-at home. So take the first blueprint for a dryer: a person starts it, and is there. If you use the second one all the
-same, add a condition to the automation that somebody is at home, and remember that the machine's timer runs on when they
-leave.
+at home. For a dryer use messages only. Start it in person when someone will be home and awake for the whole run.
+A presence check when you set a timer cannot ensure this.
 
 **All machines on a wall display:** [flexd's page](../page.md#on-a-wall-display).
 

@@ -1,6 +1,10 @@
 # To try flexd without a house (docker-compose.demo.yml): one machine, a car that needs
 # 10 kWh every day, 4 kW of sun at noon, a battery, a house that draws 400 W all day, and
 # the example prices EMHASS brings along. Not for a real house.
+# Even a visitor at 05:00 has time for both long programs.
+deadline_rules:
+  - {if_started_between: "00:00-12:00", finish_by: "20:00"}
+  - {if_started_between: "12:00-00:00", finish_by: "08:00"}
 devices:
   - type: dishwasher
 standing_demands:

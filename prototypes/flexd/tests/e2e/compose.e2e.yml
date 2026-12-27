@@ -2,6 +2,9 @@
 # Assistant, no weather API; forecasts arrive as runtime lists from flexd.e2e.yaml) and
 # flexd mounts the e2e config instead of ./flexd.yaml.
 # For test_compose_smoke.sh, which gives it a project name of its own.
+volumes:
+  emhass-config:  # of this project, not the one of a real installation
+    external: false
 services:
   flexd:
     volumes:

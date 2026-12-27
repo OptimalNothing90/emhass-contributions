@@ -3,7 +3,7 @@
 import { carsView } from "./cars.js";
 import { byHour, fixedLoads, flowTable, flowTracks, isMore, loadName, moment } from "./house.js";
 import { forgetLink, links } from "./links.js";
-import { isEditing, machines } from "./machines.js";
+import { addMachine, isEditing, machines } from "./machines.js";
 import { wall } from "./wall.js";
 
 // Every word of the page, in both languages. flexd reads the same file for its messages.
@@ -420,7 +420,9 @@ function today() {
     state.devices.length > 0 && h("p.quiet", {}, t("switches_nothing")),
     state.devices.length
       ? h("div.cards", {}, ...state.devices.map(card))
-      : h("p", {}, t("no_machines"), " ", isHouse() && h("a", { href: addressOf("machines") }, t("add_first"))),
+      : h("section.card", {}, h("h2", {}, t("no_machines")),
+        isHouse() && h("p", {}, t("first_load")),
+        isHouse() && h("button.main", { onclick: addMachine }, t("add_first"))),
     state.devices.length > 0 && differentToday(),
   ];
 }
@@ -549,7 +551,8 @@ function card(device) {
         full.then && next && moved("moved_and_next", main, post(next.id, "loaded", { source: "page", moved_over: true })),
         full.then && moved("moved_over", next ? "" : main, post(full.then, "running", { source: "page" })),
         button("taken_out", full.then ? "" : main, post(full.need, "taken-out")),
-        ...(isInside ? [button("finished_inside", "", post(full.need, "done")), doubt[1]] : []), button("remind", "", post(full.need, "remind"), t("remind", full.remind_min))));
+        ...(isInside ? [button("finished_inside", "", post(full.need, "done")), doubt[1]] : []), button("remind", "", post(full.need, "remind"), t("remind", full.remind_min))),
+      full.reminds_at && h("p.quiet", {}, t("reminds_at", when(full.reminds_at))));
   }
 
   if (live) {

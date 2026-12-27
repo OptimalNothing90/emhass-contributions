@@ -13,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 unset ${!FLEXD_@} ${!EMHASS_@} ${!HASS_@} ${!E2E_@} # an exported one would win over none.env
-export FLEXD_HOST_PORT=0 FLEXD_EMHASS_HOST_PORT=0 FLEXD_MQTT_HOST_PORT=0 # any free port
+export FLEXD_DEMO_PORT=0 FLEXD_HOST_PORT=0 FLEXD_EMHASS_HOST_PORT=0 FLEXD_MQTT_HOST_PORT=0 # any free port
 # test values, no secrets
 export FLEXD_MQTT_PASSWORD="flexd-e2e-broker-1" FLEXD_MQTT_CLIENT_PASSWORD="flexd-e2e-broker-2"
 API_TOKEN="flexd-e2e-api-5d0b7c1e94aa"

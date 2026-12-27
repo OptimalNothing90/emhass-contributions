@@ -13,7 +13,7 @@ from flexd import journal
 from flexd.errors import Conflict, Invalid, Refused
 from flexd.transports.mcp_server import create_mcp
 from tests.conftest import make_demand
-from tests.house import House
+from tests.house import TZ, House
 from tests.test_joint import HOUR, local
 from tests.test_mcp import Agent
 from tests.test_queue import DISHWASHER, DRYER, WASHER, another
@@ -231,6 +231,45 @@ def test_remind_me_later(tmp_path):
     (said,) = messages(house)
     house.now += 5 * HOUR
     assert [m["id"] for m in messages(house)] == [said["id"]]
+
+
+@pytest.mark.parametrize("at_home", [[], ["06:30-22:00"]])
+def test_the_card_says_when_the_next_reminder_comes(tmp_path, at_home):
+    """Ready at 22:13, and the reminder waits until somebody is awake."""
+    house = home(tmp_path, at_home=at_home)
+    house.at(21, 0)
+    first = washed(house)
+    seen = []
+    while full(house)["reminds_at"]:
+        due = datetime.fromisoformat(full(house)["reminds_at"])
+        assert due > house.now
+        house.now = due - MINUTE
+        before = [m["id"] for m in messages(house)]
+        house.now = due
+        assert [m["id"] for m in messages(house)] != before
+        seen.append(f"{due.astimezone(TZ):%d %H:%M}")
+    awake = ["07 06:30", "07 07:30"] if at_home else ["07 06:00", "07 07:00"]
+    assert seen == awake
+    house.report("remind", first, in_min=20)
+    assert datetime.fromisoformat(full(house)["reminds_at"]) == due + 20 * MINUTE
+
+
+def test_the_card_names_no_reminder_that_does_not_come(tmp_path):
+    house = home(tmp_path)
+    house.at(7)
+    washed(house)
+    house.actions.set_exception("away", until="21:00")
+    until = datetime.fromisoformat(full(house)["reminds_at"])
+    assert until == local(21)
+    house.now = until - MINUTE
+    assert messages(house) == []
+    house.now = until
+    assert kinds(house) == ["empty"]
+    # by Monday nobody is told about a washing of Friday
+    house = home(tmp_path / "b", at_home=["mon-fri 08:00-20:00"])
+    house.at(19, day=10)
+    washed(house)
+    assert full(house)["reminds_at"] is None
 
 
 def test_nobody_is_woken(tmp_path):

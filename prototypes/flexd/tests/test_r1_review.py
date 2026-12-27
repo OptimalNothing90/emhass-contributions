@@ -323,6 +323,7 @@ def test_the_demo_knows_nothing_of_a_real_installation():
     )
     demo = yaml.safe_load(text)
     assert demo["name"] == "flexd-demo"
+    assert "ports" not in demo["services"]["emhass"]
     for name, service in demo["services"].items():
         assert not [v for v in service["environment"].values() if "${" in v], name
         assert all(p.startswith("127.0.0.1:") for p in service.get("ports", [])), name
