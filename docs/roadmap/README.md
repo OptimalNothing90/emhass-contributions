@@ -55,6 +55,7 @@ person), `parked`, `done`.
 | [B2](B2-page-says-what-it-knows.md) | The page says what flexd knows (0.5.1) | this | C2 | none | done (2026-12-26, `c5ecef2`) |
 | [C3](C3-one-plan-one-address.md) | One plan for the whole house, by changing one address (0.6.0) | this | B2 | owner | gate (code on main 2026-12-26, `d3b3c8b`; the owner puts the first real house behind it) |
 | [Q2](Q2-less-to-maintain.md) | Less to maintain (0.7.0) | this | C3 | none | done (2026-12-26, `2f3c137`) |
+| [B3](B3-late-is-better-than-tomorrow.md) | Late is better than tomorrow, and the weekend sleeps longer (0.8.1) | this | Q2 | none | ready |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 C1 to C3 follow one aim, set by the owner on 2026-12-26: flexd receives and recommends, it is easy to use from Home Assistant and Loxone, and in the end one plan covers the whole house.
