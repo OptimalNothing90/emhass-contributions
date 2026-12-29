@@ -27,7 +27,7 @@ person), `parked`, `done`.
 | [M1](M1-mcp-server.md) | Agents use flexd through MCP | this | Q1 | none | done (2026-12-25, `8bf4ae8`) |
 | [M2](M2-admin-page.md) | A page to run flexd by hand | this | M1 | none | done (2026-12-25, `5bde3d6`) |
 | [F5](F5-flexd-exposure.md) | flexd is safe to open to the home network | this | E2 | none | done (2026-12-25, `82b2e10`) |
-| [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | gate (code on main 2026-12-25, `736b166`; reply in issue 1 waits) |
+| [F2](F2-flexd-standing-demands.md) | Standing demands reach their full hours | this | F1 | post | done (code 2026-12-25, `736b166`; reply posted 2026-12-29) |
 | [A2](A2-appliance-clients.md) | From a suggested time to a running machine | this | A4 | owner | gate (code on main 2026-12-25, `914fe58`; the owner starts one real program or declines) |
 | [A5](A5-chains-and-exclusive.md) | Washer before dryer, and one at a time | this | A4 | none | done (2026-12-25, `91ae9fb`) |
 | [A3](A3-learn-programs.md) | Learn programs from a power meter | this | A1 | none | done (2026-12-25, `df85a86`) |
