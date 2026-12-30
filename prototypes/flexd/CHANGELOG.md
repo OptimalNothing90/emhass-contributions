@@ -9,6 +9,16 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.9.0 (2026-12-30)
+
+The page has a new look. Words, addresses and what it can do are the same, and so is every file flexd reads or writes.
+
+- **Read at a glance**, like a timetable: ruled rows instead of boxes, and the times in large figures.
+- **Yellow means your turn**: something to take out, a timer to set, a start by hand that is due, a load to put in, a run flexd cannot account for, a load that is too late. Those machines come first, then the ones with a time
+  or running, and last those with nothing to do.
+- On the day ahead the price stands on top, and the dearer hours are darker behind everything below it.
+- Fixed: a long name no longer makes the page wider than a phone, and the focus on *Undo* is visible.
+
 ## 0.8.1 (2026-12-30)
 
 - **Late is better than tomorrow.** When only the rule of the house sets the time and the usual program does not fit any more, flexd takes a shorter one that it may choose. When none fits, it says "start now" with the one

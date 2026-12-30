@@ -120,7 +120,7 @@ th { font-size: var(--small); }
 thead th { border-bottom: 2px solid var(--ink); }
 th, td { text-align: left; vertical-align: top; padding: var(--gap) .8rem var(--gap) 0; border-bottom: 1px solid var(--line); overflow-wrap: break-word; }
 /* names and values of settings are long and without spaces */
-#settings :is(th, td):not(:nth-child(3)) { overflow-wrap: anywhere; }
+#settings td:not(:nth-child(3)) { overflow-wrap: anywhere; }
 
 .timeline { display: grid; grid-template-columns: minmax(5rem, 9rem) 1fr; gap: 0 .7rem; font-size: var(--small); }
 .timeline .name { padding: .35rem 0; overflow-wrap: anywhere; }
