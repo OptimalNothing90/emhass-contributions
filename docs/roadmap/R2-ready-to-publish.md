@@ -50,7 +50,8 @@ Until step 2 is done the short way in the README and quickstart fails at the dow
 ### Done when
 
 - Both architectures, on GitHub without upload (run 52645970411): `Build and start each architecture: success`, `Upload: skipped`. Locally: `flexd 0.8.0 on x86_64 as user 1000 serves without a network`, the same `on aarch64` (emulated).
-- The tags `flexd-v0.8.1` and `flexd-v0.9.0` uploaded nothing: their `flexd image` runs are `skipped`.
+- The tags `flexd-v0.8.1`, `flexd-v0.9.0` and `flexd-v0.9.1` uploaded nothing: their `flexd image` runs are `skipped`.
+- The final state (`a2c8280`, 0.9.1), on GitHub without upload (run 52660036479): both architectures built and started, sign-in and upload `skipped`.
 - The upload steps against a local registry: `latest` has `linux/amd64` and `linux/arm64`.
 - Installation from nothing (downloaded files, image from the local registry): `announced: open eco 2026-12-30T02:30:00+01:00`, `status: ok ok None`.
 - Update from a 0.8.0 installation with the bundle: `running: 0.9.0`, the waiting washer, the dishwasher's next program and EMHASS's saved file unchanged.
