@@ -859,3 +859,47 @@ def test_no_english_on_the_german_page(browser, tmp_path):  # noqa: F811
                 page.locator(f"#to-{place}[aria-current]").wait_for()
                 for said in page.locator("[lang=en]").all():
                     assert said.get_attribute("id") == "language" or not said.is_visible()  # fmt: skip
+
+
+def test_yellow_means_somebody_has_to_do_something_now(browser, tmp_path):  # noqa: F811
+    """By hand, at its time, and a load whose turn has come. A machine whose timer is set
+    starts by itself."""
+    by_hand = {"type": "dishwasher", "delay": "none"}
+    house = House(tmp_path, [WASHER | {"delay": "clock"}, by_hand, DRYER])
+    for name in ("washer", "dishwasher"):
+        house.actions.announce(name, source="page")
+        house.actions.set_start(name, "09:00")
+    house.actions.running("dryer", source="page")
+    house.now += timedelta(minutes=5)
+    house.actions.announce("dryer", source="page", another=True)
+    house.actions.done("dryer")
+    house.actions.taken_out("dryer")
+    house.now = SEVEN + timedelta(hours=2, minutes=2)
+    with visit(browser, house) as page:
+        page.locator("#dryer-is_in").wait_for()
+        due = page.locator("section.due h2").all_inner_texts()
+        assert sorted(due) == ["Dishwasher", "Dryer"]
+
+
+@pytest.mark.parametrize("view", ["family", "wall"])
+def test_a_long_name_stays_on_the_screen(browser, tmp_path, view):  # noqa: F811
+    house = House(tmp_path, [{"type": "dishwasher", "name": "W" * 60, "delay": "none"}])
+    house.actions.announce("dishwasher", source="page")
+    house.actions.set_start("dishwasher", "09:00")
+    house.now = SEVEN + timedelta(hours=2, minutes=2)
+    key = key_of(house, view)["key"]
+    with visit(browser, house, width=320, at=f"#key={key}") as page:
+        page.locator("main h1, main h2").first.wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth") <= 320
+
+
+def test_the_focus_on_undo_is_seen(browser, tmp_path):  # noqa: F811
+    house = House(tmp_path, [WASHER])
+    with visit(browser, house) as page:
+        page.locator("#washer-it_runs").press("Enter")
+        page.locator("#undo").focus()
+        ring, ground = page.evaluate(
+            """() => [getComputedStyle(document.getElementById("undo")).outlineColor,
+                getComputedStyle(document.getElementById("message")).backgroundColor]"""
+        )
+        assert ring != ground

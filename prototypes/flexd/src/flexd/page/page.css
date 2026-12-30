@@ -62,7 +62,10 @@ main { max-width: 80rem; margin: auto; padding: var(--pad); outline: none; }
 #message { position: sticky; top: 0; z-index: 1; margin: 0; padding: var(--gap) var(--pad); background: var(--ink); color: var(--ground); }
 #message:empty { display: none; }
 #message button { margin-left: var(--gap); color: inherit; border-color: currentColor; }
+#message button:focus-visible { outline-color: currentColor; }
 #message summary { padding: 0; }
+/* a name is what somebody typed, and may be one long word */
+h1, h2 { overflow-wrap: anywhere; }
 h1 { font-size: var(--big); line-height: 1.2; margin: 2rem 0 var(--pad); }
 h1:first-child { margin-top: 0; }
 h2 { font-size: var(--large); line-height: 1.2; margin: 0; }

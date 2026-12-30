@@ -424,7 +424,7 @@ function logOut() {
 function today() {
   // what somebody has to do comes first, then what is under way
   const rank = ([device, node]) => (node.classList.contains("due") ? 0 : isLive(device.need) || device.queue.length ? 1 : 2);
-  const cards = state.devices.map((device) => [device, card(device)]).toSorted((a, b) => rank(a) - rank(b));
+  const cards = state.devices.map((device) => [device, card(device)]).sort((a, b) => rank(a) - rank(b));
   return [
     isHouse() && problem(),
     state.devices.length
@@ -598,9 +598,10 @@ function card(device) {
       // its own timer can be set now
       const isToSet = at && need.to_set && (need.to_set.how === "clock" || need.to_set.minutes !== null);
       lines.push(
-        at ? turn(h("p.big", {}, loud(need.programs.length ? t("best_program", called(need.program), soon ? t("now") : when(at))
-          : soon ? t("best_now") : `${t("best_start")} ${when(at)}`)), need.just_turned || (!need.waits_for && Boolean(soon || isToSet)))
-          : h("p.big", {}, t(need.phase === "planning" ? "looking" : "no_time")),
+        // a load whose turn has come is to be put in, with a time or without one
+        turn(h("p.big", {}, at ? loud(need.programs.length ? t("best_program", called(need.program), soon ? t("now") : when(at))
+          : soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : t(need.phase === "planning" ? "looking" : "no_time")),
+          need.just_turned || (!need.waits_for && Boolean(soon || isToSet))),
         ...need.programs.slice(at ? 1 : 0).map((p) => h("p.quiet", {}, alternative(p))),
         at && !gone && (need.to_set ? h("p", {}, atMachine(need.to_set)) : !soon && h("p", {}, t("delay", span(minutesTo(at))))),
         at && gone && h("p", {}, t("old_suggestion", when(state.now))),
@@ -613,7 +614,8 @@ function card(device) {
       );
     } else if (need.state === "set") {
       lines.push(
-        turn(h("p.big", {}, loud(t("starts", when(need.start_at)))), isDue(need.start_at) && !need.waits_for),
+        // a timer starts the machine by itself; by hand somebody has to, as the wall says
+        turn(h("p.big", {}, loud(t("starts", when(need.start_at)))), device.definition.delay === "none" && isDue(need.start_at) && !need.waits_for),
         // whoever has set the time has set the machine
         h("p", {}, need.execution_unknown ? t("probably") : need.take && need.to_set && !gone ? atMachine(need.to_set) : distance(need.start_at)),
         need.better_now && h("p", {}, h("strong", {}, t("better_now"))),
