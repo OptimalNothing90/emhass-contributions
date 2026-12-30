@@ -28,7 +28,7 @@ The owner wants to publish flexd soon. Today somebody has to clone a repository 
 
 ### For the owner: how to publish
 
-1. `gh workflow run flexd-image.yml -f publish=true --repo OptimalNothing90/emhass-contributions` (tests, builds, starts both images, uploads them as `0.9.0`, `0.9` and `latest`).
+1. `gh workflow run flexd-image.yml -f publish=true --repo OptimalNothing90/emhass-contributions` (tests, builds, starts both images, uploads them as `0.9.1`, `0.9` and `latest`).
 2. The first upload of a package is private. On GitHub, open the package `flexd` → *Package settings* → *Change visibility* → *Public*. Without this nobody else can download it.
 3. Check from a machine that is not signed in to ghcr.io: `docker pull ghcr.io/optimalnothing90/flexd:latest`.
 4. From then on, if tags shall upload by themselves: `gh variable set FLEXD_PUBLISH_IMAGE --body true`.
@@ -59,6 +59,18 @@ Until step 2 is done the short way in the README and quickstart fails at the dow
 - Start without internet: `internet: none`, `cycle: ok | status: ok EMHASS ok`.
 - Compose end-to-end test with the new files: `E2E OK` (it now stops the first bundle before the demo).
 
+### The whole way by a stranger
+
+An agent with only the README: the demo worked, update, backup, restore and removal worked, the report command worked.
+**A new EMHASS without Home Assistant never made a plan** (HTTP 400, it asked `homeassistant.invalid`). Fixed in `32d071b`
+with an empty `SUPERVISOR_TOKEN`: the bundle without `HASS_TOKEN` then answered `"state":"ok","emhass":"ok"`, and with a token
+set EMHASS still logs `get HA config from rest api`. The same commit closes what else the agent tripped over in the guides
+(the token line for EMHASS, the forecast file, `chown` in Git Bash, the demo's log and buttons, two words).
+The pass was not repeated after the fixes.
+
+Left for the page, not changed here: a failure is reported late and vaguely, the token warning speaks of "everybody in the
+network" while the port is local, and buttons move when the banner goes away.
+
 ### Privacy
 
 `git log --all -p` over `prototypes/flexd`, messages and authors: only example addresses (`192.168.1.x`, `10.0.0.x`), no token, no family name, the recorded evcc bodies are from a simulator.
@@ -69,5 +81,6 @@ Until step 2 is done the short way in the README and quickstart fails at the dow
 - No download from ghcr.io, as nothing is uploaded.
 - arm64 only under emulation; no Raspberry Pi, no Unraid server, no Home Assistant OS.
 - `down -v --rmi all` only as `--dry-run`, the images are shared on this PC.
+- On Windows one test fails, `test_adopt_fsyncs_before_replace` (2092 pass, 122 skipped); on GitHub's Linux the tests of `775a295` passed.
 - No source of flexd was changed (0 lines added, 0 removed), so `simplify` was not run. One Codex round (`gpt-6.3-astra`): restore, backup, rollback and workflow findings fixed; the one left is that files and image can be of different versions (see Decisions).
 - The repository's own licence is GPL-3.0 while `prototypes/flexd` is MIT; the root README said GPL "matches upstream EMHASS", which is MIT. The sentence now names both; the licence itself is the owner's choice.

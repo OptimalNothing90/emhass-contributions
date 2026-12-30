@@ -58,7 +58,7 @@ person), `parked`, `done`.
 | [B3](B3-late-is-better-than-tomorrow.md) | Late is better than tomorrow, and the weekend sleeps longer (0.8.1) | this | Q2 | none | done (2026-12-30, `6ae433e`) |
 | [E5](E5-evcc-only-watches.md) | evcc only watches, and flexd answers (0.8.1) | this | E4 | none | done (2026-12-30, `6ae433e`) |
 | [W5](W5-the-look-of-the-page.md) | The look of the page (0.9.0) | this | Q2 | none | done (2026-12-30, 21fcd9b) |
-| [R2](R2-ready-to-publish.md) | Ready to publish: image, front door, texts | this | Q2 | post | active (2026-12-30, `feat/ready-to-publish`) |
+| [R2](R2-ready-to-publish.md) | Ready to publish: image, front door, texts | this | Q2 | post | gate (code on main 2026-12-30, `32d071b`; the owner publishes, [steps](R2-ready-to-publish.md#for-the-owner-how-to-publish)) |
 | [Q3](Q3-running-for-months.md) | Running for months (0.9.1) | this | B3, E5 | none | done (2026-12-30, `393d3dd`) |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
