@@ -30,6 +30,7 @@ MAX_DURATION_MIN = 24 * 60
 TRANSFER_MIN = 15.0  # from one machine into the next, when nobody says how long
 # "now" reaches flexd a little late
 JUST_NOW = timedelta(minutes=1)
+LATE_AT_MOST = timedelta(days=1)  # then nobody waits for it, and it is in no plan
 PLANNING = "planning"  # the reason while the next plan is awaited
 
 
@@ -149,6 +150,9 @@ class ProgramNeed(BaseModel):
     ready_by: AwareDatetime
     not_before: AwareDatetime | None = None
     wished: AwareDatetime | None = None  # the `ready_by` that somebody has said
+    # No program can meet the `ready_by` of the house's rule any more: the load runs as soon
+    # as it can, and this is the bound for that
+    late_until: AwareDatetime | None = None
     # which of the two somebody has said; the others are from the rules
     said: list[Literal["ready_by", "not_before"]] = []
     # the need this one has to wait for, and the minutes to move the load over
@@ -195,6 +199,7 @@ class ProgramNeed(BaseModel):
         "ended_at",
         "remind_at",
         "wished",
+        "late_until",
         "followed_at",
     )
     @classmethod
@@ -256,7 +261,7 @@ class ProgramNeed(BaseModel):
             self.id,
             self.state,
             self.start,
-            self.ready_by,
+            self.bound,
             self.earliest,
             self.after,
             self.transfer,
@@ -286,7 +291,7 @@ class ProgramNeed(BaseModel):
     @property
     def latest_with_program(self) -> datetime | None:
         """latest_start with `program` and no other."""
-        latest = self._latest_until(self.ready_by)
+        latest = self._latest_until(self.bound)
         if self.earliest is not None and latest < self.earliest:
             return None
         return latest
@@ -296,7 +301,7 @@ class ProgramNeed(BaseModel):
         """The last start that also leaves the next one in the chain its time."""
         if self.options:
             return max(v.latest_useful for v in self.variants)
-        ready = min(self.ready_by, self.due or self.ready_by)
+        ready = min(self.bound, self.due or self.bound)
         return self._latest_until(ready)
 
     def _latest_until(self, ready: datetime) -> datetime:
@@ -356,21 +361,37 @@ class ProgramNeed(BaseModel):
 
     @property
     def misses_ready_by(self) -> bool:
+        if self.state is State.OPEN:
+            return self.late_until is not None
         return self.end is not None and self.latest_end > self.ready_by + JUST_NOW
+
+    @property
+    def bound(self) -> datetime:
+        return self.late_until or self.ready_by
+
+    @property
+    def last_call(self) -> datetime | None:
+        """latest_start for people. For one that is late there is none: at once."""
+        return None if self.late_until else self.latest_start
 
 
 def settle(need: ProgramNeed, now: datetime) -> ProgramNeed:
     """The need as it stands at `now`: what time alone has changed. flexd's own clock
     decides, with or without a planning cycle or an EMHASS."""
     if need.state is State.OPEN:
-        latest = need.latest_start
+        latest, over = need.latest_start, {"state": State.MISSED, "late_until": None}
+        if need.late_until and not need.has_waited:
+            given_up = need.ready_by + LATE_AT_MOST
+            if given_up <= now:
+                return need.model_copy(update=over | {"ended_at": given_up})
         # the last moment lasts a minute: nobody hears of it before it has begun
         if latest is None or latest + JUST_NOW < now:
             ended = max(latest or need.announced_at, need.announced_at)
             # the one that could wait longest was the last one to be suggested
             last = [v.program for v in need.variants if v.latest_with_program == latest]
-            over = {"state": State.MISSED, "ended_at": ended, "program": last[0]}
-            return need.model_copy(update=over)
+            return need.model_copy(
+                update=over | {"ended_at": ended, "program": last[0]}
+            )
     elif need.state is State.SET and need.chosen_start + JUST_NOW < now:
         unknown = need.model_copy(update={"execution_unknown": True})
         if now < need.end:
@@ -497,7 +518,7 @@ def linked(needs: list[ProgramNeed]) -> list[ProgramNeed]:
     changes: dict[str, dict] = {n.id: {} for n in needs}
     for need in needs:
         known = changes[need.id]
-        hurry = need.urgent or need.device in queued
+        hurry = need.urgent or need.late_until or need.device in queued
         if need.state in (State.OPEN, State.SET) and hurry:
             known["is_awaited"] = True
         first = by_id.get(need.after)

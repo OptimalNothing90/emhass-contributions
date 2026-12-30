@@ -44,10 +44,16 @@ devices:
                                # them the house's: in the morning by 18:00, else by 06:30
       - {if_started_between: "06:00-12:00", finish_by: "15:00"}
       - {if_started_between: "12:00-06:00", finish_by: "06:30", not_before: "21:30"}
+      # the same, but on these days it may be later; a holiday is a Sunday
+      - {if_started_between: "12:00-06:00", finish_by: "sat-sun 08:00", not_before: "21:30"}
   - id: dryer
     programs: [{energy_wh: 2000, duration_min: 120}]
     quiet: ["22:00-06:00"]     # it must not run then, not even a phase without power
 ```
+
+**Late is better than tomorrow.** When nobody has said a time for this load, only the rule counts. Pressed so late that the usual program cannot meet it, flexd takes another one it
+[may choose](#any-program) that can. When none can, it says "start now" with the one that is ready first, and that it will be later than usual (`misses_ready_by`, `reason`; `latest_start` is
+empty). That stays on until somebody starts it, for a day at most. A program you name stays, and a `ready_by` you say is kept or missed as before. Quiet hours and a dryer's night are never broken for it.
 
 A program needs a duration, because without it nobody can say when to start. If runs differ in length,
 give the longest. There can be any number of devices; `max_demands` limits what is needed at the same

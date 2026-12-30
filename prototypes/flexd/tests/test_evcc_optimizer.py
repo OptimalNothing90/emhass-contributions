@@ -531,6 +531,64 @@ def test_the_state_is_read_from_the_caller(registry, tmp_path):
     assert route.call_count == 2  # a battery can be set up at any time
 
 
+WATCHES = {
+    "optimizerAutomatic": "off",
+    "batteryMode": "unknown",
+    "battery": {"devices": [{"name": "byd", "controllable": True}]},
+}
+
+
+def commanded(world):
+    """A request of an evcc whose battery it could charge from the grid."""
+    body, world.now = load("plan-0700")
+    house = body["batteries"][1] | {"charge_from_grid": True}
+    return world.post(body | {"batteries": [body["batteries"][0], house]})
+
+
+@respx.mock
+def test_an_evcc_that_only_watches_gets_its_answer(registry, tmp_path):
+    state = respx.get("http://evcc.lan/api/state")
+    state.respond(json=WATCHES)
+    world = World(registry, tmp_path, evcc=EvccState("http://evcc.lan"))
+    answer = commanded(world)
+    assert answer.status_code == 200, answer.text
+    said = world.client.get("/api/v1/evcc").json()
+    assert said["only_watches"] is True and said["problem"] is None
+    # somebody switches it on: the next request is refused
+    state.respond(json=WATCHES | {"optimizerAutomatic": "battery"})
+    answer = commanded(world)
+    assert answer.status_code == 500 and "byd" in answer.json()["message"]
+    assert "automatic control off" in answer.json()["message"]
+    assert world.client.get("/api/v1/evcc").json()["only_watches"] is False
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"optimizerAutomatic": "battery"},
+        {"optimizerAutomatic": "full"},
+        {"optimizerAutomatic": None},  # one that does not know the switch
+        {"batteryMode": "charge"},
+        {"batteryMode": "holddischarge"},
+        {"batteryMode": None},
+        {"batteryGridChargeActive": True},
+        {"batteryGridDischargeActive": True},
+    ],
+)
+def test_an_evcc_that_does_more_than_watch_is_refused(registry, tmp_path, change):
+    respx.get("http://evcc.lan/api/state").respond(json=WATCHES | change)
+    world = World(registry, tmp_path, evcc=EvccState("http://evcc.lan"))
+    assert commanded(world).status_code == 500 and world.emhass.calls == []
+
+
+@respx.mock
+def test_the_request_alone_does_not_say_that_it_watches(registry, tmp_path):
+    respx.get("http://evcc.lan/api/state").mock(side_effect=httpx.ConnectError("no"))
+    world = World(registry, tmp_path, evcc=EvccState("http://evcc.lan"))
+    assert commanded(world).status_code == 500 and world.emhass.calls == []
+
+
 @respx.mock
 def test_a_state_without_the_battery_of_the_request_proves_nothing(registry, tmp_path):
     respx.get("http://testclient:7070/api/state").respond(json={})

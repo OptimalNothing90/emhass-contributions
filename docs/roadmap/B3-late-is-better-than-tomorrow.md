@@ -27,3 +27,14 @@ From the first house, 2026-12-30, version 0.7.1. The owner presses "optimise" fo
 - A dryer at 23:00 still waits for the morning.
 - A load that was announced in time and that nobody started by its latest start: "start now" stays on with the next program, and it is not lost.
 - The rules of "Keep it small". Reuse the parser of `at_home`.
+
+## Outcome (2026-12-30)
+
+A dishwasher with programs of 5 h, 2.5 h and 1 h, ready by 06:00 by the rule of the house. Pressed at 22:00: `eco`. At 01:30: the program that still fits. At 05:30: the quickest one, now, "later than usual". The bound for a late
+start is a field of its own, `late_until`; `ready_by` stays what the house wants, so the page and every client name the wish and not the bound. Lateness ends after one day, then the load is `missed` as before.
+
+- **A client sees**: `misses_ready_by` is true before the start, `latest_start` is empty. The files for Home Assistant and Node-RED know that; import them again.
+- **Days**: `finish_by: "sat-sun 07:00"`, by the parser of `at_home`.
+- **Checked**: on 4,000 random houses where somebody had said a `ready_by`, every answer is that of 0.8.0. Tests by the clock as above, the stands of Home Assistant and Node-RED (German), compose run against EMHASS 0.21.0.
+  Two rounds of review by Astra, 16 findings, 15 fixed. Not tried in a real house.
+- **Left as it is**: "I start it now" in Home Assistant's message works in quiet hours, too, as before. The message names the best start, and whoever presses it has decided.

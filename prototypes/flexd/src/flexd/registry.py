@@ -71,6 +71,14 @@ class Snapshot:
         return [n.on(n.program) for n in self.live]
 
 
+def _is_late(renewed: ProgramNeed, before: ProgramNeed) -> ProgramNeed:
+    """Nobody has started it in time, so a later time by itself makes it no new load."""
+    if renewed.ready_by <= before.ready_by:
+        return renewed
+    late = {"ready_by": before.ready_by, "late_until": renewed.bound}
+    return renewed.model_copy(update=late)
+
+
 class Registry:
     """Returned objects are defensive copies; mutating them never changes registry state."""
 
@@ -404,11 +412,15 @@ class Registry:
         )
         for need in chain_order(late):
             first = current.get(need.after)
-            # Its own turn was late, or its washing is still to come and
-            # nobody asked for a particular deadline.
-            coming = first is not None and not first.is_over
-            if need.has_waited or (coming and "ready_by" not in need.said):
-                current[need.id] = self.at_its_turn(need, first, now)
+            # Its own turn was late, or nobody asked for a particular deadline; but not
+            # when the washing it waits for never comes.
+            lost = first and first.state in (State.CANCELLED, State.MISSED)
+            if need.has_waited or not lost and "ready_by" not in need.said:
+                renewed = self.at_its_turn(need, first, now)
+                if first is None and not need.has_waited:
+                    renewed = _is_late(renewed, need)
+                # it is missed all the same when its machine is gone, or after a day
+                current[need.id] = settle(renewed, now)
         return current.values()
 
     def _settled(self, now: datetime) -> list[ProgramNeed]:

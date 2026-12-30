@@ -10,6 +10,7 @@ export function carsView() {
   return [
     h("h1", {}, t("cars")),
     evcc?.problem && h("p", {}, h("strong.bad", {}, `⚠ ${t("evcc_refused")} `), technical("evcc-problem", evcc.problem)),
+    cars.length > 0 && evcc?.only_watches && !evcc.problem && h("p.quiet", {}, t("evcc_only_watches")),
     draft && form(),
     cars.length > 0 && h("div.cards", {}, ...cars.map(card)),
     !draft && h("div.row", {}, h("button", { id: "add-car", onclick: () => openForm() }, t("add_car"))),

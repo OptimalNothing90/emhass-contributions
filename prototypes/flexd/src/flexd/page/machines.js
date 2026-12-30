@@ -77,8 +77,12 @@ function seen(device, g) {
     h("button", { id: `${id}-forget`, type: "button", "aria-label": `${t("remove")}: ${g.id}`, onclick: () => press("DELETE", path, undefined, t("removed")) }, "✕"));
 }
 
+// "sat-sun 07:00" -> "sat-sun", "07:00"
+const readyBy = (finish) => [finish.slice(0, -6), finish.slice(-5)];
+const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const daysText = (days) => days.toLowerCase().replace(/[a-z]{3}/g, (d) => t("weekdays").split(" ")[DAYS.indexOf(d)] ?? d);
 const ruleText = (r) =>
-  t("rule", ...r.if_started_between, r.finish_by) + (r.not_before ? `, ${t("not_before")} ${r.not_before}` : "");
+  t("rule", ...r.if_started_between, daysText(r.finish_by)) + (r.not_before ? `, ${t("not_before")} ${r.not_before}` : "");
 
 // -- the form ----------------------------------------------------------------------------
 const edit = (device) => change(async () => {
@@ -108,7 +112,7 @@ const listed = () => (draft.typical ? types[draft.type].programs : draft.program
 const times = (d) => ({
   ownRules: Boolean(d.deadline_rules),
   rules: (d.deadline_rules ?? []).map((r) => ({
-    from: r.if_started_between[0], to: r.if_started_between[1], by: r.finish_by, opens: r.not_before ?? "" })),
+    from: r.if_started_between[0], to: r.if_started_between[1], days: readyBy(r.finish_by)[0], by: readyBy(r.finish_by)[1], opens: r.not_before ?? "" })),
   quiet: d.quiet.map((q) => ({ from: q.slice(0, 5), to: q.slice(6) })),
 });
 // all but the quick one (SMALL_LOADS in device_types.py), as long as nobody has said otherwise
@@ -184,9 +188,12 @@ const planned = (programs, { ownProgram, bound, check, more, time, drop }) => [
       check("own_rules", "ownRules"),
       draft.ownRules && [...draft.rules.map((r, i) => h("div.row", {},
         field(t("loaded_from"), time(r, "from", `r${i}-from`)), field(t("loaded_to"), time(r, "to", `r${i}-to`)),
-        field(t("ready_by"), time(r, "by", `r${i}-by`)), field(t("not_before"), time(r, "opens", `r${i}-opens`, { required: false })),
+        field(t("ready_by"), time(r, "by", `r${i}-by`)),
+        field(t("on_days"), h("select", { id: `r${i}-days`, onchange: (e) => { r.days = e.target.value; } },
+          ...[...new Set(["", "mon-fri", "sat-sun", r.days])].map((d) => h("option", { value: d, selected: d === r.days }, d ? daysText(d) : t("every_day"))))),
+        field(t("not_before"), time(r, "opens", `r${i}-opens`, { required: false })),
         drop(draft.rules, i, `r${i}-drop`))),
-        h("div.row", {}, more("add_rule", draft.rules, { from: "", to: "", by: "", opens: "" }))]),
+        h("div.row", {}, more("add_rule", draft.rules, { from: "", to: "", days: "", by: "", opens: "" }))]),
     h("fieldset", {}, h("legend", {}, t("timer")), h("p.quiet", {}, t("timer_why")),
       h("div.row", {}, field(t("timer"), h("select", { id: "delay", onchange: (e) => { draft.delay = e.target.value; draw(); } },
         ...["", "start-in", "ready-in", "clock", "none"].map((k) => h("option", { value: k, selected: k === draft.delay }, t(`timer_${k || "unknown"}`))))),
@@ -225,7 +232,7 @@ function save(event) {
     default_program: draft.usual && listed().includes(draft.usual) ? slug(draft.usual.id) : undefined,
     any_programs: draft.any ? [...draft.any.filter((p) => listed().includes(p)).map((p) => slug(p.id)), ...draft.learned] : undefined,
     deadline_rules: draft.ownRules
-      ? draft.rules.map((r) => ({ if_started_between: `${r.from}-${r.to}`, finish_by: r.by, ...(r.opens ? { not_before: r.opens } : {}) }))
+      ? draft.rules.map((r) => ({ if_started_between: `${r.from}-${r.to}`, finish_by: `${r.days} ${r.by}`.trim(), ...(r.opens ? { not_before: r.opens } : {}) }))
       : undefined,
     quiet: draft.quiet.map((q) => `${q.from}-${q.to}`),
   };

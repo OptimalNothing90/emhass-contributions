@@ -38,7 +38,13 @@ from flexd.device_types import (
     DeviceType,
 )
 from flexd.fixed_loads import check_complete, check_lists, log_defaults
-from flexd.localtime import minute_of_day, parse_presence, parse_window
+from flexd.localtime import (
+    minute_of_day,
+    parse_days,
+    parse_hhmm,
+    parse_presence,
+    parse_window,
+)
 from flexd.models import ID_PATTERN, MAX_POWER_W
 from flexd.needs import Program
 from flexd.words import Language
@@ -153,12 +159,19 @@ class DeadlineRule(BaseModel):
 
     if_started_between: tuple[str, str]  # may pass midnight
     not_before: str | None = None
+    # "06:30", or with the days on which it is to be ready, as in `at_home`: "sat-sun 07:00"
     finish_by: str
 
     @field_validator("if_started_between", mode="before")
     @classmethod
     def _parse_bracket(cls, v):
         return _span(v, whole_day=True)
+
+    @field_validator("finish_by")
+    @classmethod
+    def _parse_finish(cls, v):
+        parse_hhmm(parse_days(v)[1])
+        return v
 
 
 def _minutes(span: tuple[str, str]) -> set[int]:
@@ -168,9 +181,12 @@ def _minutes(span: tuple[str, str]) -> set[int]:
 
 
 def _no_bracket_overlap(rules: list[DeadlineRule]) -> list[DeadlineRule]:
-    seen: set[int] = set()
+    """One with days and one without may meet: the days count."""
+    seen: set[tuple[int, int | None]] = set()
     for rule in rules:
+        days, _ = parse_days(rule.finish_by)
         minutes = _minutes(rule.if_started_between)
+        minutes = {(m, day) for m in minutes for day in days or [None]}
         if seen & minutes:
             raise ValueError(
                 f"deadline_rules brackets overlap at {rule.if_started_between}"
@@ -367,7 +383,9 @@ class FlexdConfig(BaseModel):
     )
     mqtt: MqttConfig = MqttConfig()
     deadline_rules: Rules = setting(
-        HOUSE_RULES, "Ready by when, for machines without rules of their own"
+        HOUSE_RULES,
+        "Ready by when, for machines without rules of their own. `finish_by` may name the "
+        "days on which it holds, like `sat-sun 07:00`; a holiday is a Sunday",
     )
     min_saving: float = setting(
         0.02,

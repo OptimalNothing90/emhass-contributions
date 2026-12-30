@@ -169,7 +169,7 @@ def for_the_household(
         text = words("start_yourself", ", ".join(filter(None, what)))
         add(need, "start", since, times, text, "running", "cancel")
     for need in without_time:
-        latest = need.latest_start
+        latest = need.last_call
         text = words("no_time_while_there")
         if latest:
             text = words("no_time_while_there_latest", clock(latest))
