@@ -40,4 +40,4 @@ Settings that have no variable go into a file: put a [`flexd.yaml`](../flexd.yam
 
 **Update:** *Check for Updates* on the Docker page. **Back to a version:** put its number after the colon in *Repository*, for example `:0.9.0`. Read [what happens to the data](quickstart.md#what-happens-to-your-data) first.
 
-**Remove:** delete the container and its image, then the appdata folder if you want nothing to stay.
+**Remove:** give your automations their old address back. With MQTT and Home Assistant, delete the machines on flexd's page first, so that Home Assistant loses them too. Then delete the container and its image, and the appdata folder if you want nothing to stay.

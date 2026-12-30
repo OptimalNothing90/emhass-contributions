@@ -5,7 +5,7 @@
 #   - from then on:     gh variable set FLEXD_PUBLISH_IMAGE --body true
 #                       and every tag flexd-v* uploads by itself
 # Without the variable a tag does nothing here. A run by hand without "publish" builds both
-# images, starts them and throws them away.
+# images, starts them and throws them away. Only main and the tags flexd-v* can upload.
 name: flexd image
 
 on:
@@ -17,6 +17,10 @@ on:
         description: Upload to ghcr.io
         type: boolean
         default: false
+
+# one upload at a time, or an older one could take "latest" back
+concurrency:
+  group: flexd-image
 
 jobs:
   tests:
@@ -31,7 +35,7 @@ jobs:
       packages: write
     env:
       IMAGE: ghcr.io/optimalnothing90/flexd
-      PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+      PUBLISH: ${{ github.event_name == 'push' || (inputs.publish && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/flexd-v'))) }}
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@v4
@@ -48,8 +52,11 @@ jobs:
       - name: Build and start each architecture
         run: |
           for arch in amd64 arm64; do
-            docker buildx build --platform "linux/$arch" --load -t "flexd:$arch" prototypes/flexd
-            bash prototypes/flexd/tests/e2e/check_image.sh "flexd:$arch" "linux/$arch"
+            docker buildx build --platform "linux/$arch" --load --provenance=false -t "$IMAGE:$VERSION-$arch" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              prototypes/flexd
+            bash prototypes/flexd/tests/e2e/check_image.sh "$IMAGE:$VERSION-$arch" "linux/$arch"
           done
       - name: Sign in to ghcr.io
         if: env.PUBLISH == 'true'
@@ -58,11 +65,15 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Upload
+      - name: Upload the two images that were started, under one name
         if: env.PUBLISH == 'true'
         run: |
-          docker buildx build --platform linux/amd64,linux/arm64 --push \
-            -t "$IMAGE:$VERSION" -t "$IMAGE:${VERSION%.*}" -t "$IMAGE:latest" \
-            --label "org.opencontainers.image.version=$VERSION" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            prototypes/flexd
+          docker push "$IMAGE:$VERSION-amd64"
+          docker push "$IMAGE:$VERSION-arm64"
+          tags=(-t "$IMAGE:$VERSION")
+          # an old release run again must not take the moving names back
+          newest=$(git ls-remote --tags origin 'flexd-v*' | sed -n 's|.*refs/tags/flexd-v\([0-9.]*\)$|\1|p' | sort -V | tail -1)
+          if [ "$(printf '%s\n%s\n' "$newest" "$VERSION" | sort -V | tail -1)" = "$VERSION" ]; then
+            tags+=(-t "$IMAGE:${VERSION%.*}" -t "$IMAGE:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"

@@ -19,7 +19,7 @@ for f in docker-compose.yml flexd.yaml.example mosquitto/mosquitto.conf mosquitt
 done
 ```
 
-The image is `ghcr.io/optimalnothing90/flexd`; Docker downloads it when it first needs it. To build it yourself instead, see [below](#build-it-yourself).
+The image is `ghcr.io/optimalnothing90/flexd`; Docker downloads it when it first needs it. If Docker says it may not pull it, or you want to build it yourself, see [below](#build-it-yourself).
 
 ## 1. Try it
 
@@ -176,7 +176,8 @@ Home Assistant signs in as `client` with the second password. Check that the mac
 Read the [changelog](../CHANGELOG.md) first. In the `flexd` folder, keep a copy of what flexd knows, fetch the files and the image, and start again:
 
 ```bash
-docker compose cp flexd:/data ./flexd-data-before-update
+docker compose stop flexd
+docker compose cp flexd:/data ./flexd-data-$(date +%F-%H%M)
 ```
 
 Run the [download commands](#get-the-files) again from the folder above `flexd`. They replace `docker-compose.yml` and the broker's rules, never your `.env` or `flexd.yaml`.
@@ -210,13 +211,15 @@ FLEXD_VERSION=0.9.0
 docker compose up -d flexd
 ```
 
-Take the line out again to follow the newest one. Versions up to 0.8.0 have no image: `git clone` the repository, `git checkout flexd-v0.8.0`, then [build it](#build-it-yourself), in a folder with the same name so that the volumes are found.
+Take the line out again to follow the newest one. Versions up to 0.8.0 have no image. If you came from a clone, go back in that folder:
+`git checkout flexd-v0.8.0`, then `docker compose up -d --build flexd` (with the bundled EMHASS add `emhass`), and `git checkout main` when you move forward again.
 
-To put the copy of the data back, stop flexd first:
+To put a copy of the data back, with flexd stopped, and hand the files to the user flexd runs as:
 
 ```bash
 docker compose stop flexd
-docker compose cp ./flexd-data-before-update/. flexd:/data
+docker compose cp ./flexd-data-<date>/. flexd:/data
+docker compose run --rm --no-deps --user 0 flexd chown -R 1000:1000 /data
 docker compose start flexd
 ```
 
@@ -245,7 +248,7 @@ Look at the settings on EMHASS's page, and keep the file until they are right.
 ## Remove it
 
 1. Give your automations their old address back ([one address](one-address.md#how-to-go-back)), and switch off those that follow flexd.
-2. With Home Assistant over your own broker: set `mqtt: {discovery_prefix: ""}` in `flexd.yaml` and start flexd once more. It takes its machines out of Home Assistant.
+2. With Home Assistant over your own broker: take its machines out of Home Assistant first. Set `mqtt: {discovery_prefix: ""}` in `flexd.yaml` and start flexd once more. If you had a prefix of your own there, delete the machines on flexd's page instead, while it still runs.
 3. In the `flexd` folder:
 
 ```bash
@@ -255,9 +258,8 @@ docker compose --profile mqtt down
 Your data is still there, and `docker compose up -d` brings everything back. To delete it for good, machines, what flexd has learned and EMHASS's saved settings:
 
 ```bash
-docker compose --profile mqtt down -v
+docker compose --profile mqtt down -v --rmi all
 docker volume rm flexd_emhass-config
-docker image rm ghcr.io/optimalnothing90/flexd
 ```
 
 Then delete the folder. The demo has its own command, [above](#1-try-it).

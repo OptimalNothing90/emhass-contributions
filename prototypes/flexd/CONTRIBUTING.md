@@ -9,7 +9,8 @@ flexd is a small project with one maintainer. A report of what happened in a rea
 ```bash
 docker compose exec -T flexd python -c '
 import os, httpx, flexd
-auth = {"Authorization": "Bearer " + os.environ.get("FLEXD_API_TOKEN", "")}
+token = os.environ.get("FLEXD_API_TOKEN")
+auth = {"Authorization": "Bearer " + token} if token else {}
 get = lambda path: httpx.get("http://localhost:8321/api/v1/" + path, headers=auth).json()
 s = get("status")
 print("flexd", flexd.__version__, "| state", s["state"], "| EMHASS", s["emhass"], "| problem", (s["problem"] or {}).get("code"))
