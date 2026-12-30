@@ -28,7 +28,7 @@ The owner wants to publish flexd soon. Today somebody has to clone a repository 
 
 ### For the owner: how to publish
 
-1. `gh workflow run flexd-image.yml -f publish=true --repo OptimalNothing90/emhass-contributions` (tests, builds, starts both images, uploads them as `0.9.1`, `0.9` and `latest`).
+1. `gh workflow run flexd-image.yml -f publish=true --repo OptimalNothing90/emhass-contributions` (tests, builds, starts both images, uploads them as the version on `main`, at 0.9.3 `0.9.3`, `0.9` and `latest`).
 2. The first upload of a package is private. On GitHub, open the package `flexd` → *Package settings* → *Change visibility* → *Public*. Without this nobody else can download it.
 3. Check from a machine that is not signed in to ghcr.io: `docker pull ghcr.io/optimalnothing90/flexd:latest`.
 4. From then on, if tags shall upload by themselves: `gh variable set FLEXD_PUBLISH_IMAGE --body true`.

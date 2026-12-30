@@ -53,7 +53,7 @@ person), `parked`, `done`.
 | [C4](C4-two-calls-for-anything.md) | Two calls for any automation: ask, report a start (0.5.0) | this | C1 | none | done (2026-12-26, `5b6a39e`) |
 | [C2](C2-loxone-files.md) | A machine created in flexd is quick to have in Loxone (0.5.0) | this | C4 | owner | done (2026-12-27, `5016a0e`; imported into Loxone Config 17.2, the Miniserver reads) |
 | [B2](B2-page-says-what-it-knows.md) | The page says what flexd knows (0.5.1) | this | C2 | none | done (2026-12-26, `c5ecef2`) |
-| [C3](C3-one-plan-one-address.md) | One plan for the whole house, by changing one address (0.6.0) | this | B2 | owner | gate (code on main 2026-12-26, `d3b3c8b`; the owner puts the first real house behind it) |
+| [C3](C3-one-plan-one-address.md) | One plan for the whole house, by changing one address (0.6.0) | this | B2 | owner | done (2026-12-30; code `d3b3c8b`, the first real house runs behind it) |
 | [Q2](Q2-less-to-maintain.md) | Less to maintain (0.7.0) | this | C3 | none | done (2026-12-26, `2f3c137`) |
 | [B3](B3-late-is-better-than-tomorrow.md) | Late is better than tomorrow, and the weekend sleeps longer (0.8.1) | this | Q2 | none | done (2026-12-30, `6ae433e`) |
 | [E5](E5-evcc-only-watches.md) | evcc only watches, and flexd answers (0.8.1) | this | E4 | none | done (2026-12-30, `6ae433e`) |

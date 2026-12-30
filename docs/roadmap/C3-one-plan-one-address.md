@@ -75,6 +75,14 @@ A saved configuration with a heat pump (`thermal_config`), hot water, a car and 
 plan of the unchanged request, 66 had all needs in it and were in time; the automation waited 1.5 s at most. Failures as tests: EMHASS away, a wrong token, a request flexd cannot read, a body that is no JSON, a machine without a
 place, a full disk, a solve still under way, a step that ends meanwhile. Suite, compose run. Three rounds of review; the simulated day then found one more: evcc asking between two calls.
 
-**Not checked: a real house.** That is the owner's gate, and it does not hold the release.
+**A real house: since 2026-12-30**, first with 0.9.1, then with 0.9.3, in front of the EMHASS 0.21.0 that controls it.
+
+- The night before, a copy of EMHASS got the house's real request every 15 minutes, directly and through flexd. In 28 runs with nothing waiting EMHASS received the same request both times and the
+  cost was the same within a cent. Four plans put a hot water or battery step elsewhere: EMHASS solves to a gap of 1 %.
+- With a dishwasher and a washing machine waiting, a call took 15 s at most.
+- flexd was stopped for one call. The automation asked EMHASS itself, the house had its plan two seconds later, and the next call went through flexd again.
+- The automation changed one address and got a fallback. Publishing and reading the plan still go to EMHASS directly.
+
+Not seen yet in that house: a machine that waits while the live EMHASS plans, and a car.
 
 **Known and left**: numbers sent as text (`"48"`) are read by EMHASS and not by flexd. A request that has to wait until the next step has begun is sent on once, as it came, with lists that begin a step too early.
