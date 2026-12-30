@@ -992,3 +992,14 @@ def test_a_refusing_emhass_says_at_once_what_to_do(browser, tmp_path):  # noqa: 
         card(page, "Geschirrspüler").get_by_text(
             "Was nicht stimmt, steht oben."
         ).wait_for()
+
+
+def test_a_message_that_goes_moves_nothing(browser, tmp_path):  # noqa: F811
+    house = House(tmp_path, THREE)
+    with visit(browser, house, width=390) as page:
+        button = page.locator("#washer-loaded_take")
+        button.wait_for()
+        before = button.bounding_box()
+        page.evaluate("import('./page/page.js').then((m) => m.say('noted'))")
+        page.locator("#message").get_by_text("noted").wait_for()
+        assert button.bounding_box() == before
