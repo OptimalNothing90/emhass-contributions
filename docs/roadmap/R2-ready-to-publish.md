@@ -34,7 +34,7 @@ The owner wants to publish flexd soon. Today somebody has to clone a repository 
 4. From then on, if tags shall upload by themselves: `gh variable set FLEXD_PUBLISH_IMAGE --body true`.
 5. Then the texts in `.tmp/R2-post-*.md` (each says at its top what to check first), and `python board/2026-12-30-r2-ready-to-publish.py`.
 
-Steps 1 to 3 are done since 2026-12-30: 0.9.3 is on ghcr.io (run 52707603496), pulled for amd64 without signing in. Steps 4 and 5 are open.
+Steps 1 to 3 are done since 2026-12-30: 0.9.3 (run 52707603496) and 0.10.0 (run 52737705912) are on ghcr.io, pulled for amd64 without signing in. Steps 4 and 5 are open; the owner asked the first outside user for an opinion before the announcements.
 
 ### Decisions
 
