@@ -126,6 +126,15 @@ def card(page, name):
     return page.get_by_role("region", name=name)
 
 
+def unfold(scope):
+    """Opens *Something else* on every card in `scope`."""
+    closed = scope.locator('[id$="-other-open"]')
+    closed.first.wait_for()
+    for summary in closed.all():
+        if not summary.evaluate("s => s.parentElement.open"):
+            summary.click()
+
+
 def add_dishwasher(page, *, first=False):
     if first:
         page.get_by_role("button", name="Add the first machine").click()
@@ -139,10 +148,12 @@ def add_dishwasher(page, *, first=False):
 def load_and_run(page):
     page.get_by_role("link", name="Today").click()
     dishwasher = card(page, "Dishwasher")
+    unfold(dishwasher)
     dishwasher.get_by_role("button", name="Loaded, I choose the time").click()
     dishwasher.get_by_text("Best start").wait_for(timeout=20000)
     dishwasher.get_by_role("button", name="I have set the timer").click()
     dishwasher.get_by_text("time noted").wait_for()
+    unfold(dishwasher)
     dishwasher.get_by_role("button", name="It runs already, I started it").click()
     dishwasher.get_by_text("running").wait_for()
 
@@ -185,6 +196,7 @@ def test_a_token_for_changes_is_asked_for_when_it_is_needed(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)], api_token=TOKEN)
     with visit(browser, house) as page:
         washer = card(page, "washer")
+        unfold(washer)
         washer.get_by_role("button", name="Loaded, I choose the time").click()
         page.get_by_label("Token").fill(TOKEN)
         page.keyboard.press("Enter")
@@ -194,7 +206,10 @@ def test_a_token_for_changes_is_asked_for_when_it_is_needed(browser, tmp_path):
 def test_why_this_time(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)])
     with visit(browser, house) as page:
+        unfold(page)
         page.get_by_role("button", name="Loaded, I choose the time").click()
+        page.get_by_text("Best start").wait_for()
+        unfold(page)
         page.get_by_text("Why then?").click()
         page.get_by_role("row", name="Best time").get_by_text("0.11").wait_for()
         page.get_by_role("row", name="At once").get_by_text("0.44").wait_for()
@@ -209,6 +224,7 @@ def test_with_emhass_down(browser, tmp_path):
         add_dishwasher(page)
         page.get_by_role("link", name="Today").click()
         washer = card(page, "Dishwasher")
+        unfold(washer)
         washer.get_by_role("button", name="Loaded, I choose the time").click()
         # the last moment needs no EMHASS, and the household decides anyway
         washer.get_by_text("Latest start 14:00").wait_for()
@@ -216,6 +232,7 @@ def test_with_emhass_down(browser, tmp_path):
         washer.get_by_label("Start at").fill("10:30")
         washer.get_by_role("button", name="I have set the timer").click()
         washer.get_by_text("Start noted: 10:30").wait_for()
+        unfold(washer)
         washer.get_by_role("button", name="It runs already, I started it").click()
         washer.get_by_text("running").wait_for()
         page.get_by_role("link", name="Is it working?").click()
@@ -225,6 +242,7 @@ def test_with_emhass_down(browser, tmp_path):
 def test_the_card_says_how_long_and_until_when(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)])
     with visit(browser, house) as page:
+        unfold(page)
         page.get_by_role("button", name="Loaded, I choose the time").click()
         page.get_by_text("Best start 10:45").wait_for()
         page.get_by_text("Ready 12:45").wait_for()
@@ -238,7 +256,10 @@ def test_costs_with_and_without_own_sun(browser, tmp_path, sun):
         house.extra = {"pv_power_forecast": [0] * 96}
 
     with visit(browser, house) as page:
+        unfold(page)
         page.get_by_role("button", name="Loaded, I choose the time").click()
+        page.get_by_text("Best start").wait_for()
+        unfold(page)
         page.get_by_text("Why then?").click()
         page.get_by_role("row", name="Best time").wait_for()
         assert page.get_by_text("From surplus").count() == sun
@@ -249,8 +270,10 @@ def test_costs_with_and_without_own_sun(browser, tmp_path, sun):
 def test_costs_that_cannot_be_worked_out(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)])
     with visit(browser, house) as page:
+        unfold(page)
         page.get_by_role("button", name="Loaded, I choose the time").click()
         page.get_by_text("Best start").wait_for()
+        unfold(page)
         tries = []
 
         def busy(route):
@@ -273,11 +296,13 @@ def test_a_dryer_that_waits_for_the_washing(browser, tmp_path):
     house = House(tmp_path, [washer, device("dryer", ECO)])
     with visit(browser, house) as page:
         assert page.get_by_label("Loaded with what comes out of").count() == 0
+        unfold(card(page, "Washing"))
         card(page, "Washing").get_by_role(
             "button", name="Loaded, I choose the time"
         ).click()
         card(page, "Washing").get_by_text("Best start").wait_for()
         dryer = card(page, "dryer")
+        unfold(dryer)
         dryer.get_by_label("Loaded with what comes out of").select_option("Washing")
         dryer.get_by_label("Ready by").fill("21:00")
         dryer.get_by_role("button", name="Loaded, I choose the time").click()
@@ -393,7 +418,7 @@ def test_what_flexd_refuses_is_said_and_the_form_stays(browser, tmp_path):
 def test_by_keyboard_alone(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)])
     with visit(browser, house) as page:
-        page.get_by_role("button", name="Loaded, I choose the time").wait_for()
+        page.locator("#washer-other-open").wait_for()
 
         def tab_to(name):
             for _ in range(30):
@@ -402,6 +427,7 @@ def test_by_keyboard_alone(browser, tmp_path):
                     return page.keyboard.press("Enter")
             raise AssertionError(f"{name} cannot be reached")
 
+        tab_to("Something else")
         tab_to("Loaded, I choose the time")
         page.get_by_text("Best start").wait_for()
         tab_to("I have set the timer")
@@ -526,6 +552,7 @@ def test_the_usual_program_can_be_a_new_one(browser, tmp_path):
         assert house.actions.list_devices()[0]["default_program"] == "cake"
         # and what runs without having been announced is the program on the card
         page.get_by_role("link", name="Today").click()
+        unfold(page)
         page.get_by_label("Program").select_option("bread")
         page.get_by_role("button", name="It runs already, I started it").click()
         page.get_by_text("running").wait_for()
@@ -553,6 +580,7 @@ def test_an_old_suggestion_does_not_turn_into_now(browser, tmp_path, language):
     house = House(tmp_path, [device("washer", ECO)])
     german = language == "de"
     with visit(browser, house, language=language) as page:
+        unfold(page)
         page.locator("#washer-loaded").click()
         page.get_by_text("10:45").first.wait_for()
         page.clock.install()
@@ -578,6 +606,7 @@ def test_an_old_suggestion_does_not_turn_into_now(browser, tmp_path, language):
 def test_a_cancelled_login_does_nothing(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)], api_token=TOKEN)
     with visit(browser, house) as page:
+        unfold(page)
         page.get_by_role("button", name="Loaded, I choose the time").click()
         page.get_by_label("Token").fill(TOKEN)
         held = []
@@ -612,8 +641,10 @@ def test_it_keeps_up_and_leaves_a_field_alone(browser, tmp_path):
         refresh = "document.dispatchEvent(new Event('visibilitychange'))"
         page.evaluate(refresh)
         card(page, "washer").get_by_text("Best start").wait_for()
+        unfold(card(page, "dryer"))
         by = card(page, "dryer").get_by_label("Ready by")
         by.fill("19:45")
+        unfold(card(page, "washer"))
         card(page, "washer").get_by_role(
             "button", name="It runs already, I started it"
         ).click()
@@ -749,6 +780,7 @@ def test_a_house_with_machines_only_has_none_of_it(browser, tmp_path, language, 
         loaded = (
             "Beladen, Zeit wähle ich selbst" if german else "Loaded, I choose the time"
         )
+        unfold(page)
         page.get_by_role("button", name=loaded).click()
         page.get_by_text("Bester Start" if german else "Best start").wait_for()
         heads = page.get_by_role("heading").all_inner_texts()
@@ -848,6 +880,7 @@ def two_programs(path, now, **kw):
 def test_any_program(browser, tmp_path, language, any_program, best, other):
     house = two_programs(tmp_path, datetime(2026, 7, 6, 8, 0, tzinfo=TZ))
     with visit(browser, house, width=320, language=language) as page:
+        unfold(page)
         page.locator("#dishwasher-program").select_option(any_program)
         page.locator("#dishwasher-ready_by").fill("13:00")
         page.locator("#dishwasher-loaded").click()
@@ -866,6 +899,7 @@ def test_it_runs_with_the_program_that_was_shown(browser, tmp_path):
         schedule = house.planner.schedule  # flexd has planned again meanwhile
         (name,) = schedule.programs
         house.planner.schedule = replace(schedule, programs={name: "eco"})
+        unfold(page)
         page.get_by_role("button", name="It runs already, I started it").click()
         page.get_by_text("running").wait_for()
         assert house.view_of("dishwasher")["program"] == "classic"
@@ -1055,6 +1089,7 @@ def test_an_editor_can_be_used_again_when_the_network_is_back(browser, tmp_path)
 def test_a_change_that_nobody_answers_says_that_flexd_is_away(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO)])
     with visit(browser, house) as page:
+        unfold(page)
         page.locator("#washer-loaded").wait_for()
         page.route("**/api/**", lambda route: route.abort())
         page.locator("#washer-loaded").click()
@@ -1093,10 +1128,13 @@ def test_a_washing_day(browser, tmp_path, language, width):
     what = said("What is it", "Was ist es")
     with visit(browser, house, language=language, width=width) as page:
         first = card(page, "Washer")
+        unfold(first)
         first.get_by_role(
             "button",
             name=said("Loaded, I choose the time", "Beladen, Zeit wähle ich selbst"),
         ).click()
+        first.locator("#washer-take_time").wait_for()
+        unfold(first)
         for load in (MARKUP, "sports kit"):
             if not first.get_by_label(what).is_visible():
                 first.get_by_text(more).click()
@@ -1111,6 +1149,7 @@ def test_a_washing_day(browser, tmp_path, language, width):
         assert page.evaluate("document.documentElement.scrollWidth") <= width
         # the dryer takes over a load that is not washed yet
         second = card(page, "Dryer")
+        unfold(second)
         after = second.get_by_label(
             said("Loaded with what comes out of", "Wird beladen mit dem")
         )
@@ -1129,6 +1168,7 @@ def test_a_timer_is_cut_short_for_the_next_load(browser, tmp_path):
     with visit(browser, house) as page:
         washer = card(page, "Washing machine")
         assert washer.get_by_text("an earlier start is possible").count() == 0
+        unfold(washer)
         washer.get_by_text("One more load").click()
         washer.get_by_role("button", name="Add this load").click()
         washer.get_by_text("an earlier start is possible").wait_for()
@@ -1138,6 +1178,7 @@ def test_what_waiting_saves(browser, tmp_path):
     house = House(tmp_path, [{"type": "dishwasher"}], worth_waiting=0.05)
     with visit(browser, house) as page:
         dishwasher = card(page, "dishwasher")
+        unfold(dishwasher)
         dishwasher.get_by_role("button", name="Loaded, I choose the time").click()
         dishwasher.get_by_text(re.compile("Waiting saves about 0")).wait_for()
 
@@ -1152,6 +1193,7 @@ def test_wash_then_dry(browser, tmp_path, language, width):
     german = language == "de"
     with visit(browser, house, language=language, width=width) as page:
         first = card(page, "Washer")
+        unfold(first)
         first.locator("#washer-then").select_option(label="Dryer")
         first.locator("#washer-loaded_take").click()
         first.get_by_text(

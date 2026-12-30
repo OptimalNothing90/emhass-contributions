@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from tests.test_late_is_better import BY_SIX, DISHWASHER, WEEKEND, home, pressed, seen
-from tests.test_page import browser, visit  # noqa: F401
+from tests.test_page import browser, unfold, visit  # noqa: F401
 
 
 def test_the_page_says_that_it_is_late(browser, tmp_path):  # noqa: F811
@@ -35,6 +35,7 @@ def test_days_at_a_rule_on_the_page(browser, tmp_path):  # noqa: F811
 def test_the_page_sends_no_program_that_nobody_has_chosen(browser, tmp_path):  # noqa: F811
     house = home(tmp_path, "2026-07-10T01:30")
     with visit(browser, house, language="de") as page:
+        unfold(page)
         page.get_by_role("button", name="Beladen, Zeit wähle ich selbst").click()
         page.get_by_text("Am besten: auto").wait_for()
     assert not seen(house)[4]

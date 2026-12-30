@@ -368,8 +368,10 @@ export async function change(work, done, { undo = false } = {}) {
     if (press && view() !== "wall") say([done ?? t("noted"), " ", h("button", { id: "undo", onclick: () => change(() => api("POST", `undo/${press}`), t("undone")) }, t("undo"))], 60);
     else say(done ?? "");
     await load({ redraw: true });
-    // its card may have moved up or down: it stays in sight
-    if (from) main.querySelector(`[aria-labelledby="${from}"]`)?.scrollIntoView({ block: "nearest" });
+    // its card may have moved up or down: it stays in sight, and the keyboard stays in it
+    const at = from && main.querySelector(`[aria-labelledby="${from}"]`);
+    at?.scrollIntoView({ block: "nearest" });
+    if (at && !at.contains(document.activeElement)) at.querySelector("h2")?.focus({ preventScroll: true });
   } catch (error) {
     if (error instanceof LoggedOut) key ? isOver() : ask(() => change(work, done, { undo }));
     else if (error instanceof TypeError || error.name === "TimeoutError") await load();
@@ -512,6 +514,11 @@ function card(device) {
   const announce = (wishes) => press("POST", `devices/${device.id}/announce`, { source: "page", ...wishes });
   // nothing that ends a run stands beside something that is pressed every day
   const apart = (part) => h("div.row.apart", {}, button(part, "", report("cancel")));
+  // what is not needed every day waits behind this; for a machine that waits, gathered here
+  const other = (more, ...content) => h("details", { id: id("other"), "data-about": of, ...more },
+    h("summary", { id: id("other-open") }, t("otherwise")), ...content);
+  const behind = [];
+  const named = (p) => (device.programs.includes(p) ? called(p) : t("any_program"));
   const lines = [];
   // The sentence that says what somebody has to do here now: it and the name stand on
   // yellow, and the card comes first. An old picture never says so.
@@ -527,7 +534,7 @@ function card(device) {
   const form = (another) => {
     const part = (name) => id(another ? `next-${name}` : name);
     const program = h("select", { id: part("program"), "data-of": of }, ...device.choices.map((p) =>
-      h("option", { value: p, selected: p === device.next_program }, device.programs.includes(p) ? called(p) : t("any_program"))));
+      h("option", { value: p, selected: p === device.next_program }, named(p))));
     const by = h("input", { id: part("ready_by"), type: "time", "data-of": of });
     const what = h("input", { id: part("load"), maxlength: 60, "data-of": of });
     // the dryer waits for the washing
@@ -538,7 +545,10 @@ function card(device) {
     const after = h("select", { id: part("after"), "data-of": of }, h("option", { value: "" }, t("nothing")),
       ...loads.map(([value, name]) => h("option", { value }, name)));
     const loaded = (more) => {
-      if (!by.value && !device.usual_ready_by) return by.focus();
+      if (!by.value && !device.usual_ready_by) {
+        by.closest("details").open = true;
+        return by.focus();
+      }
       const wanted = typed[after.id]?.value;
       if (wanted && after.value !== wanted) { // that load is done or has been cancelled meanwhile
         delete typed[after.id];
@@ -550,7 +560,14 @@ function card(device) {
       announce({ program: program.value === device.next_program ? null : program.value, ready_by: by.value || null, after: after.value || null, then: then.value || null, ...more,
         ...(another ? { another, load: what.value.trim() || null } : {}) });
     };
-    return [program, loaded, h("div.row", {}, field(t("program"), program), another && field(t("load_name"), what),
+    // folded away again, what was chosen is forgotten: the line says what a press sends
+    const forget = () => {
+      const chosen = [program, by, then, after].filter((input) => typed[input.id]);
+      if (!chosen.length) return;
+      for (const input of chosen) delete typed[input.id];
+      draw();
+    };
+    return [program, loaded, forget, h("div.row", {}, field(t("program"), program), another && field(t("load_name"), what),
       field(device.usual_ready_by ? t("ready_by_rule", when(device.usual_ready_by)) : t("ready_by_needed"), by), dryers.length > 0 && field(t("then"), then), (device.definition.type ?? "dryer") === "dryer" && (loads.length > 0 || typed[after.id]) && field(t("after"), after))];
   };
 
@@ -613,18 +630,21 @@ function card(device) {
         latest && h("p.quiet", {}, `${need.programs.length ? t("latest_of", called(need.program), when(latest)) : t("latest_start", when(latest))} (${distance(latest)})`,
           need.ready_by && `, ${t("to_be_ready", when(need.ready_by))}`, next && need.latest_for_next && `, ${t("latest_chain", nameOf(next.id))}`),
         need.just_turned && h("div.row", {}, button("is_in", ".main", report("loaded", { source: "page" }))),
-        takeIt, h("div.row", {}, itRuns(), !need.urgent && at && !soon && button("urgent", "", report("first"))),
+        takeIt,
       );
+      behind.push(h("div.row", {}, itRuns(), !need.urgent && at && !soon && button("urgent", "", report("first"))));
     } else if (need.state === "set") {
+      const isNow = isDue(need.start_at) || need.execution_unknown; // then "it runs" is what is to say
       lines.push(
         // a timer starts the machine by itself; by hand somebody has to, as the wall says
         turn(h("p.big", {}, loud(t("starts", when(need.start_at)))), device.definition.delay === "none" && isDue(need.start_at) && !need.waits_for),
         // whoever has set the time has set the machine
         h("p", {}, need.execution_unknown ? t("probably") : need.take && need.to_set && !gone ? atMachine(need.to_set) : distance(need.start_at)),
         need.better_now && h("p", {}, h("strong", {}, t("better_now"))),
-        ready(need), h("div.row", {}, itRuns(isDue(need.start_at) ? ".main" : ""), need.take && !need.urgent && minutesTo(need.start_at) > 1 && button("urgent", "", report("first"))),
-        !need.execution_unknown && h("details", { id: id("another_time"), "data-about": of }, h("summary", { id: id("another_time-open") }, t("another_time")), takeIt),
+        ready(need), isNow && h("div.row", {}, itRuns(".main")),
       );
+      behind.push(h("div.row", {}, !isNow && itRuns(), need.take && !need.urgent && minutesTo(need.start_at) > 1 && button("urgent", "", report("first"))),
+        !need.execution_unknown && h("details", { id: id("another_time"), "data-about": of }, h("summary", { id: id("another_time-open") }, t("another_time")), takeIt));
     } else {
       lines.push(...running(need, device.asks));
       if (!device.watch_only) lines.push(ready(need), h("div.row", {}, button("finished", ".main", report("done"))));
@@ -632,13 +652,12 @@ function card(device) {
     if (!device.watch_only) lines.push(
       h("p.quiet", {}, `${t("program")}: ${called(need.requirement.program)}, ${span(need.requirement.duration_min)}`,
         need.requirement.origin === "typical" && !need.seen && `. ${t("is_typical")}`),
-      isHouse() && need.start_at && need.state !== "running" && why(device, need),
     );
   } else if (device.watch_only) {
     lines.push(h("p", {}, need?.ended_at ? need.state === "done" ? t("was_ready", when(need.ended_at)) : ending({ ready_at: need.ended_at, is_typical: true }) : t("watching")));
   } else {
     if (doubt && !isInside) lines.push(turn(h("p.big", {}, loud(doubt[0]))), h("div.row", {}, button("yes_finished", "", report("done")), doubt[1]));
-    const [program, loaded, fields] = form(false), isMissed = need?.state === "missed";
+    const [program, loaded, forget, fields] = form(false), isMissed = need?.state === "missed", usual = device.usual_ready_by;
     lines.push(
       (doubt || full) && h("h3", {}, t("next_load")),
       isMissed && turn(h("p", {}, t("missed_text", when(need.ready_by), when(need.latest_start), called(need.program)))),
@@ -646,27 +665,36 @@ function card(device) {
         h("button", { id: id(`with-${p.program}`),
           onclick: () => announce({ program: p.program, ready_by: need.ready_by, not_before: need.not_before, after: need.after }) },
           t("with_program", called(p.program), when(p.latest_start))))),
-      fields,
-      h("div.row", {}, button("loaded_take", doubt ? "" : ".main", () => loaded({ take: true }), t(isMissed ? "again_take" : "loaded_take")),
-        button("loaded", "", () => loaded(), t(isMissed ? "again_loaded" : "loaded")),
-        // another load than the one before, which flexd only guesses about
-        button("it_runs", "", () => (doubt ? post(device.id, "running", { source: "page", which: "new", program: program.value === "any" ? device.next_program : program.value })
-          : report("running", { source: "page", program: program.value === "any" ? null : program.value }))())),
+      // the usual load is one line and one press
+      usual && h("p", {}, loud(`${t("program")}: ${named(device.next_program)} · ${t("ready_by")} ${when(usual)}`)),
+      h("div.row.load", {},
+        // without a usual time somebody has to say one
+        other({ open: !usual, ontoggle: (e) => e.target.open || forget() }, fields,
+          h("div.row", {}, button("loaded", "", () => loaded(), t(isMissed ? "again_loaded" : "loaded")),
+            // another load than the one before, which flexd only guesses about
+            button("it_runs", "", () => (doubt ? post(device.id, "running", { source: "page", which: "new", program: program.value === "any" ? device.next_program : program.value })
+              : report("running", { source: "page", program: program.value === "any" ? null : program.value }))()))),
+        // under a full machine, taking out comes first
+        button("loaded_take", doubt || full ? "" : ".main", () => loaded({ take: true }), t(isMissed ? "again_take" : "loaded_take"))),
       // it is in the way of the next one until somebody decides
       isMissed && h("div.row.apart", {}, button("cancel_load", "", post(need.id, "cancel"))),
     );
   }
-  lines.push(question(device), onTrial(device));
   const queued = need?.state === "queued" ? [need, ...device.queue] : device.queue;
-  if (queued.length) lines.push(h("h3", {}, t("queue")), h("ol.queue", {}, ...queued.map((n, i) => waiting(n, live || i > 0, need?.state === "running"))));
+  let another = null;
   if (!device.watch_only && (live || queued.length || need?.state === "missed")) {
-    const [, add, fields] = form(true);
-    lines.push(h("details", { id: id("another"), "data-about": "another" }, h("summary", { id: id("another-open") }, t("another")),
-      fields, h("div.row", {}, button("add_load", ".main", () => add()))));
+    const [, add, , fields] = form(true);
+    another = h("details", { id: id("another"), "data-about": "another" }, h("summary", { id: id("another-open") }, t("another")),
+      fields, h("div.row", {}, button("add_load", ".main", () => add())));
   }
+  const isWaiting = live && need.state !== "running" && !device.watch_only;
+  if (isWaiting) lines.push(other({}, ...behind, isHouse() && need.start_at && why(device, need), another));
+  lines.push(question(device), onTrial(device));
+  if (queued.length) lines.push(h("h3", {}, t("queue")), h("ol.queue", {}, ...queued.map((n, i) => waiting(n, live || i > 0, need?.state === "running"))));
+  if (!isWaiting) lines.push(another);
   if (live && !device.watch_only) lines.push(apart(need.state === "running" ? "wrong_report" : "cancel_load"));
   return h(isMyTurn ? "section.card.due" : "section.card", { "aria-labelledby": id("name") },
-    h("div.head", {}, h("h2", { id: id("name") }, nameOf(device.id), need?.load && live ? `: ${need.load}` : ""),
+    h("div.head", {}, h("h2", { id: id("name"), tabindex: -1 }, nameOf(device.id), need?.load && live ? `: ${need.load}` : ""),
       h("span.tag", {}, t(need?.state ?? "none"))), ...lines);
 }
 

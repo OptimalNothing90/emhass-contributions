@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from flexd.errors import Conflict
 from flexd.words import TEXT
 from tests.house import ECO, SEVEN, House, device
-from tests.test_page import browser, card, visit  # noqa: F401 - a fixture
+from tests.test_page import browser, card, unfold, visit  # noqa: F401 - a fixture
 from tests.test_views import planned
 
 WASHER = {"type": "washing-machine", "id": "washer"}
@@ -52,6 +52,7 @@ def test_the_next_load_that_was_started_is_another_run(browser, tmp_path):  # no
     house.actions.running("m", source="page")
     house.now += timedelta(hours=3)
     with visit(browser, house) as page:
+        unfold(page)
         page.get_by_role("button", name="It runs already, I started it").click()
         page.get_by_text("Runs since 10:00").wait_for()
     first, second = house.registry.program_needs(house.now)
@@ -91,6 +92,7 @@ def test_the_next_load_leaves_one_that_nobody_has_confirmed(browser, tmp_path): 
     house.report("set", "m", start="08:00")
     house.now += timedelta(hours=4)
     with visit(browser, house) as page:
+        unfold(page)
         page.get_by_role("button", name="It runs already, I started it").click()
         page.get_by_text("Runs since 11:00").wait_for()
     first, second = house.registry.program_needs(house.now)
@@ -353,6 +355,7 @@ def test_money_has_its_currency_when_flexd_knows_it(browser, tmp_path):  # noqa:
         house.announce("m")
         planned(house)
         with visit(browser, house) as page:
+            unfold(page)
             page.locator("#m-why-open").click()
             row = page.get_by_role("row", name="Best time")
             assert row.locator("td").nth(1).inner_text().startswith(shown)

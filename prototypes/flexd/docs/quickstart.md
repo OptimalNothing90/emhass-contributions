@@ -31,7 +31,7 @@ docker compose -p flexd-demo -f docker-compose.demo.yml up -d
 
 1. Open [Today](http://localhost:8322/). If the page is still starting, give EMHASS a minute.
    Under **House** you should see the plan for a simulated car, solar panels and a battery. The clock is Berlin time.
-2. On **Today**, select **flexd chooses the program** for the dishwasher. Leave **Ready by** empty.
+2. On **Today**, open **Something else** at the dishwasher and select **flexd chooses the program**. Leave **Ready by** empty.
    Press **Loaded, I choose the time**. No appliance is connected.
 3. Look for a program and a best start. **Why then?** compares it with starting now. Starting now can win.
    Press **Cancel this load** to try again.
@@ -127,7 +127,7 @@ Open [flexd](http://localhost:8321/) and check **Is it working?**. Fix any warni
 
 1. On **Today**, press **Add the first machine**. Start with one dishwasher.
    Give it a name, compare program durations with the machine and save. Return to **Today**. Machines you put in `flexd.yaml` can only be changed there.
-2. With the dishwasher loaded, select a program. Set **Ready by** far enough ahead for it to finish, for example eight hours from now.
+2. With the dishwasher loaded, open **Something else** and select a program. Set **Ready by** far enough ahead for it to finish, for example eight hours from now.
    Press **Loaded, I choose the time**. Look for a start, a finish and a new plan under **Is it working?**.
 3. You set the timer at the machine. Only then press **I have set the timer**. If you started it yourself, report that instead.
    Cancelling in flexd never cancels a real timer.

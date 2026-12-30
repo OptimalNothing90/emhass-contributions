@@ -18,7 +18,7 @@ from flexd.transports.mcp_server import PRESS
 from tests.house import ECO, SEVEN, House, device, served
 from tests.test_meter_defects import feed
 from tests.test_metering import play
-from tests.test_page import TOKEN, browser, card, client, visit  # noqa: F401
+from tests.test_page import TOKEN, browser, card, unfold, client, visit  # noqa: F401
 
 WASHER = {"type": "washing-machine", "id": "washer"}
 DRYER = {"type": "dryer", "id": "dryer"}
@@ -744,6 +744,7 @@ def test_a_link_that_comes_after_the_logout(browser, tmp_path):  # noqa: F811
 def test_undo_does_not_come_along_to_the_wall(browser, tmp_path):  # noqa: F811
     house = House(tmp_path, [WASHER])
     with visit(browser, house) as page:
+        unfold(page)
         page.locator("#washer-loaded").click()
         page.locator("#undo").wait_for()
         page.evaluate("location.hash = 'wall'")
@@ -755,11 +756,12 @@ def test_a_washing_that_was_called_off_while_it_was_chosen(browser, tmp_path):  
     house = House(tmp_path, [WASHER, DRYER])
     house.actions.announce("washer", source="page")
     with visit(browser, house) as page:
+        unfold(page)
         page.locator("#dryer-after").select_option(house.view_of("washer")["id"])
         house.actions.cancel("washer")
         page.evaluate("document.activeElement.blur()")
         page.evaluate("import('./page/page.js').then((m) => m.load())")
-        page.locator("#washer-loaded").wait_for()
+        page.locator("#washer-loaded_take").wait_for()
         page.locator("#dryer-loaded").click()
         page.get_by_text("The other machine has changed").wait_for()
         assert house.view_of("dryer") is None
@@ -793,6 +795,7 @@ def test_the_family_view(browser, tmp_path, width):  # noqa: F811
     key = key_of(house, "family")["key"]
     with visit(browser, house, language="de", width=width, at=f"#key={key}") as page:
         washer = card(page, "Waschmaschine")
+        unfold(washer)
         washer.get_by_role("button", name="Beladen, Zeit wähle ich selbst").click()
         washer.get_by_text("Bester Start").wait_for()
         # neither prices nor settings
@@ -851,6 +854,7 @@ def test_no_english_on_the_german_page(browser, tmp_path):  # noqa: F811
         with visit(browser, house, language="de", at=f"#key={key}") as page:
             page.get_by_text("Bevor du selbst startest").first.wait_for()
             assert not page.get_by_text(reason).first.is_visible()
+            unfold(page)
             page.locator("#washer-loaded").click()
             page.get_by_text("Das geht im Moment nicht").wait_for()
             assert not page.get_by_text("max_demands").first.is_visible()
@@ -896,6 +900,7 @@ def test_a_long_name_stays_on_the_screen(browser, tmp_path, view):  # noqa: F811
 def test_the_focus_on_undo_is_seen(browser, tmp_path):  # noqa: F811
     house = House(tmp_path, [WASHER])
     with visit(browser, house) as page:
+        unfold(page)
         page.locator("#washer-it_runs").press("Enter")
         page.locator("#undo").focus()
         ring, ground = page.evaluate(
@@ -903,3 +908,68 @@ def test_the_focus_on_undo_is_seen(browser, tmp_path):  # noqa: F811
                 getComputedStyle(document.getElementById("message")).backgroundColor]"""
         )
         assert ring != ground
+
+
+THREE = [{"type": "dishwasher"}, WASHER, DRYER]
+
+
+def buttons(scope):
+    return [b.inner_text() for b in scope.locator("button").all() if b.is_visible()]
+
+
+def test_three_idle_machines_fit_on_a_phone(browser, tmp_path):  # noqa: F811
+    """The usual load is one line and one press; the rest is behind *Something else*."""
+    with visit(browser, House(tmp_path, THREE), width=390) as page:
+        page.set_viewport_size({"width": 390, "height": 664})  # Safari's bars off
+        washer = card(page, "Washing machine")
+        washer.get_by_text("Program: eco · Ready by").wait_for()
+        for name in ("Dishwasher", "Washing machine", "Dryer"):
+            assert buttons(card(page, name)) == ["Loaded, use flexd's time"]
+            box = card(page, name).bounding_box()
+            assert box["y"] + box["height"] <= 664, name
+        washer.locator("summary").click()
+        washer.get_by_role("button", name="It runs already, I started it").click()
+        washer.get_by_text("Runs since").wait_for()
+
+
+def test_what_was_chosen_and_folded_away_is_forgotten(browser, tmp_path):  # noqa: F811
+    house = House(tmp_path, THREE)
+    with visit(browser, house) as page:
+        washer = card(page, "Washing machine")
+        washer.locator("summary").click()
+        washer.get_by_label("Program").select_option("quick")
+        washer.locator("summary").click()
+        washer.locator("summary").click()
+        assert washer.get_by_label("Program").input_value() == "eco"
+
+
+def test_a_machine_that_waits_shows_one_thing_to_do(browser, tmp_path):  # noqa: F811
+    house = House(tmp_path, THREE)
+    house.announce("dishwasher")
+    planned(house)
+    with visit(browser, house, width=390) as page:
+        dishes = card(page, "Dishwasher")
+        dishes.locator("#dishwasher-take_time").wait_for()
+        assert buttons(dishes) == ["I have set the timer", "Cancel this load"]
+        dishes.locator("#dishwasher-other-open").click()
+        assert "It runs already, I started it" in buttons(dishes)
+
+
+def test_under_a_full_machine_taking_out_comes_first(browser, tmp_path):  # noqa: F811
+    house = House(tmp_path, [WASHER | {"attended": "end"}])
+    house.actions.running("washer", source="page")
+    house.actions.done("washer")
+    with visit(browser, house, width=390) as page:
+        washer = card(page, "Washing machine")
+        washer.locator("#washer-taken_out").wait_for()
+        assert washer.locator("button.main").all_inner_texts() == ["Taken out"]
+
+
+def test_the_keyboard_stays_at_the_card(browser, tmp_path):  # noqa: F811
+    """The button that was pressed is gone afterwards."""
+    with visit(browser, House(tmp_path, THREE)) as page:
+        washer = card(page, "Washing machine")
+        washer.locator("summary").press("Enter")
+        washer.locator("#washer-it_runs").press("Enter")
+        washer.get_by_text("Runs since").wait_for()
+        page.wait_for_function("document.activeElement.id === 'washer-name'")

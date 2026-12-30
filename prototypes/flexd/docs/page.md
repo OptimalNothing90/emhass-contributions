@@ -24,23 +24,27 @@ Where it is **your turn** the name stands on yellow, and that machine comes firs
 set, a start by hand that is due, a load whose turn has come, a run flexd cannot account for, a load that is too late. Then come the machines with a time or running,
 and last those with nothing to do. Times are the large figures.
 
-1. Load the machine and press **Loaded, I choose the time**. The program and the time by which it has to be ready can be changed
-   first.
+A machine with nothing to do shows the program and the time it takes when nobody says another, and one button. Everything
+else is behind **Something else**: the program, the time, the dryer afterwards, choosing the start yourself, and **It runs
+already, I started it**. A machine that waits keeps one thing to do in sight in the same way.
+
+1. Load the machine. To choose the start yourself, open **Something else**, change the program or the time by which it has to
+   be ready if you like, and press **Loaded, I choose the time**.
    With **flexd chooses the program** it picks that as well, among those that suit a full load, and says it first: "Best: classic
    11:00". Choose it at the machine. Which programs may be used is a setting of the machine.
-2. After some seconds there is a best start, and the delay to set on the machine. **Why then?** compares what a run
+2. After some seconds there is a best start, and the delay to set on the machine. **Why then?**, also under **Something else**, compares what a run
    costs then, at once and at the last moment. When it is too late for a program, the card offers those that still fit.
 3. Set the machine and press **I have set the timer**. With another time in the field, that one counts, and flexd plans the
    other machines around it.
-4. **It runs already, I started it** and **It is finished** are optional. They make the plan for the other machines better.
+4. **It runs already, I started it** (under **Something else** until the start is due) and **It is finished** are optional. They make the plan for the other machines better.
 
-**In one press: "Loaded, use flexd's time".** flexd notes the first time it finds, and the card says what to set at the machine, for example "Set its timer now:
+**In one press: "Loaded, use flexd's time".** This is the button in sight. flexd notes the first time it finds, and the card says what to set at the machine, for example "Set its timer now:
 ready in 7 h", when you have chosen its kind of timer under Machines. "Then into the dryer" plans the dryer with it.
 
 When washing is done, its card says so until somebody presses **Taken out**, **Moved over, I have started Dryer**, or the same with **and the next load is in**.
 **Today is different** at the bottom has quiet for longer, nobody home and holidays, each with an end ([what they do](devices.md#when-today-is-different)).
 
-**One more load** adds the next one while the machine is taken, with a name if you like ("sports kit"). The loads that wait stand
+**One more load**, under **Something else** while the machine waits, adds the next one while the machine is taken, with a name if you like ("sports kit"). The loads that wait stand
 below, each with about when it can start. **Move to the front** moves it to the front. While another load waits, flexd does not wait for a
 cheap hour, and says so when the machine's timer is set already. Else the card says what waiting saves
 ([when it is worth it](devices.md#waiting-has-to-be-worth-it)).

@@ -95,6 +95,11 @@ p { margin: .3rem 0; }
 .card .row > button { flex: 1 1 auto; }
 .card .queue .row > button { flex: 0 1 auto; }
 .card .row > .main { flex-basis: 100%; }
+/* the usual load: one press, with the way to something else beside it until that is opened */
+.card .row.load > button { flex: 1 1 0; }
+.load { align-items: center; }
+.load > details:not([open]) { order: 1; }
+.load > details[open] { flex-basis: 100%; }
 button, input, select, textarea { font: inherit; font-size: 1rem; color: inherit; min-height: var(--tap); max-width: 100%;
   border: 1.5px solid var(--quiet-ink); border-radius: var(--radius); background: var(--surface); padding: .4rem .8rem; }
 button { cursor: pointer; background: transparent; }
