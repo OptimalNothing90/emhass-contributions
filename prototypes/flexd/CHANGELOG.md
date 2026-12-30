@@ -9,6 +9,17 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.8.1 (2026-12-30)
+
+- **Late is better than tomorrow.** When only the rule of the house sets the time and the usual program does not fit any more, flexd takes a shorter one that it may choose. When none fits, it says "start now" with the one
+  that is ready first, and that it will be later than usual. Before, such a load was "too late" and waited for somebody to announce it again. The same goes for a load that nobody has started in time, for a day.
+- A `ready_by` or a program that somebody has said stays, and so do quiet hours, a dryer at night, `at_home` and power limits.
+- **A rule can name days**: `finish_by: "sat-sun 07:00"`, on the page beside the time. They are those on which it is to be ready; a holiday is a Sunday.
+- **evcc may only watch.** With *Automatic control* off, flexd answers although evcc could command the house battery; before, it refused every request. `only_watches` in `GET /api/v1/evcc`, and a line on the page. With it on,
+  flexd refuses as before ([guide](docs/evcc.md)).
+- `latest_start` is empty for a load that is late, and `misses_ready_by` is true before it starts. **Import the files for Home Assistant and Node-RED again**: the old ones expect a latest start.
+- Going back to 0.8.0 forgets a load that is late at that moment; announce it again. Rules with days have to be taken out first.
+
 ## 0.8.0 (2026-12-27)
 
 For whoever sees flexd for the first time.

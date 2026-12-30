@@ -165,8 +165,11 @@ def test_the_need_keeps_the_program_it_was_announced_with(home):
         ({"ready_by": "2026-07-06T15:00:00"}, ValueError, "no timezone"),
         ({"ready_by": "2026-08-06T15:00:00Z"}, ValueError, "7 days"),
         ({"ready_by": "0001-01-01T00:00:00+01:00"}, ValueError, "out of range"),
-        ({"not_before": "13:30"}, ValueError, "does not fit between"),
-        ({"not_before": "16:00"}, ValueError, "does not fit between"),
+        (
+            {"not_before": "13:30", "ready_by": "15:00"},
+            ValueError,
+            "does not fit between",
+        ),
     ],
 )
 def test_announcements_that_cannot_be_kept_are_refused(home, request_, error, words):
@@ -282,7 +285,7 @@ def test_rules_around_bracket_edges():
 
 
 def test_missed_between_two_cycles_and_while_flexd_is_down(home):
-    home.announce()  # due 15:00, two hours: 13:00 is the last start
+    home.announce(ready_by="15:00")  # two hours: 13:00 is the last start
     assert home.at(13).view()["state"] == "open"
     home.now += timedelta(minutes=1, seconds=1)
     view = home.view()  # no cycle, no EMHASS
@@ -296,9 +299,9 @@ def test_missed_between_two_cycles_and_while_flexd_is_down(home):
 
 def test_too_late_when_announced(home):
     """05:00 for 06:30 with a two hour program: said at once, and said once."""
-    need = home.at(5).announce()
+    need = home.at(5).announce(ready_by="06:30")
     assert need.state is State.MISSED
-    assert home.announce().id == need.id
+    assert home.announce(ready_by="06:30").id == need.id
     assert home.running().id == need.id  # started anyway
     assert home.view()["misses_ready_by"] is True
 
@@ -374,7 +377,7 @@ def test_a_report_from_an_earlier_run_does_not_end_this_one(home):
 
 
 def test_a_device_never_has_two_live_needs(home):
-    old = home.announce()
+    old = home.announce(ready_by="15:00")
     home.at(16)
     new = home.announce()
     assert old.id != new.id

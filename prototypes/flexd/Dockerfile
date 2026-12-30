@@ -1,7 +1,13 @@
 FROM python:3.12-slim
-RUN useradd --create-home flexd
+# the source label ties the image at ghcr.io to this repository
+LABEL org.opencontainers.image.source="https://github.com/OptimalNothing90/emhass-contributions" \
+      org.opencontainers.image.title="flexd" \
+      org.opencontainers.image.description="Says when each waiting thing in a house should run, planned by EMHASS" \
+      org.opencontainers.image.licenses="MIT"
+# a fixed number: what flexd wrote in /data stays its own after an update
+RUN useradd --create-home --uid 1000 flexd
 WORKDIR /app
-COPY pyproject.toml ./
+COPY pyproject.toml LICENSE ./
 COPY src ./src
 RUN pip install --no-cache-dir .
 # /data is where flexd persists its registry/ledger/plan state (FLEXD_DATA_DIR,

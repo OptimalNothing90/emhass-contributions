@@ -53,8 +53,8 @@ EVCC_SLOT = timedelta(seconds=EVCC_SLOT_S)
 DEMAND_TTL = timedelta(minutes=20)
 PRICE_SLACK = 0.02
 COMMANDED = (
-    "evcc can command the house battery {}; EMHASS is its only controller. Use a "
-    "battery meter without batterymode in evcc"
+    "evcc can command the house battery {}; EMHASS is its only controller. Switch evcc's "
+    "automatic control off, or use a battery meter without batterymode in evcc"
 )
 # a car whose missing energy moves by more than its charging explains has a new task
 ENERGY_SLACK_WH = 500.0
@@ -269,6 +269,17 @@ class EvccState:
         is_one = isinstance(found, str) and re.fullmatch(r"[A-Z]{3}", found)
         return found if is_one else None
 
+    @property
+    def only_watches(self) -> bool:
+        """evcc says that it follows no optimizer, and that it leaves the house battery alone.
+        What it does not say counts as no: a second controller is worse than no answer."""
+        said = self.last if isinstance(self.last, dict) else {}
+        rules = "batteryGridChargeActive", "batteryGridDischargeActive"
+        is_alone = said.get("batteryMode") in ("unknown", "normal")
+        is_alone &= not any(said.get(rule) for rule in rules)
+        has_battery = bool(said.get("battery"))
+        return said.get("optimizerAutomatic") == "off" and (is_alone or not has_battery)
+
     async def _read(self, url: str) -> dict:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{url}/api/state")
@@ -289,7 +300,7 @@ class EvccState:
             why = None if devices else "it names none"
         except (httpx.HTTPError, ValueError, AttributeError, TypeError) as exc:
             controlled, why = [], type(exc).__name__
-        if controlled:
+        if controlled and not self.only_watches:
             return COMMANDED.format(", ".join(controlled))
         if why and has_battery:
             return (
@@ -460,7 +471,9 @@ class EvccOptimizer:
     async def _answer(self, req: OptimizationInput, caller: str, now: datetime) -> dict:
         houses = [b for b in req.batteries if b.is_house]
         refusal = await self._evcc.refusal(caller, bool(houses))
-        if any(b.charge_from_grid or b.discharge_to_grid for b in houses):
+        self.status["only_watches"] = watches = self._evcc.only_watches
+        commands = any(b.charge_from_grid or b.discharge_to_grid for b in houses)
+        if commands and not (refusal or watches):
             refusal = COMMANDED.format("in this request")
         edges = slot_edges(req.time_series.dt, now)
         cars = {
@@ -625,6 +638,8 @@ class EvccOptimizer:
         return {
             "last_request": at and self._actions.devices.iso(at),
             "problem": self.status.get("problem") if asks else None,
+            # it charges by its own plan, whatever flexd answers
+            "only_watches": asks and self.status.get("only_watches", False),
             "page": self._evcc.page,
             "currency": self._evcc.currency,
         }

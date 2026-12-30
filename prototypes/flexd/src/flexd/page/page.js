@@ -546,7 +546,8 @@ function card(device) {
         return say(t("after_gone"));
       }
       for (const input of [program, by, what, after, then]) delete typed[input.id];
-      announce({ program: program.value, ready_by: by.value || null, after: after.value || null, then: then.value || null, ...more,
+      // the usual one, as nobody has changed it: flexd may take a shorter one when it is late
+      announce({ program: program.value === device.next_program ? null : program.value, ready_by: by.value || null, after: after.value || null, then: then.value || null, ...more,
         ...(another ? { another, load: what.value.trim() || null } : {}) });
     };
     return [program, loaded, h("div.row", {}, field(t("program"), program), another && field(t("load_name"), what),
@@ -602,10 +603,12 @@ function card(device) {
         turn(h("p.big", {}, at ? loud(need.programs.length ? t("best_program", called(need.program), soon ? t("now") : when(at))
           : soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : t(need.phase === "planning" ? "looking" : "no_time")),
           need.just_turned || (!need.waits_for && Boolean(soon || isToSet))),
-        ...need.programs.slice(at ? 1 : 0).map((p) => h("p.quiet", {}, alternative(p))),
+        ...need.programs.slice(at ? 1 : 0).filter((p) => p.latest_start).map((p) => h("p.quiet", {}, alternative(p))),
         at && !gone && (need.to_set ? h("p", {}, atMachine(need.to_set)) : !soon && h("p", {}, t("delay", span(minutesTo(at))))),
         at && gone && h("p", {}, t("old_suggestion", when(state.now))),
-        at && h("p", {}, loud(ending({ ...need, ready_at: bestEnd })), isHouse() && need.waiting_saves ? `. ${t("waiting_saves", money(need.waiting_saves))}` : ""),
+        // later than the house usually wants it: at once, and it says so
+        need.misses_ready_by && at && h("p.bad", {}, loud(t("late", when(bestEnd), when(need.ready_by)))),
+        at && !need.misses_ready_by && h("p", {}, loud(ending({ ...need, ready_at: bestEnd })), isHouse() && need.waiting_saves ? `. ${t("waiting_saves", money(need.waiting_saves))}` : ""),
         !at && reason(need),
         latest && h("p.quiet", {}, `${need.programs.length ? t("latest_of", called(need.program), when(latest)) : t("latest_start", when(latest))} (${distance(latest)})`,
           need.ready_by && `, ${t("to_be_ready", when(need.ready_by))}`, next && need.latest_for_next && `, ${t("latest_chain", nameOf(next.id))}`),

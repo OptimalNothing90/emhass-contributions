@@ -126,10 +126,9 @@ def is_quiet(blocks, start: datetime, end: datetime) -> bool:
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
-def parse_presence(value: str) -> tuple[set[int], str, str]:
-    """({0, 1, 2, 3, 4}, "06:30", "08:00") from "mon-fri 06:30-08:00"; every day when none
-    is named."""
-    days, _, window = value.strip().rpartition(" ")
+def parse_days(value: str) -> tuple[set[int], str]:
+    """({0, 1, 2, 3, 4}, "06:30") from "mon-fri 06:30"; no days when none are named."""
+    days, _, rest = value.strip().rpartition(" ")
     found: set[int] = set()
     for part in filter(None, days.lower().split(",")):
         first, _, last = part.strip().partition("-")
@@ -137,7 +136,14 @@ def parse_presence(value: str) -> tuple[set[int], str, str]:
             raise Invalid(f"days must look like 'mon-fri' or 'sat,sun', got {days!r}")
         a, b = DAYS.index(first), DAYS.index(last or first)
         found |= {*range(a, b + 1)} if a <= b else {*range(a, 7), *range(b + 1)}
-    return found or {*range(7)}, *parse_window(window, whole_day=True)
+    return found, rest
+
+
+def parse_presence(value: str) -> tuple[set[int], str, str]:
+    """({0, 1, 2, 3, 4}, "06:30", "08:00") from "mon-fri 06:30-08:00"; every day when none
+    is named."""
+    days, window = parse_days(value)
+    return days or {*range(7)}, *parse_window(window, whole_day=True)
 
 
 def absences(
@@ -214,14 +220,26 @@ def earliest_start(
 # --------
 
 
-def match_rule(rules, now: datetime, tz: ZoneInfo):
-    """The config.DeadlineRule whose bracket holds the time of day at `now`, or None."""
-    shown = now.astimezone(tz).time()
+def match_rule(rules, now: datetime, tz: ZoneInfo, sundays=None):
+    """The config.DeadlineRule whose bracket holds the time of day at `now`, or None. One
+    that names the day on which it would be ready goes before one that names none.
+    `sundays`: holidays, as in absences()."""
+    shown, usual = now.astimezone(tz).time(), None
     for rule in rules:
         a, b = (time(*parse_hhmm(t)) for t in rule.if_started_between)
-        if (a <= shown < b) if a < b else (shown >= a or shown < b):  # wraps midnight
+        if not ((a <= shown < b) if a < b else (shown >= a or shown < b)):
+            continue  # it may wrap midnight
+        days, by = parse_days(rule.finish_by)
+        if not days:
+            usual = rule
+            continue
+        # by the calendar: a clock change may skip that time, on a day it does not name
+        day = now.astimezone(tz).date() + timedelta(days=shown >= time(*parse_hhmm(by)))
+        ready, _ = _readings(day, by, tz)
+        is_holiday = sundays is not None and sundays[0] <= ready < sundays[1]
+        if (6 if is_holiday else day.weekday()) in days:
             return rule
-    return None
+    return usual
 
 
 class RuleConflict(Invalid):
@@ -233,7 +251,8 @@ def rule_times(rule, now: datetime, tz: ZoneInfo) -> tuple[datetime | None, date
     next `not_before` when it comes before the finish. When it does not, it has passed
     since the bracket began (21:30, asked for at 22:00) and binds no more, or the rule
     contradicts itself. NoSuchTime when the clock change skips one of them."""
-    finish = next_local(rule.finish_by, now, tz)
+    _, by = parse_days(rule.finish_by)
+    finish = next_local(by, now, tz)
     if rule.not_before is None:
         return None, finish
     opens = next_local(rule.not_before, now, tz)

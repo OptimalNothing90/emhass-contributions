@@ -1,5 +1,13 @@
 # Home Assistant
 
+## Where flexd runs
+
+**There is no Home Assistant add-on yet.** flexd runs on a computer with Docker beside Home Assistant ([quickstart](../quickstart.md), or [Unraid](../unraid.md)); Home Assistant OS has no place for a container of your own.
+Home Assistant and EMHASS as its add-on stay where they are. flexd reaches that EMHASS at `http://<your-home-assistant>:5000` with the token of EMHASS.
+
+An add-on would not be a thin wrapper around the same image: flexd does not run as root and could not write an add-on's `/data`, and it does not read the add-on's options file.
+Both need a start script of its own, to be kept up beside the image. If you run Home Assistant OS and have no other computer, say so in an issue.
+
 ## Machines by themselves
 
 flexd names the best time, and the machine or you start it. **Discovery and messages alone do not start a machine.** The optional remote-start automations below can. Never cut power to control a program.

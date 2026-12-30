@@ -556,7 +556,8 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
             list[dict] | None,
             Field(
                 description="ready by when: {if_started_between: '06:00-12:00', "
-                "finish_by: '15:00', not_before?}"
+                "finish_by: '15:00', not_before?}; finish_by may name the days on "
+                "which it is to be ready: 'sat-sun 07:00'"
             ),
         ] = None,
         quiet: Annotated[

@@ -9,6 +9,9 @@
 services:
   flexd:
     restart: unless-stopped
+    # the published image; FLEXD_VERSION in .env stays at one. Built from this folder instead:
+    # docker compose up -d --build
+    image: ghcr.io/optimalnothing90/flexd:${FLEXD_VERSION:-latest}
     build: .
     ports: ["${FLEXD_BIND_ADDR:-127.0.0.1}:${FLEXD_HOST_PORT:-8321}:8321"]
     volumes:

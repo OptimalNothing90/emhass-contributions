@@ -11,7 +11,7 @@ on a real charger, take the steps in this order and stay near the car for the fi
 
 | Check | Where | Why |
 |---|---|---|
-| Every house battery is read-only in evcc | `http://<evcc>:7070/api/state`, every entry in `battery.devices` has `"controllable": false` | EMHASS controls the battery. With a second controller they work against each other, so flexd refuses to answer |
+| Only before step 3: every house battery is read-only in evcc | `http://<evcc>:7070/api/state`, every entry in `battery.devices` has `"controllable": false` | EMHASS controls the battery. With a second controller they work against each other, so flexd refuses to answer. As long as evcc only watches, nothing has to be changed |
 | evcc and EMHASS know the same prices | after step 2, `tariff` in `GET /api/v1/evcc` is `same` | evcc charges through a pause of 15 minutes when its own price is not higher in it. With a flat price it always does |
 | evcc knows the grid limit | *Load Management*, root circuit, the same watts as `maximum_power_from_grid` in EMHASS | several cars in mode *Fast* could draw more than EMHASS can plan with |
 | EMHASS's load forecast does not contain the car | the sensor behind `sensor_power_load_no_var_loads` | otherwise the car counts twice |
@@ -23,12 +23,14 @@ on a real charger, take the steps in this order and stay near the car for the fi
 1. **flexd**: set `evcc_optimizer.enabled: true` in `flexd.yaml` (or `FLEXD_EVCC_OPTIMIZER_ENABLED=true`) and restart
    it. If evcc does not answer on port 7070 of the machine that calls flexd, for example behind a proxy, set
    `evcc_optimizer.evcc_url` too.
-2. **evcc**: set the environment variable `OPTIMIZER_URI=http://<flexd>:8321` and restart evcc. If flexd has an
+2. **evcc, only to watch**: set the environment variable `OPTIMIZER_URI=http://<flexd>:8321` and restart evcc. If flexd has an
    [API token](exposure.md), it goes into the address: `http://evcc:<token>@<flexd>:8321`. In the settings
    switch on *Experimental* and then *Optimizer*. Leave *Automatic control* off.
    evcc now charges as before and only tells flexd what it is going to do. Plug the car in, set a plan, and
-   look at `GET /api/v1/evcc` on flexd: `problem` is `null`, `tariff` is `same`, and the car is in `cars`.
-3. **evcc**: set *Automatic control* to *Home battery & charging points*. From now on EMHASS decides when a car
+   look at `GET /api/v1/evcc` on flexd: `only_watches` is `true`, `problem` is `null`, `tariff` is `same`, and the car is in `cars`. The page says it, too.
+   **Stay here for some days** and compare what flexd would do with what evcc does. A house battery that evcc could command is no obstacle here: evcc says that it leaves it alone, and flexd asks at every request.
+   Mind that EMHASS plans the car at the times flexd would choose, while evcc charges at its own. When EMHASS already controls your battery, its plan is off by that much; then watch with an EMHASS of its own.
+3. **evcc**: look at the first line of the table above, then set *Automatic control* to *Home battery & charging points*. From now on EMHASS decides when a car
    in mode *Smart* charges.
 
 ## The first evening
@@ -81,7 +83,7 @@ minutes and then charges as if there were no optimizer.
 
 | Text | What to do |
 |---|---|
-| `evcc can command the house battery …` | remove `batterymode` from that meter in evcc |
+| `evcc can command the house battery …` | *Automatic control* is on, or evcc charges or holds the battery by a rule of its own. Switch that off to go on watching, or remove `batterymode` from that meter in evcc |
 | `flexd cannot see at … whether evcc controls the house battery` | set `evcc_optimizer.evcc_url` |
 | `no EMHASS plan: rejected (…)` | it does not fit: too much energy until then, or the grid limit is in the way. The rest of the house still gets its plan |
 | `no EMHASS plan: down` | EMHASS cannot be reached; flexd tries again with the next call |

@@ -49,6 +49,8 @@ At every step of the plan, and some seconds after something changed:
 
 ## Try a change
 
+How to report and send changes: [CONTRIBUTING](../CONTRIBUTING.md).
+
 ```bash
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
@@ -68,3 +70,8 @@ Most tests read like a day in it. The rest needs more than Python:
 
 `tests/test_docs.py` fails when a document names an address, a setting, a tool, a topic or a file that does not exist. The
 settings page is written by `python -m flexd.config > docs/settings.md`.
+
+## The image
+
+`Dockerfile` builds it; `bash tests/e2e/check_image.sh <image>` asks whether it starts and serves as not root, without a network. `.github/workflows/flexd-image.yml` does both for amd64 and arm64
+and uploads to `ghcr.io/optimalnothing90/flexd` only when the maintainer says so; the two ways stand at its top.

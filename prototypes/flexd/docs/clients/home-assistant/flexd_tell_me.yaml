@@ -192,7 +192,8 @@ actions:
         {%- if delay == 0 %}{{ t.best_now }}.
         {%- else %}{{ t.best_start }} {{ at.start }}.
         {%- if delay_text %} {{ t.phone_set_delay.format(delay_text) }}{% endif %}
-        {%- endif %} {{ t.latest_start.format(at.latest) }}.
+        {%- endif %}
+        {%- if latest %} {{ t.latest_start.format(at.latest) }}.{% endif %}
       data:
         tag: "{{ tag }}"
         actions:
@@ -203,7 +204,7 @@ actions:
       - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ set_it }}"}}
       - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ start_now }}"}}
       - {trigger: event, event_type: mobile_app_notification_action, event_data: {action: "{{ not_today }}"}}
-    timeout: {seconds: "{{ [as_timestamp(need.latest_start) - as_timestamp(now()), 0] | max | int + 60 }}"}
+    timeout: {seconds: "{{ [as_timestamp(latest or need.ready_at) - as_timestamp(now()), 0] | max | int + 60 }}"}
     continue_on_timeout: false # flexd marks it as missed by itself
   - variables:
       said: "{{ wait.trigger.event.data.action }}"

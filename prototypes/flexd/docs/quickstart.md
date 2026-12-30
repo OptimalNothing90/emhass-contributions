@@ -1,19 +1,32 @@
 # Quickstart
 
-You need Git and Docker with `docker compose` on the computer that will run flexd. The commands below use Bash.
+You need Docker with `docker compose` on the computer that will run flexd: a PC, a mini PC or a NAS with a 64-bit system, amd64 or arm64.
+The commands below use Bash. Nothing has to be cloned or built.
 Open the links **on that computer**. On a headless server, forward the port over SSH (for the demo `ssh -L 8322:127.0.0.1:8322 user@server`, later the same with 8321 for flexd and 5000 for EMHASS).
 
+On Unraid without Compose see [flexd on Unraid](unraid.md).
+
+## Get the files
+
+Seven small files into a folder of their own. Keep the folder's name `flexd`: Docker names the volumes after it.
+
 ```bash
-git clone https://github.com/OptimalNothing90/emhass-contributions.git
-cd emhass-contributions/prototypes/flexd
+mkdir -p flexd/mosquitto && cd flexd
+files=https://raw.githubusercontent.com/OptimalNothing90/emhass-contributions/main/prototypes/flexd
+for f in docker-compose.yml flexd.yaml.example mosquitto/mosquitto.conf mosquitto/acl \
+         docker-compose.demo.yml flexd.demo.yaml demo_forecast.py; do
+  curl -fsSL "$files/$f" -o "$f"
+done
 ```
+
+The image is `ghcr.io/optimalnothing90/flexd`; Docker downloads it when it first needs it. If Docker says it may not pull it, or you want to build it yourself, see [below](#build-it-yourself).
 
 ## 1. Try it
 
-No accounts, sensors or settings. The first build downloads images and Python packages.
+No accounts, sensors or settings. The first start downloads flexd and EMHASS, about half a gigabyte.
 
 ```bash
-docker compose -p flexd-demo -f docker-compose.demo.yml up -d --build
+docker compose -p flexd-demo -f docker-compose.demo.yml up -d
 ```
 
 1. Open [Today](http://localhost:8322/). If the page is still starting, give EMHASS a minute.
@@ -106,8 +119,8 @@ Run **one** command for your setup. Use the same command after changing `.env`.
 
 | Setup | Command |
 |---|---|
-| Existing EMHASS | `docker compose up -d --build flexd` |
-| New EMHASS from step 3 | `docker compose up -d --build emhass flexd` |
+| Existing EMHASS | `docker compose up -d flexd` |
+| New EMHASS from step 3 | `docker compose up -d emhass flexd` |
 
 Open [flexd](http://localhost:8321/) and check **Is it working?**. Fix any warning first. A reachable EMHASS with no plan yet is normal.
 `/healthz` is for container checks. It can say `down` before the first plan. [Status](http://localhost:8321/api/v1/status) distinguishes `no-run` from `down`.
@@ -160,28 +173,55 @@ Home Assistant signs in as `client` with the second password. Check that the mac
 
 ## Update
 
-Keep the same directory and Compose project name so the volumes stay attached. **Never use `down -v` on the real installation.**
-Before updating, read the [changelog](../CHANGELOG.md), record `git rev-parse HEAD`, and back up `.env`, `flexd.yaml` and the volumes privately.
-Stop clients or put their fallback in place during maintenance.
+Read the [changelog](../CHANGELOG.md) first. In the `flexd` folder, keep a copy of what flexd knows, fetch the files and the image, and start again:
 
 ```bash
-git pull --ff-only
+docker compose stop flexd
+docker compose cp flexd:/data ./flexd-data-$(date +%F-%H%M)
 ```
 
-Then **one** of the two. With the EMHASS of the bundle:
+Run the [download commands](#get-the-files) again from the folder above `flexd`. They replace `docker-compose.yml` and the broker's rules, never your `.env` or `flexd.yaml`.
+If you have changed those two files yourself, keep your copy and compare.
 
 ```bash
-docker compose up -d --build
+docker compose pull flexd
+docker compose up -d flexd
 ```
 
-With an EMHASS of your own, or a second one would start beside it:
+With the EMHASS of the bundle add `emhass` to the second command, with the bundled broker `--profile mqtt` before `up` and `mosquitto` after it.
+Check your machines and the next plan before you connect clients again.
+
+**Installed from a clone, up to 0.8.0:** stay in that folder, so that the volumes stay attached. `git pull --ff-only` takes the place of the download, then the two commands above.
+
+### What happens to your data
+
+Everything flexd knows is in the volume `flexd-data`: machines, links, program numbers, what it has learned, needs that wait or run, the plan and who asks for it. Your settings are in `.env` and `flexd.yaml`
+beside the compose file, those of the bundled EMHASS in `emhass-config`. An update keeps all of it, and a new version reads the files of the one before.
+Going back is not always that easy: what only the newer version knows is lost, and the [changelog](../CHANGELOG.md) says what, at its top. **Never use `down -v` on the real installation.**
+
+### Back to the version before
+
+Name it in `.env` and start again:
+
+```dotenv
+FLEXD_VERSION=0.9.0
+```
 
 ```bash
-docker compose up -d --build flexd
+docker compose up -d flexd
 ```
 
-With the bundled broker repeat the MQTT command as well. Without `--build` Docker keeps running the old code. Check your machines and the next plan before you
-connect clients again.
+Take the line out again to follow the newest one. Versions up to 0.8.0 have no image. If you came from a clone, go back in that folder:
+`git checkout flexd-v0.8.0`, then `docker compose up -d --build flexd` (with the bundled EMHASS add `emhass`), and `git checkout main` when you move forward again.
+
+To put a copy of the data back, with flexd stopped, and hand the files to the user flexd runs as:
+
+```bash
+docker compose stop flexd
+docker compose cp ./flexd-data-<date>/. flexd:/data
+docker compose run --rm --no-deps --user 0 flexd chown -R 1000:1000 /data
+docker compose start flexd
+```
 
 ### Once, from a version before 0.8.0, with the EMHASS of the bundle
 
@@ -200,10 +240,41 @@ docker volume create flexd_emhass-config
 docker compose up -d emhass
 docker compose cp ~/emhass-before-update.json emhass:/share/config.json
 docker compose restart emhass
-docker compose up -d --build
+docker compose up -d
 ```
 
 Look at the settings on EMHASS's page, and keep the file until they are right.
+
+## Remove it
+
+1. Give your automations their old address back ([one address](one-address.md#how-to-go-back)), and switch off those that follow flexd.
+2. With Home Assistant over your own broker: take its machines out of Home Assistant first. Set `mqtt: {discovery_prefix: ""}` in `flexd.yaml` and start flexd once more. If you had a prefix of your own there, delete the machines on flexd's page instead, while it still runs.
+3. In the `flexd` folder:
+
+```bash
+docker compose --profile mqtt down
+```
+
+Your data is still there, and `docker compose up -d` brings everything back. To delete it for good, machines, what flexd has learned and EMHASS's saved settings:
+
+```bash
+docker compose --profile mqtt down -v --rmi all
+docker volume rm flexd_emhass-config
+```
+
+Then delete the folder. The demo has its own command, [above](#1-try-it).
+
+## Build it yourself
+
+For a change of your own, or without the published image. It needs Git.
+
+```bash
+git clone https://github.com/OptimalNothing90/emhass-contributions.git flexd-source
+cd flexd-source/prototypes/flexd
+docker compose up -d --build
+```
+
+The same `--build` works for the demo. The folder is called `flexd` too, so this takes the same volumes.
 
 ## When something is wrong
 

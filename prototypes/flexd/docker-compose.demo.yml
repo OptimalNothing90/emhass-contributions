@@ -5,6 +5,7 @@
 name: flexd-demo
 services:
   flexd:
+    image: ghcr.io/optimalnothing90/flexd:${FLEXD_VERSION:-latest}
     build: .
     ports: ["127.0.0.1:${FLEXD_DEMO_PORT:-8322}:8321"]
     volumes:
@@ -14,6 +15,7 @@ services:
       FLEXD_EMHASS_TOKEN: only-for-the-demo-on-this-machine
       FLEXD_TIMEZONE: Europe/Berlin
   forecast:
+    image: ghcr.io/optimalnothing90/flexd:${FLEXD_VERSION:-latest}
     build: .
     command: ["python", "/demo/forecast.py"]
     volumes:

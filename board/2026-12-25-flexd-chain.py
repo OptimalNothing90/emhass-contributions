@@ -171,10 +171,21 @@ NOTES = {
         "the same with fewer lines (2,320 less, 473 of them source). A file that still has "
         "templates gets a message. For flexd 0.7.0."
     ),
+    "B3": (
+        "Late is better than tomorrow: when only the rule of the house sets the time and no "
+        "program fits any more, flexd starts the quickest one now instead of a day later. When "
+        "another allowed program still fits, it takes that one. Rules can name days "
+        "(sat-sun 07:00). For flexd 0.8.1."
+    ),
+    "E5": (
+        "evcc may only watch: with its automatic control off, flexd answers although evcc could "
+        "command the house battery, and says that evcc only watches. Checked with a real evcc "
+        "and a simulated battery. For flexd 0.8.1."
+    ),
 }
 
 
-CARDS = {"E4": "EPIC-EVCC"}
+CARDS = {"E4": "EPIC-EVCC", "E5": "EPIC-EVCC"}
 
 
 def main(package: str) -> int:
