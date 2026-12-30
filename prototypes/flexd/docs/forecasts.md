@@ -11,6 +11,10 @@ runtime_params_provider:
   max_age_s: 900
 ```
 
+With the Compose bundle, `data_dir` is flexd's volume: `docker compose cp runtime-params.json flexd:/data/` puts a file
+there. A program that writes it again and again is better reached by `url`. After changing `flexd.yaml`, restart with
+`docker compose restart flexd`.
+
 The document holds EMHASS's own runtime parameters: `pv_power_forecast`, `load_power_forecast`,
 `load_cost_forecast`, `prod_price_forecast`, `soc_init`, anything `naive-mpc-optim` accepts. Example:
 [`tests/fixtures/runtime_params_provider.json`](../tests/fixtures/runtime_params_provider.json). It wins over

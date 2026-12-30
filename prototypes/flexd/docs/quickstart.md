@@ -31,9 +31,12 @@ docker compose -p flexd-demo -f docker-compose.demo.yml up -d
 
 1. Open [Today](http://localhost:8322/). If the page is still starting, give EMHASS a minute.
    Under **House** you should see the plan for a simulated car, solar panels and a battery. The clock is Berlin time.
+   A German browser gets the page in German; the button at the top changes it.
 2. On **Today**, select **flexd chooses the program** for the dishwasher. Leave **Ready by** empty.
-   Press **Loaded, I choose the time**. No appliance is connected.
-3. Look for a program and a best start. **Why then?** compares it with starting now. Starting now can win.
+   Press **Loaded, I choose the time**: flexd proposes a start and you decide. (**Loaded, use flexd's time** takes its first
+   one without asking.) No appliance is connected.
+3. Look for a program and a best start. **Why then?** compares it with starting now. Starting now can win, also when a later
+   time is a little cheaper: [waiting has to be worth it](devices.md#waiting-has-to-be-worth-it).
    Press **Cancel this load** to try again.
 
 Or, instead of step 2, try the same from a terminal. If the first response still says `planning`, repeat just the GET.
@@ -51,7 +54,9 @@ When something is wrong, look at the log:
 docker compose -p flexd-demo -f docker-compose.demo.yml logs --tail 30
 ```
 
-When you have seen enough, this **removes the demo** with all it holds:
+The log's `no configuration from EMHASS` at the start only says that EMHASS was not up yet.
+
+When you have seen enough, this **removes the demo** with all it holds (the downloaded images stay):
 
 ```bash
 docker compose -p flexd-demo -f docker-compose.demo.yml down -v
@@ -90,11 +95,16 @@ Skip to step 4.
 
 ## 3. An EMHASS for your house
 
-**Only for a new EMHASS.** With Home Assistant, add these lines to `.env`. Generate a fresh random token for EMHASS
-(for example with `openssl rand -hex 32`). The Home Assistant token is a different one, from your profile.
+**Only for a new EMHASS.** Generate a fresh random token for it (for example with `openssl rand -hex 32`) and add
+it to `.env`:
 
 ```dotenv
 EMHASS_API_TOKEN=<random token, at least 16 characters>
+```
+
+With Home Assistant, add its address and a long-lived access token from your profile there, too:
+
+```dotenv
 HASS_URL=http://<your-home-assistant>:8123/
 HASS_TOKEN=<Home Assistant long-lived access token>
 ```
@@ -191,7 +201,7 @@ docker compose up -d flexd
 With the EMHASS of the bundle add `emhass` to the second command, with the bundled broker `--profile mqtt` before `up` and `mosquitto` after it.
 Check your machines and the next plan before you connect clients again.
 
-**Installed from a clone, before 0.9.0:** stay in that folder, so that the volumes stay attached. `git pull --ff-only` takes the place of the download, then the two commands above.
+**Installed from a clone:** stay in that folder, so that the volumes stay attached. `git pull --ff-only` takes the place of the download, then the two commands above.
 
 ### What happens to your data
 
@@ -204,22 +214,22 @@ Going back is not always that easy: what only the newer version knows is lost, a
 Name it in `.env` and start again:
 
 ```dotenv
-FLEXD_VERSION=0.9.0
+FLEXD_VERSION=0.9.1
 ```
 
 ```bash
 docker compose up -d flexd
 ```
 
-Take the line out again to follow the newest one. Versions before 0.9.0 have no image. If you came from a clone, go back in that folder:
-`git checkout flexd-v0.8.0`, then `docker compose up -d --build flexd` (with the bundled EMHASS add `emhass`), and `git checkout main` when you move forward again.
+Take the line out again to follow the newest one. Versions before 0.9.1 have no image. If you came from a clone, go back in that folder:
+`git checkout flexd-v0.9.0`, then `docker compose up -d --build flexd` (with the bundled EMHASS add `emhass`), and `git checkout main` when you move forward again.
 
 To put a copy of the data back, with flexd stopped, and hand the files to the user flexd runs as:
 
 ```bash
 docker compose stop flexd
 docker compose cp ./flexd-data-<date>/. flexd:/data
-docker compose run --rm --no-deps --user 0 flexd chown -R 1000:1000 /data
+docker compose run --rm --no-deps --user 0 flexd sh -c 'chown -R 1000:1000 /data'
 docker compose start flexd
 ```
 

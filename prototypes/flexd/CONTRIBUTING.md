@@ -18,7 +18,7 @@ print("changed settings:", ", ".join(x["name"] for x in get("settings") if x["or
 '
 ```
 
-On Unraid write `docker exec flexd` instead of `docker compose exec -T flexd`. It prints the version, the state and the **names** of the settings you have changed, no values, no addresses, no tokens and nothing about your house.
+On Unraid write `docker exec flexd` instead of `docker compose exec -T flexd`. It prints the version, the state and the **names** of the settings that are not at their default (Compose sets some of them), no values, no addresses, no tokens and nothing about your house.
 
 Logs help, too, but read them before you paste them: they can name your machines, your cars and addresses in your network.
 **Never paste** `.env`, `flexd.yaml`, the output of `docker compose config`, a link to flexd's page or a plan: a plan shows when a house is empty.

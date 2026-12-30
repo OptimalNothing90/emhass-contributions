@@ -20,6 +20,9 @@ For months of running, without a new setting.
 - **EMHASS's step length and rounding** are read again every ten minutes; before, flexd refused every plan after a change until somebody restarted it.
 - flexd waits for a clock that has not been set yet, and a clock that was put back costs no plan any more.
 - Fixed: a car planned just below its least power was not let go.
+- Fixed: the EMHASS of the bundle made no plan without Home Assistant, because it asked one that was not there. Fetch `docker-compose.yml` again.
+- **An image to download**, `ghcr.io/optimalnothing90/flexd`, for amd64 and arm64: nothing to clone or build any more ([install, update and remove](docs/quickstart.md)).
+  Installed from a clone? Stay in its folder, so that your data is found; [Update](docs/quickstart.md#update) says how.
 
 ## 0.9.0 (2026-12-30)
 
@@ -30,8 +33,6 @@ The page has a new look. Words, addresses and what it can do are the same, and s
   or running, and last those with nothing to do.
 - On the day ahead the price stands on top, and the dearer hours are darker behind everything below it.
 - Fixed: a long name no longer makes the page wider than a phone, and the focus on *Undo* is visible.
-- **An image to download**, `ghcr.io/optimalnothing90/flexd`, for amd64 and arm64: nothing to clone or build any more ([install, update and remove](docs/quickstart.md)).
-  Installed from a clone? Stay in its folder, so that your data is found; [Update](docs/quickstart.md#update) says how.
 
 ## 0.8.1 (2026-12-30)
 
