@@ -67,3 +67,11 @@ yellow at its start; a load whose turn had come without a time stayed white; a l
 - Keyboard focus is lost when the pressed button is gone after the press. It was so before; the new order does not change it.
 - The yellow on the phone and on the wall are two rules, in `page.js` and in the server. They agree today.
 - Not checked: a real iPhone, Safari, a real tablet on a wall.
+
+### After the acceptance (0.9.2)
+
+- *Today* was too long on a phone. A machine with nothing to do, and the next load under a full one, is one line and one
+  button; the rest, and the other ways of a waiting machine, are behind **Something else**.
+- A shut fold sends nothing of its own, so a press always means what the line says. No code forgets or resets a choice.
+- The keyboard stays at its card when the pressed button is gone; `draw()` does that for every redraw.
+- CSS plus page scripts: 1,654 lines before, 1,682 after. The owner asked for fewer if possible; the fold did not allow it.

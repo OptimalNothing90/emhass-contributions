@@ -516,13 +516,8 @@ function card(device) {
   // nothing that ends a run stands beside something that is pressed every day
   const apart = (part) => h("div.row.apart", {}, button(part, "", report("cancel")));
   // what is not needed every day waits behind this; for a machine that waits, gathered here
-  // folded away again, what was chosen in it is forgotten: the line says what a press sends
-  const other = (open, ...content) => h("details", { id: id("other"), "data-about": of, open, ontoggle: ({ target }) => {
-    const chosen = [...target.querySelectorAll("[data-of]")].filter((input) => typed[input.id]);
-    if (target.open || !chosen.length) return;
-    for (const input of chosen) delete typed[input.id];
-    draw();
-  } }, h("summary", { id: id("other-open") }, t("otherwise")), ...content);
+  const other = (open, ...content) => h("details", { id: id("other"), "data-about": of, open },
+    h("summary", { id: id("other-open") }, t("otherwise")), ...content);
   const behind = [];
   const named = (p) => (device.programs.includes(p) ? called(p) : t("any_program"));
   const lines = [];
@@ -551,11 +546,13 @@ function card(device) {
     const after = h("select", { id: part("after"), "data-of": of }, h("option", { value: "" }, t("nothing")),
       ...loads.map(([value, name]) => h("option", { value }, name)));
     const loaded = (more) => {
-      if (!by.value && !device.usual_ready_by) {
-        by.closest("details").open = true;
+      // folded away, nothing chosen there counts: a press sends what the line says
+      const fold = program.closest("details"), chosen = (input) => (fold.open && input.value) || null;
+      if (!device.usual_ready_by && !chosen(by)) {
+        fold.open = true;
         return by.focus();
       }
-      const wanted = typed[after.id]?.value;
+      const wanted = fold.open && typed[after.id]?.value;
       if (wanted && after.value !== wanted) { // that load is done or has been cancelled meanwhile
         delete typed[after.id];
         after.value = "";
@@ -563,7 +560,7 @@ function card(device) {
       }
       for (const input of [program, by, what, after, then]) delete typed[input.id];
       // the usual one, as nobody has changed it: flexd may take a shorter one when it is late
-      announce({ program: program.value === device.next_program ? null : program.value, ready_by: by.value || null, after: after.value || null, then: then.value || null, ...more,
+      announce({ program: chosen(program) === device.next_program ? null : chosen(program), ready_by: chosen(by), after: chosen(after), then: chosen(then), ...more,
         ...(another ? { another, load: what.value.trim() || null } : {}) });
     };
     return [program, loaded, h("div.row", {}, field(t("program"), program), another && field(t("load_name"), what),

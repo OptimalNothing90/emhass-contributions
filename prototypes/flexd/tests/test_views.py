@@ -932,15 +932,18 @@ def test_three_idle_machines_fit_on_a_phone(browser, tmp_path):  # noqa: F811
         washer.get_by_text("Runs since").wait_for()
 
 
-def test_what_was_chosen_and_folded_away_is_forgotten(browser, tmp_path):  # noqa: F811
+def test_what_was_chosen_and_folded_away_does_not_count(browser, tmp_path):  # noqa: F811
     house = House(tmp_path, THREE)
     with visit(browser, house) as page:
         washer = card(page, "Washing machine")
         washer.locator("summary").click()
         washer.get_by_label("Program").select_option("quick")
-        washer.locator("summary").click()
-        washer.locator("summary").click()
-        assert washer.get_by_label("Program").input_value() == "eco"
+        # a look at another page draws the card anew, folded; what was chosen is still remembered
+        page.get_by_role("link", name="House").click()
+        page.get_by_role("link", name="Today").click()
+        page.locator("#washer-loaded_take").click()
+        page.locator("#washer-take_time").wait_for()
+        assert house.view_of("washer")["program"] == "eco"
 
 
 def test_a_machine_that_waits_shows_one_thing_to_do(browser, tmp_path):  # noqa: F811

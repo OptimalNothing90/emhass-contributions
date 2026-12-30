@@ -9,6 +9,16 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.9.2 (2026-12-30)
+
+*Today* is short enough for a phone: three machines with nothing to do fit on the screen.
+
+- A machine shows the program and the time it takes when nobody says another, and one button, **Loaded, use flexd's time**.
+  Program, time, the dryer afterwards, choosing the start yourself and **It runs already, I started it** are behind **Something else**.
+  So are, at a machine that waits, the other ways to go on.
+- What you choose there counts only while it is open. Folded away, a press sends what the line above the button says.
+- The keyboard stays at the card after a press, also when the pressed button is gone.
+
 ## 0.9.1 (2026-12-30)
 
 For months of running, without a new setting.
