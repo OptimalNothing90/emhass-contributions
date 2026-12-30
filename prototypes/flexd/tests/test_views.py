@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from flexd import journal
 from flexd.access import MAY, may
 from flexd.errors import Conflict
+from flexd.emhass_driver import PlanRejected
 from flexd.transports.mcp_server import PRESS
 from tests.house import ECO, SEVEN, House, device, served
 from tests.test_meter_defects import feed
@@ -976,3 +977,18 @@ def test_the_keyboard_stays_at_the_card(browser, tmp_path):  # noqa: F811
         washer.locator("#washer-it_runs").press("Enter")
         washer.get_by_text("Runs since").wait_for()
         page.wait_for_function("document.activeElement.id === 'washer-name'")
+
+
+def test_a_refusing_emhass_says_at_once_what_to_do(browser, tmp_path):  # noqa: F811
+    house = House(tmp_path, THREE)
+    error = PlanRejected("dry run is 'error' (no configuration)")
+    house.solver.errors = house.driver.live_errors = [error] * 99
+    with visit(browser, house, width=390, language="de") as page:
+        page.locator("#dishwasher-loaded_take").click()
+        # the reason and what to do, with nothing to open first
+        page.get_by_text("(no configuration)").first.wait_for()
+        page.get_by_text("docker compose logs flexd emhass").wait_for()
+        # the card does not send anybody after the ready time: it is not the machine
+        card(page, "Geschirrspüler").get_by_text(
+            "Was nicht stimmt, steht oben."
+        ).wait_for()
