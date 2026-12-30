@@ -21,7 +21,7 @@ Opened without a link, the page is the house. [Make a link](#a-link-for-each-vie
 ![Today: a card for each machine](images/page-today.png)
 
 Where it is **your turn** the name stands on yellow, and that machine comes first: something to take out, a timer to
-set or a start that is due, a question of flexd, a load that is too late. Then come the machines with a time or running,
+set, a start by hand that is due, a load whose turn has come, a run flexd cannot account for, a load that is too late. Then come the machines with a time or running,
 and last those with nothing to do. Times are the large figures.
 
 1. Load the machine and press **Loaded, I choose the time**. The program and the time by which it has to be ready can be changed
