@@ -191,7 +191,7 @@ docker compose up -d flexd
 With the EMHASS of the bundle add `emhass` to the second command, with the bundled broker `--profile mqtt` before `up` and `mosquitto` after it.
 Check your machines and the next plan before you connect clients again.
 
-**Installed from a clone, up to 0.8.0:** stay in that folder, so that the volumes stay attached. `git pull --ff-only` takes the place of the download, then the two commands above.
+**Installed from a clone, before 0.9.0:** stay in that folder, so that the volumes stay attached. `git pull --ff-only` takes the place of the download, then the two commands above.
 
 ### What happens to your data
 
@@ -211,7 +211,7 @@ FLEXD_VERSION=0.9.0
 docker compose up -d flexd
 ```
 
-Take the line out again to follow the newest one. Versions up to 0.8.0 have no image. If you came from a clone, go back in that folder:
+Take the line out again to follow the newest one. Versions before 0.9.0 have no image. If you came from a clone, go back in that folder:
 `git checkout flexd-v0.8.0`, then `docker compose up -d --build flexd` (with the bundled EMHASS add `emhass`), and `git checkout main` when you move forward again.
 
 To put a copy of the data back, with flexd stopped, and hand the files to the user flexd runs as:
