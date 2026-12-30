@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "flexd"
 dynamic = ["version"]
-description = "Flexible-demand sidecar for EMHASS: register demands, get one whole-home plan back"
+description = "A planning proxy in front of EMHASS: adds the car and the household machines and asks EMHASS once"
 license = {text = "MIT"}
 requires-python = ">=3.12"
 dependencies = [

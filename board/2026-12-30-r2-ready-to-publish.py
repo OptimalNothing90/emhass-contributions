@@ -18,7 +18,7 @@ from lib import append_to_body_idempotent, find_item, load_items, save_items
 MARKER = "## R2 flexd published 0.9.0"
 NOTE = (
     "flexd is an image to download, ghcr.io/optimalnothing90/flexd (amd64, arm64). Install, "
-    "update and removal without cloning: prototypes/flexd/docs/quickstart.md."
+    "update and removal without cloning: prototypes/flexd/docs/install.md."
 )
 
 

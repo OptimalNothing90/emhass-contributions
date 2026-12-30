@@ -8,7 +8,7 @@ if yours refuses a file, [the addresses by hand](#by-hand) do the same; please s
 ## The shortest way
 
 1. flexd runs on a computer beside the Miniserver, which cannot run it itself ([quickstart](../quickstart.md); it needs an EMHASS and, without Home Assistant, [forecasts](../forecasts.md)).
-2. Open it to your network, with a token: [Reach flexd from another device](../quickstart.md#reach-flexd-from-another-device).
+2. Open it to your network, with a token: [Quickstart, Connect](../quickstart.md#connect).
 3. Add one machine on flexd's page and import its [two files](#the-two-files).
 4. Wire *Loaded* to a push button and *Start now* to a message. That is enough for a first week.
 

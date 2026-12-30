@@ -10,7 +10,8 @@ asks EMHASS once, and gives you EMHASS's answer. Everything comes out of one pla
 | What you send | | the same |
 | What you read | `/api/v1/plan`, your sensors | the same, `/emhass/api/v1/plan` |
 
-Tried in simulation only, a day against EMHASS 0.21.0 with a heat pump, hot water, a battery, a car over evcc and two machines. No house has run it yet.
+One real house has run through it since 2026-12-30, in front of the EMHASS 0.21.0 that controls it. With nothing waiting, EMHASS got the same request as before; with flexd stopped, the automation asked EMHASS itself and had its plan.
+Not seen in that house yet: a machine that waits while the live EMHASS plans, and a car. Those were tried in a simulated day with a heat pump, hot water, a battery, a car over evcc and two machines.
 
 ## Before you begin
 

@@ -2,7 +2,7 @@ FROM python:3.12-slim
 # the source label ties the image at ghcr.io to this repository
 LABEL org.opencontainers.image.source="https://github.com/OptimalNothing90/emhass-contributions" \
       org.opencontainers.image.title="flexd" \
-      org.opencontainers.image.description="Says when each waiting thing in a house should run, planned by EMHASS" \
+      org.opencontainers.image.description="A planning proxy in front of EMHASS: adds the car and the household machines and asks EMHASS once" \
       org.opencontainers.image.licenses="MIT"
 # a fixed number: what flexd wrote in /data stays its own after an update
 RUN useradd --create-home --uid 1000 flexd

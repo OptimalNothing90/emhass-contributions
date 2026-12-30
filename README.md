@@ -4,7 +4,7 @@ EMHASS contribution workspace: audits, design RFCs, board source-of-truth, and t
 
 > **Important:** This is **not** an alternative EMHASS distribution. The canonical project is [`davidusb-geek/emhass`](https://github.com/davidusb-geek/emhass). For general EMHASS development see [`upstream/docs/develop.md`](upstream/docs/develop.md). This repo complements upstream — it doesn't replace or fork it.
 
-**Looking for [flexd](prototypes/flexd/)?** It says when the washing, the dishwasher or the car should run, planned by EMHASS. Try the [local dishwasher demo](prototypes/flexd/docs/quickstart.md#1-try-it):
+**Looking for [flexd](prototypes/flexd/)?** A planning proxy in front of EMHASS: it puts the car (through evcc) and the washing machine or dishwasher into the same plan. Try the [local dishwasher demo](prototypes/flexd/docs/install.md#try-it-the-demo):
 a published image, nothing to clone, no Home Assistant or existing EMHASS needed.
 
 ## What's here

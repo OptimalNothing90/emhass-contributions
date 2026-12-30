@@ -1,4 +1,4 @@
-# Set EMHASS_API_TOKEN in a .env file next to this file (quickstart, step 2): EMHASS
+# Set EMHASS_API_TOKEN in a .env file next to this file (docs/quickstart.md, step 2): EMHASS
 # answers 401 without it, and flexd sends the same value. Left empty, EMHASS generates a
 # token inside its own volume, where flexd cannot read it.
 # Every port is published on this machine only. FLEXD_BIND_ADDR=0.0.0.0 (or the host's LAN
@@ -50,7 +50,7 @@ services:
       - emhass-config:/share  # what you save on EMHASS's pages
     environment:
       EMHASS_API_TOKEN: ${EMHASS_API_TOKEN:-}
-      # where EMHASS reads your sensors (quickstart, step 3)
+      # where EMHASS reads your sensors (docs/quickstart.md, step 2)
       EMHASS_URL: ${HASS_URL:-https://homeassistant.invalid:8123/}
       EMHASS_KEY: ${HASS_TOKEN:-}
       # empty on purpose: without HASS_TOKEN, EMHASS then looks for no Home Assistant
@@ -89,9 +89,9 @@ services:
 volumes:
   flexd-data:
   emhass-data:
-  # You create this one (quickstart, step 3). Without it Docker stops before it touches a
+  # You create this one (docs/quickstart.md, step 3). Without it Docker stops before it touches a
   # container, so an EMHASS from before 0.8.0 keeps its settings until they are copied
-  # (quickstart, Update); and `down -v` leaves it alone.
+  # (docs/install.md, Update); and `down -v` leaves it alone.
   emhass-config:
     name: ${COMPOSE_PROJECT_NAME}_emhass-config
     external: true

@@ -4,8 +4,9 @@ evcc asks an optimizer every few minutes when to charge. This guide makes flexd 
 decides about the car together with the house battery and everything else. evcc stays the only one that talks to
 the charger, and its own plans, modes and buttons keep working.
 
-Tried in simulation only (evcc 0.322.0-dev with evcc-io/evcc#37274, EMHASS 0.21.0). If you are the first to try it
-on a real charger, take the steps in this order and stay near the car for the first evening.
+With a real car flexd has so far only watched: one night, evcc asked 27 times and got an answer every time. **It has steered no
+real charger yet.** Steering is tried in simulation only (evcc 0.322.0-dev with evcc-io/evcc#37274, EMHASS 0.21.0). If you are the first,
+take the steps in this order and stay near the car for the first evening.
 
 ## Before you begin
 

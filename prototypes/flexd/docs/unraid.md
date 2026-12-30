@@ -1,6 +1,6 @@
 # flexd on Unraid
 
-One container from the image, no Compose and no files. flexd needs an EMHASS it can ask, for example the EMHASS container on the same server; [quickstart, step 2](quickstart.md#2-choose-who-asks-emhass)
+One container from the image, no Compose and no files. flexd needs an EMHASS it can ask, for example the EMHASS container on the same server; [install, you already run EMHASS](install.md#you-already-run-emhass)
 says who may ask it. These steps are checked against the image on a PC, not yet on an Unraid server.
 
 1. In Unraid's terminal, once. flexd does not run as root, so its folder has to belong to the user it runs as (`nobody`):
@@ -33,11 +33,11 @@ says who may ask it. These steps are checked against the image on a PC, not yet 
 
    The port is open to everybody in your network, hence the two last lines ([who can reach what](exposure.md)).
 
-4. *Apply*, then open the WebUI, enter the token and check **Is it working?**. Go on with [quickstart, step 4](quickstart.md#4-start-flexd): the first machine.
+4. *Apply*, then open the WebUI, enter the token and check **Is it working?**. Go on with [the first check](install.md#the-first-check): the first machine.
 
 **MQTT** for Home Assistant: add `FLEXD_MQTT_ENABLED=true`, `FLEXD_MQTT_HOST`, `FLEXD_MQTT_USERNAME` and `FLEXD_MQTT_PASSWORD` of your broker.
 Settings that have no variable go into a file: put a [`flexd.yaml`](../flexd.yaml.example) into the appdata folder and add the path `/config/flexd.yaml` for it.
 
-**Update:** *Check for Updates* on the Docker page. **Back to a version:** put its number after the colon in *Repository*, for example `:0.9.1`. Read [what happens to the data](quickstart.md#what-happens-to-your-data) first.
+**Update:** *Check for Updates* on the Docker page. **Back to a version:** put its number after the colon in *Repository*, for example `:0.9.1`. Read [what happens to the data](install.md#what-happens-to-your-data) first.
 
 **Remove:** give your automations their old address back. With MQTT and Home Assistant, delete the machines on flexd's page first, so that Home Assistant loses them too. Then delete the container and its image, and the appdata folder if you want nothing to stay.

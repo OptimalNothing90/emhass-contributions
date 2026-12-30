@@ -10,7 +10,7 @@ emhass_url: http://emhass:5000
 timezone: Europe/Berlin
 
 # MQTT for Home Assistant, ioBroker and others. With the broker of the bundle nothing is
-# needed here. For your own broker set FLEXD_MQTT_HOST in .env (docs/quickstart.md).
+# needed here. For your own broker set FLEXD_MQTT_HOST in .env (docs/install.md).
 #mqtt:
 #  enabled: true
 

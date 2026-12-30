@@ -1,6 +1,6 @@
 # Changes
 
-How to update: [Quickstart, Update](docs/quickstart.md#update). Files of the version before are read.
+How to update: [Update](docs/install.md#update). Files of the version before are read.
 Going back to 0.1.0 keeps the demands of your clients. Machines, their runs and evcc's cars are unknown there and gone as
 soon as 0.1.0 writes its files. Going back from 0.3.0 to 0.2.0 loses demands with a `name`, which are the cars entered on
 the page or by an agent; enter them again. The same goes for machines that wait
@@ -39,8 +39,8 @@ For months of running, without a new setting.
 - flexd waits for a clock that has not been set yet, and a clock that was put back costs no plan any more.
 - Fixed: a car planned just below its least power was not let go.
 - Fixed: the EMHASS of the bundle made no plan without Home Assistant, because it asked one that was not there. Fetch `docker-compose.yml` again.
-- **An image to download**, `ghcr.io/optimalnothing90/flexd`, for amd64 and arm64: nothing to clone or build any more ([install, update and remove](docs/quickstart.md)).
-  Installed from a clone? Stay in its folder, so that your data is found; [Update](docs/quickstart.md#update) says how.
+- **An image to download**, `ghcr.io/optimalnothing90/flexd`, for amd64 and arm64: nothing to clone or build any more ([quickstart](docs/quickstart.md), [update and remove](docs/install.md)).
+  Installed from a clone? Stay in its folder, so that your data is found; [Update](docs/install.md#update) says how.
 
 ## 0.9.0 (2026-12-30)
 
@@ -67,7 +67,7 @@ The page has a new look. Words, addresses and what it can do are the same, and s
 
 For whoever sees flexd for the first time.
 
-- **Before you update a bundle with its own EMHASS**: its settings move into a volume, [once, in a few commands](docs/quickstart.md#once-from-a-version-before-080-with-the-emhass-of-the-bundle). Until that is done Docker refuses to
+- **Before you update a bundle with its own EMHASS**: its settings move into a volume, [once, in a few commands](docs/install.md#once-from-a-version-before-080-with-the-emhass-of-the-bundle). Until that is done Docker refuses to
   start, and the old EMHASS keeps running with its settings. With an EMHASS of your own there is nothing to do.
 - The services of the bundle start again after the computer does, unless you have stopped them.
 - The demo needs one port only, 8322 (`FLEXD_DEMO_PORT`), and its times leave room for both programs at any hour.

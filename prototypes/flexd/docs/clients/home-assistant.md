@@ -15,7 +15,7 @@ flexd names the best time, and the machine or you start it. **Discovery and mess
 Every machine in flexd is a device in Home Assistant, with its name and its programs. Made, renamed or removed in flexd means the same there. It needs Home Assistant
 2024.11 or newer and an MQTT broker that both reach, with `mqtt.enabled: true` in flexd ([settings](../settings.md)).
 
-1. **Use the broker already connected to Home Assistant** [in flexd](../quickstart.md#mqtt). If you have none, add the bundled broker in Home Assistant: Settings, Devices & services, Add integration, *MQTT*. With the broker of the bundle the user is `client` and the password
+1. **Use the broker already connected to Home Assistant** [in flexd](../install.md#mqtt). If you have none, add the bundled broker in Home Assistant: Settings, Devices & services, Add integration, *MQTT*. With the broker of the bundle the user is `client` and the password
    `FLEXD_MQTT_CLIENT_PASSWORD`. The machines appear at once.
 2. **Import one blueprint**, [`flexd_messages.yaml`](home-assistant/flexd_messages.yaml) (Settings, Automations & scenes, Blueprints, Import blueprint; paste the address of the file on
    GitHub), and make one automation of it.

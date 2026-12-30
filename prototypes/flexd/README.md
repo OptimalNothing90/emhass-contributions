@@ -1,11 +1,14 @@
 # flexd
 
-Some things in a house can wait: the dishwasher, the washing, the car, the water heater. flexd finds out what the house
-needs and by when, lets [EMHASS](https://github.com/davidusb-geek/emhass) plan it together with the sun, the prices and
-the battery, and says when each thing should run. EMHASS is the open energy planner behind it: a program of its own that flexd needs.
-The demo brings one along.
+**A planning proxy in front of EMHASS.** Whatever wants a plan asks flexd: your automation, evcc for the car, the washing
+machine, the dishwasher. flexd adds the car and the machines to what is asked and asks [EMHASS](https://github.com/davidusb-geek/emhass)
+once, so they end up in one plan with the sun, the prices and the house battery. EMHASS is the open energy planner behind it, a
+program of its own that flexd needs.
 
-**flexd recommends. It switches nothing.** People start their machines, and your automations switch the rest, each with
+**With evcc, charging the car is part of that plan.** flexd answers evcc's optimizer calls. So far it has watched one real car for
+one night (27 requests, all answered) and has steered none.
+
+**flexd switches nothing.** People start their machines, evcc runs the charger, and your automations switch the rest, each with
 a rule for the case that flexd falls silent.
 
 ![Today: a card for each machine and the next 24 hours](docs/images/page-today.png)
@@ -24,24 +27,25 @@ It is meant for your own network, not for the internet.
 
 | | |
 |---|---|
+| In the maintainer's house, since 2026-12-30 | the house's automation asks flexd instead of EMHASS, and EMHASS controls the house as before. With flexd stopped, the automation asked EMHASS itself and had its plan |
 | In the maintainer's house, since 2026-12-26 | seeing from a power meter that the washing machine or dryer runs; Loxone with the files flexd writes for it, buttons and values; Home Assistant showing what flexd says |
-| Running beside the real thing, not in charge | one plan for the whole house, fed with a copy of the house's real requests; evcc with a real car, only watched |
-| Only in tests and simulation | starting a machine by its remote start; a car that charges when flexd says so |
+| Watched only | evcc with a real car, one night |
+| Only in tests and simulation | a machine or a car in the plan that the real EMHASS works by; starting a machine by its remote start; a car that charges when flexd says so |
 | In another house | an older version, beside that household's own control, to compare |
 
 arm64 has run under emulation, not on a board of its own. Keep your existing fallback, and tell what happened: [issues](https://github.com/OptimalNothing90/emhass-contributions/issues).
 
 ## Will it work in my house?
 
-**Try the [local demo](docs/quickstart.md#1-try-it)** with Docker. It brings a simulated house and a separate EMHASS. Nothing to clone or build:
-[fetch seven files](docs/quickstart.md#get-the-files) and start it. Ask when to start a dishwasher, then compare the cost of waiting with starting now.
+**Try the [local demo](docs/install.md#try-it-the-demo)** with Docker. It brings a simulated house and a separate EMHASS. Nothing to clone or build:
+[fetch seven files](docs/quickstart.md#1-get-the-files) and [start it](docs/install.md#try-it-the-demo). Ask when to start a dishwasher, then compare the cost of waiting with starting now.
 
 For real recommendations a machine with a timer is enough to act on a suggestion. Start with one you can check yourself.
 
 | What you have | What it takes |
 |---|---|
 | EMHASS, asked for plans by an automation of yours | Only one may ask, because EMHASS keeps only the last plan. So your automation [asks through flexd](docs/one-address.md): it changes one address. Do that before you add a machine. |
-| Home Assistant without EMHASS | Sensors for solar power and consumption, your prices, and a computer with Docker for flexd ([add-on?](docs/clients/home-assistant.md#where-flexd-runs)). EMHASS runs there too, or as Home Assistant add-on. [Get the files](docs/quickstart.md#get-the-files), then [step 2](docs/quickstart.md#2-choose-who-asks-emhass) and [step 3](docs/quickstart.md#3-an-emhass-for-your-house). MQTT is optional. |
+| Home Assistant without EMHASS | Sensors for solar power and consumption, your prices, and a computer with Docker for flexd ([add-on?](docs/clients/home-assistant.md#where-flexd-runs)). EMHASS runs there too, or as Home Assistant add-on. The [quickstart](docs/quickstart.md) sets up both with one Compose file. MQTT is optional. |
 | Unraid | [One container from the image](docs/unraid.md). |
 | Loxone without Home Assistant | You still need EMHASS and [forecasts](docs/forecasts.md). The [files for Loxone Config](docs/clients/loxone.md#the-shortest-way) connect machines. |
 | evcc | The demo car is a daily energy target. The [evcc optimizer](docs/evcc.md) is a separate experiment, disabled by default. |
@@ -51,7 +55,7 @@ For real recommendations a machine with a timer is enough to act on a suggestion
 | You | Read |
 |---|---|
 | live in the house | [The page](docs/page.md) |
-| install and look after it | [Quickstart](docs/quickstart.md) (install, update, remove), [Unraid](docs/unraid.md), [EMHASS beside flexd](docs/emhass.md), [one plan by one changed address](docs/one-address.md), [who can reach what](docs/exposure.md), [settings](docs/settings.md), [changes and updates](CHANGELOG.md) |
+| install and look after it | [Quickstart](docs/quickstart.md) (EMHASS with flexd in front), [install, update, remove](docs/install.md), [Unraid](docs/unraid.md), [EMHASS beside flexd](docs/emhass.md), [one plan by one changed address](docs/one-address.md), [who can reach what](docs/exposure.md), [settings](docs/settings.md), [changes and updates](CHANGELOG.md) |
 | connect a home automation | [Any automation](docs/clients/any-automation.md): two calls. Or [Home Assistant](docs/clients/home-assistant.md), [Node-RED](docs/clients/node-red.md), [ioBroker](docs/clients/iobroker.md), [Loxone](docs/clients/loxone.md) |
 | are an agent, or use one | [Agents](docs/clients/agents.md) |
 | have an electric car and evcc | [evcc](docs/evcc.md) |
