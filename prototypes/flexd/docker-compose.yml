@@ -53,6 +53,8 @@ services:
       # where EMHASS reads your sensors (quickstart, step 3)
       EMHASS_URL: ${HASS_URL:-https://homeassistant.invalid:8123/}
       EMHASS_KEY: ${HASS_TOKEN:-}
+      # empty on purpose: without HASS_TOKEN, EMHASS then looks for no Home Assistant
+      SUPERVISOR_TOKEN: ""
       TIME_ZONE: ${FLEXD_TIMEZONE:-Europe/Paris}
 
   mosquitto:

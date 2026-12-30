@@ -24,10 +24,10 @@ It is meant for your own network, not for the internet.
 
 | | |
 |---|---|
-| In the maintainer's house, since 2026-12-26 | recognising washing machine and dryer from a power meter; Loxone with the files flexd writes, buttons and values; Home Assistant watching |
-| Compared, not yet in charge | the one plan for the whole house, with real requests on a copy; evcc with a real car, watched only |
-| Tests and simulation only | machines started by a remote start, a car charged on flexd's word |
-| Somebody else | one household runs an older version beside its own control, to compare |
+| In the maintainer's house, since 2026-12-26 | seeing from a power meter that the washing machine or dryer runs; Loxone with the files flexd writes for it, buttons and values; Home Assistant showing what flexd says |
+| Running beside the real thing, not in charge | one plan for the whole house, fed with a copy of the house's real requests; evcc with a real car, only watched |
+| Only in tests and simulation | starting a machine by its remote start; a car that charges when flexd says so |
+| In another house | an older version, beside that household's own control, to compare |
 
 arm64 has run under emulation, not on a board of its own. Keep your existing fallback, and tell what happened: [issues](https://github.com/OptimalNothing90/emhass-contributions/issues).
 
@@ -66,6 +66,8 @@ More about: [machines with a program](docs/devices.md), [forecasts from outside]
 | **device** | a machine that runs programs, such as a dishwasher |
 | **need** | what the house wants done by a time: one run of a device, or a demand |
 | **demand** | a need for energy that a client sends: so many Wh, at most so many watts, until then |
+| **client** | whatever talks to flexd: a home automation, a script, an agent, evcc |
+| **setpoint** | the watts a demand should get now |
 | **plan** | EMHASS's answer for all needs together, with a setpoint per demand and a start time per device |
 | standing demand | a demand that `flexd.yaml` repeats every day |
 | fixed load | a load EMHASS plans without flexd |
