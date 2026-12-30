@@ -56,7 +56,8 @@ underlined link. On the day ahead the price stands on top and the dearer hours a
 "jetzt" alone under a noted start (wording as before), two yellow cards look equally urgent, and the wall shows no clock.
 
 **Checked.** After the merge of 0.8.1: suite `2188 passed, 1 skipped, 1 failed`, the failure being the version bumped while it ran; then `tests/test_docs.py` 165 passed, and the page tests with 0.9.0 `348 passed`. 320 px: no view wider
-than the screen. Guide pictures made anew with `python -m tests.screenshots`. Lines of CSS and page scripts: 1,570 before (0.8.1), 1,654 now, +5 %.
+than the screen. Guide pictures made anew with `python -m tests.screenshots`. Lines of CSS and page scripts: 1,570 before (0.8.1), 1,654 now, +5 %. CI on `main` at 21fcd9b, Linux: `2189 passed, 1 skipped`. Tagged `flexd-v0.9.0`;
+the image workflow skipped, nothing was uploaded.
 
 `simplify` with four reviewers: the turn is decided in the card instead of twice, dead rules and variables removed. `gpt-6.3-astra` on the code: 6 findings. Fixed: `toSorted` is missing in Safari before 16; a timer's machine turned
 yellow at its start; a load whose turn had come without a time stayed white; a long name made the page wider than a phone; the focus on *Undo* was as dark as its ground. Not fixed: the yellow logo (above).
@@ -65,4 +66,4 @@ yellow at its start; a load whose turn had come without a time stayed white; a l
 
 - Keyboard focus is lost when the pressed button is gone after the press. It was so before; the new order does not change it.
 - The yellow on the phone and on the wall are two rules, in `page.js` and in the server. They agree today.
-- Not checked: a real iPhone, Safari, a real tablet on a wall. The Linux font is checked by the CI only.
+- Not checked: a real iPhone, Safari, a real tablet on a wall.
