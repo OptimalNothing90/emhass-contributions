@@ -324,6 +324,7 @@ export function draw(always = true) {
   const data = JSON.stringify([language, gone, view(), state.now.slice(0, 16), { ...state, timeline: 0 }], (name, value) => (name === "now" ? 0 : value));
   if (!always && data === shown) return;
   shown = data;
+  const card = document.activeElement?.closest("section")?.getAttribute("aria-labelledby");
   const focus = document.activeElement?.id;
   const open = [...main.querySelectorAll("details[open]")].map((d) => [d.id, d.dataset.about]);
   document.documentElement.lang = language;
@@ -349,6 +350,8 @@ export function draw(always = true) {
     if (section?.dataset.about === about) section?.setAttribute("open", "");
   }
   if (focus) document.getElementById(focus)?.focus();
+  // the button that held it may be gone, or folded away: the keyboard stays at its card
+  if (card && document.activeElement === document.body) document.getElementById(card)?.focus({ preventScroll: true });
 }
 
 function switchLanguage() {
@@ -368,10 +371,8 @@ export async function change(work, done, { undo = false } = {}) {
     if (press && view() !== "wall") say([done ?? t("noted"), " ", h("button", { id: "undo", onclick: () => change(() => api("POST", `undo/${press}`), t("undone")) }, t("undo"))], 60);
     else say(done ?? "");
     await load({ redraw: true });
-    // its card may have moved up or down: it stays in sight, and the keyboard stays in it
-    const at = from && main.querySelector(`[aria-labelledby="${from}"]`);
-    at?.scrollIntoView({ block: "nearest" });
-    if (at && !at.contains(document.activeElement)) at.querySelector("h2")?.focus({ preventScroll: true });
+    // its card may have moved up or down: it stays in sight
+    if (from) main.querySelector(`[aria-labelledby="${from}"]`)?.scrollIntoView({ block: "nearest" });
   } catch (error) {
     if (error instanceof LoggedOut) key ? isOver() : ask(() => change(work, done, { undo }));
     else if (error instanceof TypeError || error.name === "TimeoutError") await load();
@@ -515,8 +516,13 @@ function card(device) {
   // nothing that ends a run stands beside something that is pressed every day
   const apart = (part) => h("div.row.apart", {}, button(part, "", report("cancel")));
   // what is not needed every day waits behind this; for a machine that waits, gathered here
-  const other = (more, ...content) => h("details", { id: id("other"), "data-about": of, ...more },
-    h("summary", { id: id("other-open") }, t("otherwise")), ...content);
+  // folded away again, what was chosen in it is forgotten: the line says what a press sends
+  const other = (open, ...content) => h("details", { id: id("other"), "data-about": of, open, ontoggle: ({ target }) => {
+    const chosen = [...target.querySelectorAll("[data-of]")].filter((input) => typed[input.id]);
+    if (target.open || !chosen.length) return;
+    for (const input of chosen) delete typed[input.id];
+    draw();
+  } }, h("summary", { id: id("other-open") }, t("otherwise")), ...content);
   const behind = [];
   const named = (p) => (device.programs.includes(p) ? called(p) : t("any_program"));
   const lines = [];
@@ -560,14 +566,7 @@ function card(device) {
       announce({ program: program.value === device.next_program ? null : program.value, ready_by: by.value || null, after: after.value || null, then: then.value || null, ...more,
         ...(another ? { another, load: what.value.trim() || null } : {}) });
     };
-    // folded away again, what was chosen is forgotten: the line says what a press sends
-    const forget = () => {
-      const chosen = [program, by, then, after].filter((input) => typed[input.id]);
-      if (!chosen.length) return;
-      for (const input of chosen) delete typed[input.id];
-      draw();
-    };
-    return [program, loaded, forget, h("div.row", {}, field(t("program"), program), another && field(t("load_name"), what),
+    return [program, loaded, h("div.row", {}, field(t("program"), program), another && field(t("load_name"), what),
       field(device.usual_ready_by ? t("ready_by_rule", when(device.usual_ready_by)) : t("ready_by_needed"), by), dryers.length > 0 && field(t("then"), then), (device.definition.type ?? "dryer") === "dryer" && (loads.length > 0 || typed[after.id]) && field(t("after"), after))];
   };
 
@@ -657,7 +656,7 @@ function card(device) {
     lines.push(h("p", {}, need?.ended_at ? need.state === "done" ? t("was_ready", when(need.ended_at)) : ending({ ready_at: need.ended_at, is_typical: true }) : t("watching")));
   } else {
     if (doubt && !isInside) lines.push(turn(h("p.big", {}, loud(doubt[0]))), h("div.row", {}, button("yes_finished", "", report("done")), doubt[1]));
-    const [program, loaded, forget, fields] = form(false), isMissed = need?.state === "missed", usual = device.usual_ready_by;
+    const [program, loaded, fields] = form(false), isMissed = need?.state === "missed", usual = device.usual_ready_by;
     lines.push(
       (doubt || full) && h("h3", {}, t("next_load")),
       isMissed && turn(h("p", {}, t("missed_text", when(need.ready_by), when(need.latest_start), called(need.program)))),
@@ -668,14 +667,14 @@ function card(device) {
       // the usual load is one line and one press
       usual && h("p", {}, loud(`${t("program")}: ${named(device.next_program)} · ${t("ready_by")} ${when(usual)}`)),
       h("div.row.load", {},
+        // under a full machine, taking out comes first
+        button("loaded_take", doubt || full ? "" : ".main", () => loaded({ take: true }), t(isMissed ? "again_take" : "loaded_take")),
         // without a usual time somebody has to say one
-        other({ open: !usual, ontoggle: (e) => e.target.open || forget() }, fields,
+        other(!usual, fields,
           h("div.row", {}, button("loaded", "", () => loaded(), t(isMissed ? "again_loaded" : "loaded")),
             // another load than the one before, which flexd only guesses about
             button("it_runs", "", () => (doubt ? post(device.id, "running", { source: "page", which: "new", program: program.value === "any" ? device.next_program : program.value })
-              : report("running", { source: "page", program: program.value === "any" ? null : program.value }))()))),
-        // under a full machine, taking out comes first
-        button("loaded_take", doubt || full ? "" : ".main", () => loaded({ take: true }), t(isMissed ? "again_take" : "loaded_take"))),
+              : report("running", { source: "page", program: program.value === "any" ? null : program.value }))())))),
       // it is in the way of the next one until somebody decides
       isMissed && h("div.row.apart", {}, button("cancel_load", "", post(need.id, "cancel"))),
     );
@@ -683,12 +682,12 @@ function card(device) {
   const queued = need?.state === "queued" ? [need, ...device.queue] : device.queue;
   let another = null;
   if (!device.watch_only && (live || queued.length || need?.state === "missed")) {
-    const [, add, , fields] = form(true);
+    const [, add, fields] = form(true);
     another = h("details", { id: id("another"), "data-about": "another" }, h("summary", { id: id("another-open") }, t("another")),
       fields, h("div.row", {}, button("add_load", ".main", () => add())));
   }
   const isWaiting = live && need.state !== "running" && !device.watch_only;
-  if (isWaiting) lines.push(other({}, ...behind, isHouse() && need.start_at && why(device, need), another));
+  if (isWaiting) lines.push(other(false, ...behind, isHouse() && need.start_at && why(device, need), another));
   lines.push(question(device), onTrial(device));
   if (queued.length) lines.push(h("h3", {}, t("queue")), h("ol.queue", {}, ...queued.map((n, i) => waiting(n, live || i > 0, need?.state === "running"))));
   if (!isWaiting) lines.push(another);
