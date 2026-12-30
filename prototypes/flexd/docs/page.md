@@ -65,7 +65,7 @@ that the machine was started: "Did it run?". A load that is too late to be ready
 
 **Times and durations of the typical programs are estimates**, and the card says so. Compare the duration with the one your machine shows.
 
-**Undo** stands at the top for a minute after every press that concerns a machine or an exception. It is refused when somebody else has changed the
+**Undo** stands at the foot of the screen for a minute after every press that concerns a machine or an exception. It is refused when somebody else has changed the
 same since. A message that has gone out to other apps stays there.
 
 **"Does this measured run belong to quick?"** When a [power meter](devices.md#let-a-power-meter-find-the-programs) has seen a program and exactly one that you have described can

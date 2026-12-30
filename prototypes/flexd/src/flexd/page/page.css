@@ -58,8 +58,10 @@ nav a[aria-current] { color: var(--ink); border-color: var(--ink); font-weight: 
 @media (max-width: 40rem) {
   nav { order: 1; flex-basis: 100%; }
 }
-main { max-width: 80rem; margin: auto; padding: var(--pad); outline: none; }
-#message { position: sticky; top: 0; z-index: 1; margin: 0; padding: var(--gap) var(--pad); background: var(--ink); color: var(--ground); }
+main { max-width: 80rem; margin: auto; padding: var(--pad) var(--pad) 6rem; outline: none; }
+/* over the foot of the screen, so that no button moves when it comes or goes */
+html { scroll-padding-bottom: 6rem; }
+#message { position: fixed; bottom: 0; left: 0; right: 0; z-index: 1; margin: 0; padding: var(--gap) var(--pad); background: var(--ink); color: var(--ground); }
 #message:empty { display: none; }
 #message button { margin-left: var(--gap); color: inherit; border-color: currentColor; }
 #message button:focus-visible { outline-color: currentColor; }
@@ -163,7 +165,7 @@ progress { width: 100%; height: .6rem; accent-color: var(--planned); }
 /* read from the other side of the kitchen */
 body.wall { font-size: clamp(1.4rem, 3.2vw, 2.6rem); }
 body.wall header { font-size: 1rem; }
-body.wall main { max-width: none; }
+body.wall main { max-width: none; padding-bottom: var(--pad); }
 body.wall h1 { font-size: 1.5em; margin: 0; }
 .nothing { margin-top: 15vh; font-size: 1.6em; font-weight: 600; }
 .running { list-style: none; padding: 0; color: var(--quiet-ink); }
