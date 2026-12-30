@@ -11,6 +11,8 @@ Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machin
 
 ## 0.9.3 (2026-12-30)
 
+- **When EMHASS refuses, the page says at once why and what helps**, and the card of the machine points to it.
+- The message after a press lies over the foot of the screen, so that no button moves. The warning about a missing token no longer claims anything about your network.
 - **A full disk is said on the page**, among what needs attention, and as `problem.code` `disk` in `GET /api/v1/status`. Before, only the log knew until somebody wanted to save something.
 - The limit of a power group is checked in every plan. Before, flexd relied on EMHASS when no machine was in the plan.
 - For whoever reads the code: `devices.py` is four files now, by what they answer ([where is what](docs/developers.md#where-is-what)). Nothing works differently.

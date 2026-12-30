@@ -46,3 +46,5 @@ A refresh in the same moment prolongs by nothing, and never shortens. They name 
 houses lived over New Year.
 
 **Known and left**: an answer about all machines reads the times once, but until when the plan holds for each machine; a plan that changes in between can show for a moment in one answer. As before.
+
+An EMHASS that is configured wrongly is noticed with the first load only, because flexd asks for no plan before there is something to plan. A trial at the start would say it earlier. That is new behaviour, and a decision for a package of its own.
