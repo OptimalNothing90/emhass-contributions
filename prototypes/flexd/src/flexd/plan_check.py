@@ -77,8 +77,7 @@ def verify_plan_structure(
             nominal, least = entry.get("nominal_power_w"), entry.get("min_power_w")
             if nominal is None or least is None:
                 continue  # adopted by an earlier version
-            slack = 0.01 * nominal  # as in Actions.setpoint
-            if value > nominal + slack or OFF_BELOW_W <= value < least - slack:
+            if not can_draw(value, nominal, least):
                 raise PlanStructureError(
                     f"plan record {i} runs {demand_id} at {value:.0f} W; it can only "
                     f"run at {least:.0f} to {nominal:.0f} W. EMHASS drops the on/off "
@@ -94,6 +93,12 @@ def verify_plan_structure(
                 f"plan starts at {records[0]['timestamp']}, payload was anchored at "
                 f"{anchor.isoformat()}; check ts_round against EMHASS's method_ts_round"
             )
+
+
+def can_draw(watts: float, nominal: float, least: float) -> bool:
+    """A solver is not exact: one percent of the most it draws."""
+    slack = 0.01 * nominal
+    return watts < OFF_BELOW_W or least - slack <= watts <= nominal + slack
 
 
 def check_solution(

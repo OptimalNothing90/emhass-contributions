@@ -393,7 +393,7 @@ def test_the_budget_covers_the_whole_cycle(tmp_path):
         await asyncio.sleep(timeout_s)
         raise TimeoutError
 
-    async def live(payload, last_generated_at=None):
+    async def live(payload):
         await asyncio.sleep(5)
 
     house.driver.dry_run, house.driver.run_cycle = slow, live

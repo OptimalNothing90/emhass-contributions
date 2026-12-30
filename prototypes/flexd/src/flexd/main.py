@@ -3,7 +3,8 @@
 import asyncio
 import logging
 import os
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import uvicorn
@@ -28,7 +29,7 @@ from flexd.emhass_driver import EmhassDriver
 from flexd.household import Exceptions
 from flexd.learned import Learned
 from flexd.links import Links
-from flexd.models import FORCED
+from flexd.models import FORCED, utcnow
 from flexd.joint import JointPlanner, Schedule
 from flexd.plan_view import PlanView
 from flexd.registry import Registry
@@ -46,6 +47,8 @@ from flexd.transports.rest_api import create_app
 log = logging.getLogger("flexd")
 
 EMHASS_TRIES, EMHASS_RETRY_S = 15, 2.0
+SETTINGS_PAUSE_S = 600.0  # EMHASS is there: how often its settings are looked at
+CLOCK_IS_SET = datetime(2026, 1, 1, tzinfo=UTC)
 DEFAULT_CONFIG = Path("/config/flexd.yaml")
 
 
@@ -63,32 +66,48 @@ async def ask_emhass(cfg: FlexdConfig, driver: EmhassDriver) -> None:
         answer = await driver.config()
     agree_with_emhass(cfg, answer or known)
     if answer:
-        write_json(memory, _shared(answer))
+        _remember(memory, answer)
 
 
-def _shared(answer: dict) -> dict:
-    return {k: answer.get(k) for k in ("optimization_time_step", "method_ts_round")}
+def _remember(memory: Path, answer: dict) -> None:
+    """For a start without EMHASS."""
+    shared = {k: answer.get(k) for k in ("optimization_time_step", "method_ts_round")}
+    write_json(memory, shared, needed=False)
 
 
 async def emhass_differs(
-    cfg: FlexdConfig, driver: EmhassDriver, pause_s: float = 60.0
-) -> bool:
-    """EMHASS was away when flexd started, or its settings have changed since. True when
-    flexd has to start again with what it says now; what the user gave stays."""
+    cfg: FlexdConfig,
+    driver: EmhassDriver,
+    read_again: Callable[[], FlexdConfig],
+    pause_s: float = 60.0,
+) -> None:
+    """Ends when flexd has to start again with what EMHASS says now: it was away when flexd
+    started, or its settings have changed since. What the user gave stays."""
     open_ones = [n for n in FALLBACK if cfg._origins.get(n) in ("default", "EMHASS")]
-    answer = None
-    while open_ones and not answer:
+    while True:
         await asyncio.sleep(pause_s)
         answer = await driver.config()
-    if not answer:
-        return False
-    try:
-        said = emhass_values(answer)
-    except ValueError as exc:
-        log.error("flexd cannot work with EMHASS's settings: %s", exc)
-        return False
-    write_json(cfg.data_dir / "emhass.json", _shared(answer))
-    return any(said[n] not in (None, getattr(cfg, n)) for n in open_ones)
+        if not answer:
+            continue
+        pause_s = SETTINGS_PAUSE_S
+        try:
+            said = emhass_values(answer)
+            if all(said[n] in (None, getattr(cfg, n)) for n in open_ones):
+                continue
+            agree_with_emhass(read_again(), answer)  # or the new start would fail
+        except ValueError as exc:
+            log.error("flexd cannot work with EMHASS's settings: %s", exc)
+            continue
+        _remember(cfg.data_dir / "emhass.json", answer)
+        return
+
+
+async def wait_for_the_clock() -> None:
+    """A small computer without a clock of its own starts in 1970, until it has asked the
+    network. By that time every stored day would be thrown away."""
+    while utcnow() < CLOCK_IS_SET:
+        log.warning("the clock says %s; waiting until it is set", utcnow())
+        await asyncio.sleep(5)
 
 
 class Flexd:
@@ -253,6 +272,7 @@ async def _run_once() -> bool:
         logging.basicConfig(level=cfg.log_level)
         if cfg.log_level.upper() != "DEBUG":  # it logs whole addresses, keys included
             logging.getLogger("httpx").setLevel(logging.WARNING)
+        await wait_for_the_clock()
         cfg.data_dir.mkdir(parents=True, exist_ok=True)
         driver = EmhassDriver(cfg.emhass_url, token=secret(cfg.emhass_token))
         await ask_emhass(cfg, driver)
@@ -286,10 +306,11 @@ async def _run_once() -> bool:
     if cfg.mqtt.enabled:
         work.append(flexd.mqtt.run())
     web, *_ = parts = [asyncio.create_task(part) for part in work]
-    watch = asyncio.create_task(emhass_differs(cfg, driver))
+    watch = asyncio.create_task(emhass_differs(cfg, driver, lambda: load_config(path)))
     try:
         await asyncio.wait({*parts, watch}, return_when=asyncio.FIRST_COMPLETED)
-        if not web.done() and watch.done() and watch.result():
+        if not web.done() and watch.done():
+            watch.result()  # or what it failed with
             server.should_exit = True
             await web
             return True
@@ -306,7 +327,7 @@ async def _run_once() -> bool:
         await asyncio.gather(*parts, watch, return_exceptions=True)
         await flexd.scheduler.stop()  # or it goes on beside the next one
         # a refresh inside the debounce window must reach the disk
-        flexd.actions.registry.flush()
+        flexd.actions.registry.close()
 
 
 def cli() -> None:

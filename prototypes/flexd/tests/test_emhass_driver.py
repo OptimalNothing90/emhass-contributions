@@ -174,13 +174,6 @@ async def test_other_503_stays_an_http_error():
 
 
 @respx.mock
-async def test_stale_generated_at_rejected(driver):
-    serve(fixture("plan_ok.json"))
-    with pytest.raises(PlanRejected, match="is older than"):
-        await driver.run_cycle({}, last_generated_at="2026-07-05T12:00:06Z")
-
-
-@respx.mock
 async def test_ok_without_generated_at_rejected(driver):
     bad = fixture("plan_ok.json")
     bad["generated_at"] = None
@@ -266,7 +259,7 @@ async def test_two_solves_in_one_second_are_two_plans(driver):
     new = fixture("plan_ok.json")
     old = {**new, "plan": new["plan"][:1]}
     post, _ = serve(new, plan_before=old)
-    plan = await driver.run_cycle({}, last_generated_at="2026-07-05T12:00:05Z")
+    plan = await driver.run_cycle({})
     assert len(plan["plan"]) == 2
     assert post.call_count == 1
 
@@ -291,7 +284,6 @@ async def test_new_run_with_the_old_plan_is_solved_again(driver):
     assert post.call_count == 2
 
 
-# -- #1 Medium 8: generated_at ordering was a lexicographic string compare --
 def _plan_with_generated_at(value):
     plan = fixture("plan_ok.json")
     plan["generated_at"] = value
@@ -299,38 +291,10 @@ def _plan_with_generated_at(value):
 
 
 @respx.mock
-async def test_newer_plan_in_negative_offset_accepted_despite_string_order(driver):
-    # 11:30:05-01:00 is 12:30:05Z, newer than the last plan; as strings "11:30" < "12:00"
-    serve(_plan_with_generated_at("2026-07-05T11:30:05-01:00"))
-    plan = await driver.run_cycle({}, last_generated_at="2026-07-05T12:00:05Z")
-    assert plan["generated_at"] == "2026-07-05T11:30:05-01:00"
-
-
-@respx.mock
-async def test_older_plan_in_positive_offset_rejected_despite_string_order(driver):
-    # 14:00:04+02:00 is 12:00:04Z, before the last plan; as strings "14:00" > "12:00"
-    serve(_plan_with_generated_at("2026-07-05T14:00:04+02:00"))
-    with pytest.raises(PlanRejected, match="is older than"):
-        await driver.run_cycle({}, last_generated_at="2026-07-05T12:00:05Z")
-
-
-@respx.mock
 async def test_unparseable_generated_at_rejected(driver):
     serve(_plan_with_generated_at("yesterday"))
     with pytest.raises(PlanRejected, match="unparseable"):
-        await driver.run_cycle({}, last_generated_at=None)
-    serve(_plan_with_generated_at("yesterday"))
-    with pytest.raises(PlanRejected, match="unparseable"):
-        await driver.run_cycle({}, last_generated_at="2026-07-05T12:00:05Z")
-
-
-@respx.mock
-async def test_unparseable_last_generated_at_is_ignored(driver):
-    # a persisted value no current parser accepts must not pin the service to
-    # "rejected" until someone removes the adopted-plan file
-    serve(fixture("plan_ok.json"))
-    plan = await driver.run_cycle({}, last_generated_at="garbage")
-    assert plan["status"] == "ok"
+        await driver.run_cycle({})
 
 
 @respx.mock
@@ -358,3 +322,10 @@ async def test_a_busy_emhass_is_asked_once_more_by_the_live_cycle(monkeypatch):
     ]
     assert await EmhassDriver(base).run_cycle({}) == plan
     assert post.call_count == 2 and slept == [2.0]
+
+
+@respx.mock
+async def test_a_clock_that_was_put_back_costs_no_plan(driver):
+    """It is the plan of the run just asked for, whatever hour it names."""
+    serve(_plan_with_generated_at("2020-01-01T00:00:00Z"))
+    assert (await driver.run_cycle({}))["status"] == "ok"

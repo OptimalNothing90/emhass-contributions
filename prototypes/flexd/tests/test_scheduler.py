@@ -31,9 +31,9 @@ class FakeDriver:
         self.result, self.error, self.calls = result, error, []
         self.kwargs = []  # what the scheduler handed the driver besides the payload
 
-    async def run_cycle(self, payload, last_generated_at=None, **kw):
+    async def run_cycle(self, payload, **kw):
         self.calls.append(payload)
-        self.kwargs.append({"last_generated_at": last_generated_at, **kw})
+        self.kwargs.append(kw)
         if self.error:
             raise self.error
         return self.result() if callable(self.result) else self.result
@@ -247,7 +247,7 @@ async def test_concurrent_run_once_serialized(registry):
         def __init__(self):
             self.calls = 0
 
-        async def run_cycle(self, payload, last_generated_at=None, **kw):
+        async def run_cycle(self, payload, **kw):
             self.calls += 1
             order.append(f"start{self.calls}")
             if self.calls == 1:
@@ -968,7 +968,7 @@ async def test_changes_during_a_long_solve_ask_for_one_more_not_many(registry):
     release, solves = asyncio.Event(), []
 
     class Slow(FakeDriver):
-        async def run_cycle(self, payload, last_generated_at=None):
+        async def run_cycle(self, payload):
             solves.append(payload)
             await release.wait()
             raise PlanRejected("no matter")
@@ -991,7 +991,7 @@ async def test_who_waits_shares_the_cycle_that_comes_first(registry):
     cycles = []
 
     class Counting(FakeDriver):
-        async def run_cycle(self, payload, last_generated_at=None):
+        async def run_cycle(self, payload):
             cycles.append(payload)
             await asyncio.sleep(0.05)
             raise PlanRejected("no matter")
@@ -1010,7 +1010,7 @@ async def test_a_stopped_scheduler_leaves_emhass_alone(registry):
     called = []
 
     class Slow(FakeDriver):
-        async def run_cycle(self, payload, last_generated_at=None):
+        async def run_cycle(self, payload):
             called.append("begun")
             await asyncio.sleep(0.2)
             called.append("ended")

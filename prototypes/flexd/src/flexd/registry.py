@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 # pending-clear bound: keep the newest across a long broker outage; the oldest were
 # most likely cleared by publish_plan's mapped-but-inactive OFF anyway
+WRITE_AGAIN_S = 60.0
 MAX_PENDING_CLEAR = 1000
 # ended runs stay this long: a late report can still correct them
 KEEP_ENDED = timedelta(days=7)
@@ -123,6 +124,7 @@ class Registry:
         self._dirty = False
         self._last_save = -float("inf")
         self._flush_timer: threading.Timer | None = None
+        self._is_closed = False
         self._load()
 
     # -- persistence -------------------------------------------------------
@@ -169,6 +171,26 @@ class Registry:
         return found
 
     def _save(self) -> None:
+        """For somebody who is waiting for the answer: nobody may be told that something is
+        kept which a restart would forget."""
+        try:
+            self._write()
+        except OSError:
+            demands, programs, cleared, self._next_revision = self._confirmed
+            self._demands, self._programs = {**demands}, {**programs}
+            self._pending_clear = [*cleared]
+            raise
+
+    def _keep(self) -> None:
+        """What nobody is waiting for counts at once, and reaches a full disk later."""
+        try:
+            self._write()
+        except OSError:
+            self._write_in(WRITE_AGAIN_S)
+
+    def _write(self) -> None:
+        if self._is_closed:
+            return  # the file is another one's
         content = {
             "demands": [
                 d.model_dump(mode="json", exclude=d.unused)
@@ -183,14 +205,7 @@ class Registry:
             "next_revision": self._next_revision,
             "pending_clear": self._pending_clear,
         }
-        try:
-            write_json(self._path, content, backup=True)
-        except OSError:
-            # nobody may be told that something is kept which a restart would forget
-            demands, programs, cleared, self._next_revision = self._confirmed
-            self._demands, self._programs = {**demands}, {**programs}
-            self._pending_clear = [*cleared]
-            raise
+        write_json(self._path, content, backup=True)
         self._note_confirmed()
         self._dirty = False
         self._last_save = time.monotonic()
@@ -210,23 +225,34 @@ class Registry:
         """Write now if the debounce window has passed, else arm one flush timer.
         Caller holds the lock."""
         if time.monotonic() - self._last_save >= self._save_debounce_s:
-            self._save()
-            return
+            self._keep()
+        else:
+            self._write_in(self._save_debounce_s)
+
+    def _write_in(self, seconds: float) -> None:
         self._dirty = True
         self._note_confirmed()
         if self._flush_timer is None:
-            self._flush_timer = threading.Timer(self._save_debounce_s, self.flush)
+            self._flush_timer = threading.Timer(seconds, self.flush)
             self._flush_timer.daemon = True
             self._flush_timer.start()
 
     def flush(self) -> None:
-        """Write a pending deferred change now (timer callback, and at shutdown)."""
+        """Write a pending deferred change now (the timer's callback)."""
         with self._lock:
             if self._flush_timer is not None:
                 self._flush_timer.cancel()
                 self._flush_timer = None
             if self._dirty:
-                self._save()
+                self._keep()
+
+    def close(self) -> None:
+        """The last write: no timer and no thread that is still at work writes after it."""
+        self.flush()
+        with self._lock:
+            self._is_closed = True
+            if self._flush_timer is not None:
+                self._flush_timer.cancel()
 
     # -- ownership guard ---------------------------------------------------
     def _check_owner(self, demand_id: str, source: str) -> Demand:
@@ -245,10 +271,15 @@ class Registry:
 
     # -- API ----------------------------------------------------------------
     def upsert(
-        self, demand: Demand, now: datetime | None = None, *, known: bool | None = None
+        self,
+        demand: Demand,
+        now: datetime | None = None,
+        *,
+        known: bool | None = None,
+        waits: bool = True,
     ) -> Demand:
         """Register or re-declare; `known`: refused when it is there already (False), or
-        not any more (True). `now` is injectable like refresh/list_active/sweep:
+        not any more (True). `waits`: somebody waits for the answer, see _save. `now` is injectable like refresh/list_active/sweep:
         expiry of the existing entry is judged against it, so pinned-time callers
         (materialize) never see wall-clock expiry."""
         with self._lock:
@@ -281,7 +312,7 @@ class Registry:
             if demand.prolongs(existing):
                 self._save_deferred()  # it only lives longer, like a refresh
             else:
-                self._save()
+                (self._save if waits else self._keep)()
             return demand.model_copy()
 
     def get(self, demand_id: str) -> Demand | None:
@@ -289,19 +320,19 @@ class Registry:
             d = self._demands.get(demand_id)
             return d.model_copy() if d is not None else None
 
-    def delete(self, demand_id: str, source: str) -> Demand:
+    def delete(self, demand_id: str, source: str, *, waits: bool = True) -> Demand:
         with self._lock:
             removed = self._check_owner(demand_id, source)
             self._remove([demand_id])
+            (self._save if waits else self._keep)()
             return removed
 
     def _remove(self, ids: list[str]) -> None:
         """Drop demands and queue their retained-topic clear in the same snapshot.
-        Caller holds the lock."""
+        Caller holds the lock and writes."""
         for demand_id in ids:
             del self._demands[demand_id]
         self._queue_clear(ids)
-        self._save()
 
     def refresh(
         self, demand_id: str, source: str, now: datetime | None = None
@@ -337,8 +368,8 @@ class Registry:
             changed = self._settle_all(now)
             if expired:
                 self._remove([d.id for d in expired])
-            elif changed:
-                self._save()
+            if expired or changed:
+                self._keep()
             return expired
 
     # -- taking back ---------------------------------------------------------
@@ -595,4 +626,4 @@ class Registry:
             kept = [i for i in self._pending_clear if i not in gone]
             if len(kept) != len(self._pending_clear):
                 self._pending_clear = kept
-                self._save()
+                self._keep()

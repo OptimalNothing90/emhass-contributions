@@ -9,6 +9,18 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.9.1 (2026-12-30)
+
+For months of running, without a new setting.
+
+- **MQTT.** The warning `mqtt publish at a change of the plan failed` after a reconnect is gone; it came from the old connection, and nothing was missing. A plan that is ready while flexd reconnects reaches `plan/state` and `plan/full` at once,
+  a publish that failed is tried again after ten seconds, `plan/full` is empty when there is no plan, and the end of a run is told although the broker was away.
+- **Retained commands are ignored**, now also `demands/.../delete`, `demands/.../refresh` and answers to messages: the broker repeats them at every connect. `demands/.../set` and `messages/.../news` may be retained as before.
+- **A full disk** ends nothing: flexd starts, plans and publishes. What it cannot save for you it refuses with HTTP 507 and the reason; before, that was a bare error 500.
+- **EMHASS's step length and rounding** are read again every ten minutes; before, flexd refused every plan after a change until somebody restarted it.
+- flexd waits for a clock that has not been set yet, and a clock that was put back costs no plan any more.
+- Fixed: a car planned just below its least power was not let go.
+
 ## 0.9.0 (2026-12-30)
 
 The page has a new look. Words, addresses and what it can do are the same, and so is every file flexd reads or writes.

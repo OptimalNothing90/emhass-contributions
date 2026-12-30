@@ -105,9 +105,9 @@ class Day:
         self.sent: list[dict] = []
         cycle = self.driver.__class__.run_cycle
 
-        async def noted(payload, last_generated_at=None):
+        async def noted(payload):
             self.sent.append(payload)
-            return await cycle(self.driver, payload, last_generated_at)
+            return await cycle(self.driver, payload)
 
         self.driver.run_cycle = noted
 

@@ -158,13 +158,8 @@ class EmhassDriver:
             return
         raise PlanRejected(msg)
 
-    async def run_cycle(
-        self, runtimeparams: dict, last_generated_at: str | None = None
-    ) -> dict:
-        """POST the optim, GET the plan, enforce the adopt-guards.
-
-        `last_generated_at` is the plan flexd adopted last, None when there is none.
-        """
+    async def run_cycle(self, runtimeparams: dict) -> dict:
+        """POST the optim, GET the plan, enforce the adopt-guards."""
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(OPTIM_TIMEOUT_S, connect=10.0),
             headers=self._headers,
@@ -192,17 +187,9 @@ class EmhassDriver:
         if plan.get("status") != "ok":
             raise PlanRejected(f"plan status is {plan.get('status')!r}")
         self._check_schema(plan.get("emhass_schema_version"))
-        # instants, not texts: another spelling of the time would refuse every plan
-        generated = _instant(plan.get("generated_at"))
-        if generated is None:
+        if _instant(plan.get("generated_at")) is None:
             raise PlanRejected(
                 f"plan generated_at {plan.get('generated_at')!r} is unparseable"
-            )
-        last = _instant(last_generated_at)
-        if last is not None and generated < last:
-            raise PlanRejected(
-                f"plan generated_at {plan['generated_at']} is older than "
-                f"{last_generated_at}"
             )
         return plan
 

@@ -156,7 +156,7 @@ async def test_the_file_names_the_time_of_the_solve_that_counted(tmp_path):
     clock = [datetime(2026, 7, 5, 11, 59, 59, tzinfo=UTC)]
 
     class Late(FakeDriver):
-        async def run_cycle(self, payload, last_generated_at=None):
+        async def run_cycle(self, payload):
             if clock[0].minute == 59:
                 clock[0] += timedelta(seconds=3)
                 raise PlanStartMoved("a step later")
@@ -185,7 +185,7 @@ async def test_only_a_refusal_is_one(tmp_path, status, result):
     answer = httpx.Response(status, request=httpx.Request("POST", "http://emhass"))
 
     class Answers(FakeDriver):
-        async def run_cycle(self, payload, last_generated_at=None):
+        async def run_cycle(self, payload):
             answer.raise_for_status()
 
     flexd.scheduler._driver = Answers()
@@ -292,19 +292,81 @@ def test_no_rules_on_purpose_stay_none(tmp_path):
     house.announce("house")
 
 
+async def goes_on(cfg, answer) -> bool:
+    try:
+        async with asyncio.timeout(0.2):
+            await main.emhass_differs(cfg, Emhass(answer), lambda: cfg, pause_s=0.01)
+    except TimeoutError:
+        return True
+    return False
+
+
+async def test_settings_that_change_later_are_noticed_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "SETTINGS_PAUSE_S", 0)
+    cfg = bare(tmp_path)
+    agree_with_emhass(cfg, EMHASS)
+    other = EMHASS | {"optimization_time_step": 30}
+    refused = {"optimization_time_step": 45}  # for a moment, while somebody types
+    async with asyncio.timeout(5):
+        answers = Emhass(EMHASS, refused, None, other)
+        await main.emhass_differs(cfg, answers, lambda: bare(tmp_path), pause_s=0)
+
+
+async def test_settings_the_house_cannot_start_with_end_nothing(tmp_path, monkeypatch):
+    """15 minutes at 2 kW fit into the group by a step of 30 minutes, not by one of 15."""
+    monkeypatch.setattr(main, "SETTINGS_PAUSE_S", 0.01)
+    text = (
+        "devices: [{id: w, programs: [{profile_w: [2000], step_min: 15}]}]\n"
+        "power_groups: [{id: g, max_power_w: 1500, members: [w]}]\n"
+        "deadline_rules: [{if_started_between: ['00:00', '23:59'], finish_by: '06:00'}]\n"
+    )
+    cfg = bare(tmp_path, text)
+    agree_with_emhass(cfg, EMHASS | {"optimization_time_step": 30})
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.3):
+            await main.emhass_differs(
+                cfg, Emhass(EMHASS), lambda: bare(tmp_path, text), pause_s=0
+            )
+    assert not (tmp_path / "emhass.json").exists()
+
+
+async def test_a_full_disk_does_not_keep_flexd_from_starting(tmp_path, monkeypatch):
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    cfg = bare(tmp_path)
+    monkeypatch.setattr(storage.tempfile, "mkstemp", full)
+    await main.ask_emhass(cfg, Emhass(EMHASS))
+    assert cfg.timestep_min == 15
+
+
+async def test_flexd_waits_for_a_clock_that_is_not_set_yet(monkeypatch):
+    times = iter([datetime(1970, 1, 1, tzinfo=UTC)] * 2 + [datetime.now(UTC)] * 9)
+    waited = []
+
+    async def sleep(seconds):
+        waited.append(seconds)
+
+    monkeypatch.setattr(main, "utcnow", lambda: next(times))
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+    await main.wait_for_the_clock()
+    assert len(waited) == 1  # each round reads the clock twice
+
+
 async def test_flexd_starts_again_when_emhass_turns_out_to_differ(tmp_path):
     cfg = bare(tmp_path)
     agree_with_emhass(cfg, None)  # nobody answered at the start: 30 minutes
-    changed = await main.emhass_differs(cfg, Emhass(None, None, EMHASS), pause_s=0)
-    assert changed
+    await main.emhass_differs(
+        cfg, Emhass(None, None, EMHASS), lambda: bare(tmp_path), pause_s=0
+    )
     fresh = bare(tmp_path)
     await main.ask_emhass(fresh, Emhass(None))
     assert fresh.timestep_min == 15  # what the new start goes by
     same = {"optimization_time_step": 15, "method_ts_round": "first"}
-    assert not await main.emhass_differs(fresh, Emhass(same), pause_s=0)
+    assert await goes_on(fresh, same)
     own = bare(tmp_path, "timestep_min: 30\nts_round: nearest\n")
     agree_with_emhass(own, None)
-    assert not await main.emhass_differs(own, Emhass(EMHASS), pause_s=0)
+    assert await goes_on(own, EMHASS)
 
 
 async def test_the_new_start_takes_the_place_of_the_old_one(tmp_path, monkeypatch):
@@ -338,7 +400,7 @@ async def test_the_new_start_takes_the_place_of_the_old_one(tmp_path, monkeypatc
     monkeypatch.setattr(main.uvicorn, "Server", Server)
     monkeypatch.setattr(main, "EmhassDriver", Driver)
     monkeypatch.setattr(main, "Flexd", Flexd)
-    monkeypatch.setattr(main, "emhass_differs", lambda c, d: differs(c, d, pause_s=0))
+    monkeypatch.setattr(main, "emhass_differs", lambda *a: differs(*a, pause_s=0))
     running = asyncio.create_task(main.run())
     async with asyncio.timeout(20):
         while len(starts) < 2:

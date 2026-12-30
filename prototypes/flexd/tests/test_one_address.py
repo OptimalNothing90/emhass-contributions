@@ -49,11 +49,11 @@ class Emhass:
     async def config(self):
         return self.saved
 
-    async def run_cycle(self, payload, last_generated_at=None):
+    async def run_cycle(self, payload):
         if not self.is_there:
             raise httpx.ConnectError("no route")
         self.sent.append(payload)
-        plan = await self.live.run_cycle(self.filled(payload), last_generated_at)
+        plan = await self.live.run_cycle(self.filled(payload))
         self.last_answer = httpx.Response(200, text=DONE)
         return plan
 
@@ -248,12 +248,20 @@ def test_a_full_disk_costs_the_house_nothing(tmp_path, monkeypatch):
     house, emhass, web = the_house(tmp_path)
 
     def full(*args, **kw):
-        raise OSError("No space left on device")
+        raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr("flexd.caller.write_json", full)
+    monkeypatch.setattr("flexd.storage.tempfile.mkstemp", full)
     assert ask(web, request(house)).status_code == 200
     assert house.scheduler.follows and len(emhass.sent) == 1
-    house.registry.sweep = full
+
+
+def test_a_fault_of_flexd_costs_the_house_nothing(tmp_path):
+    house, emhass, web = the_house(tmp_path)
+
+    def broken(*args, **kw):
+        raise RuntimeError("a fault of flexd")
+
+    house.registry.sweep = broken
     body = request(house)
     assert ask(web, body).status_code == 200 and emhass.asked_verbatim() == [body]
 

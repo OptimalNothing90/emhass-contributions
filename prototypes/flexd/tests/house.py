@@ -228,7 +228,7 @@ class LiveDriver:
     async def healthy(self):
         return self.answers == "ok"
 
-    async def run_cycle(self, payload, last_generated_at=None):
+    async def run_cycle(self, payload):
         self.live.append(payload)
         if error := self.live_errors.pop(0) if self.live_errors else None:
             raise error

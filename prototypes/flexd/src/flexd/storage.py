@@ -8,6 +8,8 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from flexd.errors import NotKept
+
 log = logging.getLogger(__name__)
 
 
@@ -15,10 +17,24 @@ def _backup(path: Path) -> Path:
     return path.with_suffix(path.suffix + ".bak")
 
 
-def write_json(path: Path, content: object, *, backup: bool = False) -> None:
+def write_json(
+    path: Path, content: object, *, backup: bool = False, needed: bool = True
+) -> bool:
     """The new file is complete on disk before it takes the place of the old one, which
     stays as `.bak` if wanted. The temporary name is unique, so that two writers never
-    share a file."""
+    share a file. Not `needed`: it can be found out again, and a full disk is only logged.
+    True: it is on the disk."""
+    try:
+        _replace(path, content, backup)
+        return True
+    except OSError as exc:
+        log.error("%s cannot be written: %s", path, exc)
+        if needed:
+            raise NotKept(f"flexd cannot write to its disk: {exc.strerror}") from exc
+        return False
+
+
+def _replace(path: Path, content: object, backup: bool) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

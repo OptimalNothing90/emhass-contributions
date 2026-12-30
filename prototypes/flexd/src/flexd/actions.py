@@ -33,7 +33,7 @@ from flexd.devices import (
     refusing,
 )
 from flexd.emhass_driver import NoSolution, PlanRejected
-from flexd.errors import Conflict, Invalid, NoAnswer, Refused, Unknown
+from flexd.errors import Conflict, Invalid, NoAnswer, NotKept, Refused, Unknown
 from flexd.explain import reasons, run_costs
 from flexd.household import REMIND_MIN, for_the_keeper, ring
 from flexd.meters import Meters
@@ -50,6 +50,7 @@ from flexd.models import (
 )
 from flexd.needs import PLANNING, ProgramNeed, State, follower_of
 from flexd.overview import at_the_moment, problem, timeline
+from flexd.plan_check import can_draw
 from flexd.plan_view import DemandView, overlap_wh
 from flexd.runtime_params import StaleInputs
 
@@ -291,7 +292,8 @@ class Actions:
         with self._cars:
             for demand in self.registry.list_active(now=now):
                 if demand.reserve_of:
-                    self._pass_on(demand, now)
+                    with contextlib.suppress(NotKept):  # the next plan does it again
+                        self._pass_on(demand, now)
         self.devices.take_times(now)
 
     def _pass_on(self, reserve: Demand, now: datetime) -> None:
@@ -1075,8 +1077,7 @@ class Actions:
             dv is None
             or (dv.revision is not None and demand.revision > dv.revision)
             # declared again with other limits since the solve: that value is not for it
-            or dv.setpoint_w > demand.nominal_power_w * 1.01
-            or 0 < dv.setpoint_w < demand.lowest_w * 0.99
+            or not can_draw(dv.setpoint_w, demand.nominal_power_w, demand.lowest_w)
         ):
             return None, "pending"
         opens = demand.window_start

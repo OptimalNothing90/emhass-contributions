@@ -34,3 +34,10 @@ class ChangedSince(Refused):
     """Somebody else has changed it since this client has read it."""
 
     status = 412
+
+
+class NotKept(Refused, OSError):
+    """The disk is full or cannot be written, and what a restart would forget is not
+    promised."""
+
+    status = 507

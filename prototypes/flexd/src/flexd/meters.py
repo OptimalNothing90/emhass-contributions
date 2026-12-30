@@ -14,7 +14,7 @@ from typing import Annotated
 from pydantic import Field, TypeAdapter
 
 from flexd.devices import DeviceManager
-from flexd.errors import Refused, Unknown
+from flexd.errors import NotKept, Refused, Unknown
 from flexd.metering import BIN, IDLE_W, PAUSE, SAME, Meter, Run
 from flexd.storage import read_json, write_json
 
@@ -100,10 +100,7 @@ class Meters:
             self._idle = self._idle | {device: watts}
             if self._path is None:
                 return
-            try:
-                write_json(self._path, self._idle)
-            except OSError as exc:  # it is found out again
-                log.error("what %s draws at rest cannot be kept: %s", device, exc)
+            write_json(self._path, self._idle, needed=False)
 
     @contextlib.contextmanager
     def at_rest(self, device: str, now: datetime) -> Iterator["EndRun | None"]:
@@ -185,14 +182,16 @@ class Meters:
             self._compare(device, watched, now)
 
     def _report(self, device: str, watched: _Watched, since, rested, now) -> None:
-        watched.reported = since
         try:
             need = self._devices.seen_running(
                 device, SOURCE, since, rested_since=rested, now=now
             )
             watched.need = need.id
+        except NotKept:
+            return  # the next reading says it again
         except Refused as exc:
             log.warning("%s runs, says its meter, but: %s", device, exc)
+        watched.reported = since
 
     def _compare(self, device: str, watched: _Watched, now: datetime) -> None:
         """A new BIN can say something new, a new reading alone does not."""

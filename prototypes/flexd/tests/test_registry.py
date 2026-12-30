@@ -236,8 +236,8 @@ def test_refresh_of_expired_demand_is_rejected(registry):
 def test_refresh_bursts_coalesce_into_one_save(tmp_path, monkeypatch):
     reg = _open(tmp_path, save_debounce_s=0.3)
     saves = []
-    real_save = reg._save
-    monkeypatch.setattr(reg, "_save", lambda: (saves.append(1), real_save()))
+    real_write = reg._write
+    monkeypatch.setattr(reg, "_write", lambda: (saves.append(1), real_write()))
     reg.upsert(make_demand(ttl_s=3600))  # explicit write, flushes immediately
     assert len(saves) == 1
     for _ in range(10):

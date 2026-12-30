@@ -182,6 +182,11 @@ NOTES = {
         "command the house battery, and says that evcc only watches. Checked with a real evcc "
         "and a simulated battery. For flexd 0.8.1."
     ),
+    "Q3": (
+        "Running for months: a broker that comes and goes, a full disk, a clock that is not "
+        "set and an EMHASS with other settings cost no plan and need nobody. What is left, and "
+        "which parts are dear to maintain, stands in the package. For flexd 0.9.1."
+    ),
 }
 
 

@@ -152,10 +152,8 @@ class Caller:
     ) -> None:
         self.last, self._first_step, self._inputs = now, first_step, None
         if self._path is not None:
-            try:
-                write_json(self._path, {"last": now.isoformat()})
-            except OSError as exc:
-                log.warning("after a restart flexd would ask by itself: %s", exc)
+            # without it flexd would ask by itself after a restart
+            write_json(self._path, {"last": now.isoformat()}, needed=False)
         try:
             if saved is None:
                 raise StaleInputs("EMHASS does not say how it is configured")
