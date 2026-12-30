@@ -222,13 +222,13 @@ def test_a_day_of_forced_charging_before_a_goal_is_one_closed_window():
 
 def test_a_plan_that_cannot_be_written_still_counts(tmp_path, monkeypatch, caplog):
     def full(*_, **__):
-        raise OSError("no space left on device")
+        raise OSError(28, "no space left on device")
 
     house = House(tmp_path, HOUR_LONG)
     house.announce("a", ready_by="20:00")
-    monkeypatch.setattr("flexd.plan_view.write_json", full)
+    monkeypatch.setattr("flexd.storage.tempfile.mkstemp", full)
     assert house.cycle() == "ok"
-    assert house.start("a") and "cannot be kept" in caplog.text
+    assert house.start("a") and "plan.json cannot be written" in caplog.text
 
 
 def test_runs_that_are_over_do_not_pile_up(tmp_path):

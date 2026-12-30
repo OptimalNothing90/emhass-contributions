@@ -105,8 +105,8 @@ class OnAnotherDay(EmhassDriver):
     async def dry_run(self, runtimeparams, *, timeout_s):
         return self._moved(await super().dry_run(runtimeparams, timeout_s=timeout_s))
 
-    async def run_cycle(self, runtimeparams, last_generated_at=None):
-        plan = await super().run_cycle(runtimeparams, last_generated_at)
+    async def run_cycle(self, runtimeparams):
+        plan = await super().run_cycle(runtimeparams)
         return plan | {"plan": self._moved(plan["plan"])}
 
 

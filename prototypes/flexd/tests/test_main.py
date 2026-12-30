@@ -27,7 +27,6 @@ async def test_mqtt_loop_survives_any_exception_and_reconnects():
         sleeps.append(s)
 
     link = MqttLink(MqttConfig(), None, client_factory=factory, sleep=fake_sleep)
-    link.bridge = object()
     with pytest.raises(Stop):
         await link.run()
     assert len(attempts) == 2

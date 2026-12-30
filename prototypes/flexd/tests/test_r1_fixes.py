@@ -64,12 +64,13 @@ def test_what_was_confirmed_survives_a_failure_after_it(tmp_path, monkeypatch):
             keep.delete("car", source="car")
         assert keep.get("car").expires_at == SEVEN + 8 * HOUR
         keep._last_save = -1e9  # not a moment ago: written at once
-        with pytest.raises(OSError):
-            keep.refresh("car", source="car", now=SEVEN + 8 * HOUR - STEP)
-    assert keep.get("car").expires_at == SEVEN + 8 * HOUR
+        later = keep.refresh("car", source="car", now=SEVEN + 8 * HOUR - STEP)
+        with pytest.raises(OSError):  # takes back itself, and not the refresh
+            keep.delete("car", source="car")
+    assert keep.get("car").expires_at == later.expires_at
     keep.flush()
     house.restart()
-    assert house.registry.get("car").expires_at == SEVEN + 8 * HOUR
+    assert house.registry.get("car").expires_at == later.expires_at
 
 
 @respx.mock

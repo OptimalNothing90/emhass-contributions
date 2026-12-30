@@ -50,7 +50,7 @@ class Emhass:
         self.meanwhile = None
         self.prices = {"unit_load_cost": 0.35, "unit_prod_price": 0.08}
 
-    async def run_cycle(self, payload, last_generated_at=None):
+    async def run_cycle(self, payload):
         now = self.clock()
         self.calls.append(payload)
         if self.error:

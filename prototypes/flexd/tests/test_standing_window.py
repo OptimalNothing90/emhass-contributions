@@ -56,7 +56,7 @@ class House:
             cycle_offset_s=offset_s,
         )
 
-    async def run_cycle(self, payload, last_generated_at=None):
+    async def run_cycle(self, payload):
         self.payloads.append((self.now, payload))
         if self.turns_late is not None and self.now >= self.turns_late:
             self.late = True

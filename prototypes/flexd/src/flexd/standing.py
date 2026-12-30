@@ -12,7 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from flexd.config import START_TOLERANCE_S, StandingDefinition
-from flexd.errors import Conflict, Unknown
+from flexd.errors import Conflict, NotKept, Unknown
 from flexd.localtime import parse_hhmm
 from flexd.models import CONFIG, Demand
 from flexd.registry import Registry
@@ -74,10 +74,12 @@ class StandingManager:
         # an empty one makes the day's devices run their full hours again
         return read_json(self._ledger_path, check) or {}
 
-    def _save_ledger(self) -> None:
-        text = json.dumps(self._ledger)
-        if text != self._written:
-            write_json(self._ledger_path, self._ledger, backup=True)
+    def _save_ledger(self, needed: bool = True) -> None:
+        """Not `needed`: nobody waits for the answer, and the next cycle tries again."""
+        text, path = json.dumps(self._ledger), self._ledger_path
+        if text != self._written and write_json(
+            path, self._ledger, backup=True, needed=needed
+        ):
             self._written = text
 
     def _windows(
@@ -168,7 +170,7 @@ class StandingManager:
             self._prune_ledger(now)
             for defn in self._defs.values():
                 self._accrue_one(defn, now, elapsed_lookup)
-            self._save_ledger()
+            self._save_ledger(needed=False)
 
     def _remaining_h(self, defn: StandingDefinition, entry: dict) -> float:
         if entry["done"]:
@@ -235,15 +237,15 @@ class StandingManager:
                                 defn, now, remaining_h, win_start, win_end
                             )
                             self._bridge(defn, demand, now, plan_starts, elapsed_lookup)
-                            self._registry.upsert(demand, now=now)
+                            self._registry.upsert(demand, now=now, waits=False)
                             break
                         # a previously-materialized instance must not keep soliciting
                         # energy; the window after this one may still need it
                         if self._registry.get(defn.id) is not None:
-                            self._registry.delete(defn.id, source=CONFIG)
+                            self._registry.delete(defn.id, CONFIG, waits=False)
                 except (Conflict, ValueError) as exc:  # one bad entry in the ledger
                     log.warning("standing %s skipped this cycle: %s", defn.id, exc)
-            self._save_ledger()
+            self._save_ledger(needed=False)
 
     def correct(
         self,
@@ -273,18 +275,28 @@ class StandingManager:
             if elapsed_lookup:  # what ran until now is in the meter's answer already
                 self._accrue_one(defn, now, elapsed_lookup)
             entry = self._entry_for_client(demand_id, now)
-            entry["day_target_override_h"] = hours + entry["elapsed_h"]
-            self._save_ledger()
+            override = hours + entry["elapsed_h"]
+            self._change(entry, day_target_override_h=override)
         return hours
 
     def mark_done(self, demand_id: str, now: datetime) -> None:
         self._definition(demand_id)
         with self._lock:
             entry = self._entry_for_client(demand_id, now)
-            entry["done"] = True
+            self._change(entry, done=True)
             if self._registry.get(demand_id) is not None:
-                self._registry.delete(demand_id, source=CONFIG)
+                self._registry.delete(demand_id, CONFIG, waits=False)
+
+    def _change(self, entry: dict, **said) -> None:
+        """What somebody has said counts when it is on the disk, or not at all."""
+        before = {**entry}
+        entry |= said
+        try:
             self._save_ledger()
+        except NotKept:
+            entry.clear()
+            entry |= before
+            raise
 
     def _definition(self, demand_id: str) -> StandingDefinition:
         try:

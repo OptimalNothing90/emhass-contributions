@@ -471,9 +471,7 @@ class Scheduler:
         self._payload, mapping = build(proposal.sequences, proposal.groups)
         try:
             async with asyncio.timeout(until - time.monotonic()):
-                plan = await self._driver.run_cycle(
-                    self._payload, last_generated_at=self._view.generated_at
-                )
+                plan = await self._driver.run_cycle(self._payload)
         except TimeoutError as exc:
             raise PlanRejected(
                 f"EMHASS needs longer than the {self._has_s:.0f} s there are for a plan"
@@ -535,8 +533,8 @@ class Scheduler:
                 "result": result,
                 "reason": reason,
             }
-            write_json(self._crumb_path, crumb)
-        except (OSError, TypeError, ValueError) as exc:
+            write_json(self._crumb_path, crumb, needed=False)
+        except (TypeError, ValueError) as exc:
             log.warning("%s cannot be written: %s", self._crumb_path, exc)
 
     # -- asked for from outside ------------------------------------------------------
