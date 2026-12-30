@@ -61,7 +61,7 @@ On a server without a screen, reach both pages with `ssh -L 5000:127.0.0.1:5000 
 
 ## Connect
 
-Both pages answer on this computer only. For anything on another one, a phone included, open flexd to your network with a token of its own, once. Never open it to the internet ([who can reach what](exposure.md)); on a computer that the internet can reach, put its home network address in the place of `0.0.0.0`.
+Both pages answer on this computer only. For anything on another one, a phone included, open flexd to your network with a token of its own, once. Never open it to the internet ([who can reach what](exposure.md)); on a computer that the internet can reach, put its home network address in the place of `0.0.0.0`. If you had made [links to the house](exposure.md) before, make them anew.
 
 ```bash
 printf 'FLEXD_BIND_ADDR=0.0.0.0\nFLEXD_API_TOKEN=%s\nFLEXD_API_TOKEN_FOR_READS=true\n' "$(openssl rand -hex 32)" >> .env
