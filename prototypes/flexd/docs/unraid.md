@@ -38,6 +38,8 @@ says who may ask it. These steps are checked against the image on a PC, not yet 
 **MQTT** for Home Assistant: add `FLEXD_MQTT_ENABLED=true`, `FLEXD_MQTT_HOST`, `FLEXD_MQTT_USERNAME` and `FLEXD_MQTT_PASSWORD` of your broker.
 Settings that have no variable go into a file: put a [`flexd.yaml`](../flexd.yaml.example) into the appdata folder and add the path `/config/flexd.yaml` for it.
 
+**`/emhass/`:** flexd passes an automation's requests on to EMHASS there ([one address](one-address.md)). From 0.10.0 on, with `FLEXD_API_TOKEN` set, every request there needs that token, reading too, and flexd puts in EMHASS's itself; the EMHASS token that flexd knows works there as well, links do not. Without `FLEXD_API_TOKEN` it asks for EMHASS's, as before.
+
 **Update:** *Check for Updates* on the Docker page. **Back to a version:** put its number after the colon in *Repository*, for example `:0.9.1`. Read [what happens to the data](install.md#what-happens-to-your-data) first.
 
 **Remove:** give your automations their old address back. With MQTT and Home Assistant, delete the machines on flexd's page first, so that Home Assistant loses them too. Then delete the container and its image, and the appdata folder if you want nothing to stay.

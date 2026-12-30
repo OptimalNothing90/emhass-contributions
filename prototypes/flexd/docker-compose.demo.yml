@@ -7,9 +7,14 @@ services:
   flexd:
     image: ghcr.io/optimalnothing90/flexd:${FLEXD_VERSION:-latest}
     build: .
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports: ["127.0.0.1:${FLEXD_DEMO_PORT:-8322}:8321"]
     volumes:
       - ./flexd.demo.yaml:/config/flexd.yaml:ro
+      - flexd-data:/data
     environment:
       FLEXD_EMHASS_URL: http://emhass:5000
       FLEXD_EMHASS_TOKEN: only-for-the-demo-on-this-machine
@@ -18,6 +23,9 @@ services:
     image: ghcr.io/optimalnothing90/flexd:${FLEXD_VERSION:-latest}
     build: .
     command: ["python", "/demo/forecast.py"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - ./demo_forecast.py:/demo/forecast.py:ro
     environment:
@@ -31,3 +39,5 @@ services:
       # empty: EMHASS does not look for a Home Assistant
       SUPERVISOR_TOKEN: ""
       TIME_ZONE: Europe/Berlin
+volumes:
+  flexd-data:

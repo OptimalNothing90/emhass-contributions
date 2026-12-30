@@ -1,8 +1,8 @@
 # flexd
 
 **A planning proxy in front of EMHASS.** Whatever wants a plan asks flexd: your automation, evcc for the car, the washing
-machine, the dishwasher. flexd adds the car and the machines to what is asked and asks [EMHASS](https://github.com/davidusb-geek/emhass)
-once, so they end up in one plan with the sun, the prices and the house battery. EMHASS is the open energy planner behind it, a
+machine, the dishwasher. flexd adds the car and the machines to what is asked, and [EMHASS](https://github.com/davidusb-geek/emhass)
+puts them into one plan with the sun, the prices and the house battery. EMHASS is the open energy planner behind it, a
 program of its own that flexd needs.
 
 **With evcc, charging the car is part of that plan.** flexd answers evcc's optimizer calls. So far it has watched one real car for

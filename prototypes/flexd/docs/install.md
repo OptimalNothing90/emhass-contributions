@@ -5,7 +5,8 @@ On Unraid without Compose see [flexd on Unraid](unraid.md).
 
 ## Try it: the demo
 
-No accounts, sensors or settings. The first start downloads flexd and EMHASS, about half a gigabyte.
+No accounts, sensors or settings. In the folder with the [files](quickstart.md#1-get-the-files); the first start downloads flexd and EMHASS, about half a gigabyte.
+On a server without a screen reach the page with `ssh -L 8322:127.0.0.1:8322 user@server`.
 
 ```bash
 docker compose -p flexd-demo -f docker-compose.demo.yml up -d
@@ -138,7 +139,13 @@ docker compose pull flexd
 docker compose up -d flexd
 ```
 
-With the EMHASS of the bundle add `emhass` to the second command, with the bundled broker `--profile mqtt` before `up` and `mosquitto` after it.
+With the EMHASS of the bundle add `emhass` to the second command. With the bundled broker use these two instead, so that the broker is renewed too:
+
+```bash
+docker compose --profile mqtt pull flexd mosquitto
+docker compose --profile mqtt up -d flexd mosquitto
+```
+
 Check your machines and the next plan before you connect clients again.
 
 **Installed from a clone:** stay in that folder, so that the volumes stay attached. `git pull --ff-only` takes the place of the download, then the two commands above.
@@ -169,7 +176,7 @@ To put a copy of the data back, with flexd stopped, and hand the files to the us
 ```bash
 docker compose stop flexd
 docker compose cp ./flexd-data-<date>/. flexd:/data
-docker compose run --rm --no-deps --user 0 flexd sh -c 'chown -R 1000:1000 /data'
+docker compose run --rm --no-deps --user 0 --cap-add CHOWN --cap-add DAC_OVERRIDE flexd sh -c 'chown -R 1000:1000 /data'
 docker compose start flexd
 ```
 
@@ -221,8 +228,9 @@ For a change of your own, or without the published image. It needs Git.
 ```bash
 git clone https://github.com/OptimalNothing90/emhass-contributions.git flexd-source
 cd flexd-source/prototypes/flexd
-docker compose up -d --build
 ```
+
+Do steps [2](quickstart.md#2-write-the-settings) and [3](quickstart.md#3-start) of the quickstart there, with `--build` at the end of `docker compose up -d`.
 
 The same `--build` works for the demo. The folder is called `flexd` too, so this takes the same volumes.
 

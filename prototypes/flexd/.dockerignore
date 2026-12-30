@@ -2,5 +2,6 @@
 *
 !pyproject.toml
 !LICENSE
+!constraints.txt
 !src/
 **/__pycache__/

@@ -1,7 +1,7 @@
 # One plan for the whole house: change one address
 
 Your automation asks EMHASS already, every few minutes, with prices, forecasts, the battery and your heat pump. Let it ask **flexd** instead. flexd puts washing machine, dishwasher and car behind your loads,
-asks EMHASS once, and gives you EMHASS's answer. Everything comes out of one plan.
+gets one plan from EMHASS and gives you EMHASS's answer. Everything comes out of one plan.
 
 | | Before | After |
 |---|---|---|

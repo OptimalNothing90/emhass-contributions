@@ -4,9 +4,11 @@
 # The CI runs it on both architectures before anything is uploaded.
 set -euo pipefail
 name=flexd-image-check
-docker rm -f "$name" >/dev/null 2>&1 || true
-trap 'docker rm -f "$name" >/dev/null 2>&1' EXIT
-docker run -d --name "$name" --network none ${2:+--platform "$2"} -e FLEXD_TIMEZONE=Europe/Berlin "$1" >/dev/null
+docker rm -f -v "$name" >/dev/null 2>&1 || true
+trap 'docker rm -f -v "$name" >/dev/null 2>&1' EXIT
+# with the rights docker-compose.yml leaves it
+docker run -d --name "$name" --network none --read-only --tmpfs /tmp -v /data --cap-drop ALL --security-opt no-new-privileges:true \
+  ${2:+--platform "$2"} -e FLEXD_TIMEZONE=Europe/Berlin "$1" >/dev/null
 # flexd waits half a minute for an EMHASS before it serves; emulated it takes longer
 check='
 import os, platform, httpx, flexd

@@ -1,6 +1,6 @@
 # Quickstart: EMHASS with flexd in front
 
-One Compose file brings both. Whatever wants a plan asks flexd, flexd adds your car and your machines, and EMHASS is asked once.
+One Compose file brings both. Whatever wants a plan asks flexd, flexd adds your car and your machines, and EMHASS makes one plan of it all.
 
 You need Docker with `docker compose` on a 64-bit computer (amd64 or arm64). EMHASS needs to know your solar power, your consumption and your electricity price; with Home Assistant it reads them there.
 The commands are for Bash. Run them on the computer that will run flexd.
@@ -12,13 +12,15 @@ The commands are for Bash. Run them on the computer that will run flexd.
 
 ```bash
 mkdir -p flexd/mosquitto && cd flexd
-files=https://raw.githubusercontent.com/OptimalNothing90/emhass-contributions/main/prototypes/flexd
+v=$(curl -fsS https://api.github.com/repos/OptimalNothing90/emhass-contributions/git/matching-refs/tags/flexd-v | grep -o 'flexd-v[0-9.]*' | sort -V | tail -1)
+files=https://raw.githubusercontent.com/OptimalNothing90/emhass-contributions/${v:?no release found, try again later}/prototypes/flexd
 for f in docker-compose.yml flexd.yaml.example mosquitto/mosquitto.conf mosquitto/acl \
          docker-compose.demo.yml flexd.demo.yaml demo_forecast.py; do
   curl -fsSL "$files/$f" -o "$f"
 done
 ```
 
+These are the files of the newest release, so they match the image.
 Keep the folder's name `flexd`: Docker names the volumes after it.
 
 ## 2. Write the settings
@@ -54,12 +56,12 @@ Behind the gear enter your solar and load sensors, your prices and your battery 
 Back on the start page switch to **Advanced** and press **MPC Optimization**, the plan for the next hours.
 When that plan looks like your house, open [flexd](http://localhost:8321/) and check **Is it working?**.
 
-Without Home Assistant, something of yours has to deliver the [forecasts](forecasts.md).
+Without Home Assistant EMHASS has no sensors to read, so leave its button alone: something of yours delivers the [forecasts](forecasts.md) to flexd, and the first plan comes with the first load.
 On a server without a screen, reach both pages with `ssh -L 5000:127.0.0.1:5000 -L 8321:127.0.0.1:8321 user@server`.
 
 ## Connect
 
-Both pages answer on this computer only. For anything on another one, a phone included, open flexd to your network with a token of its own, once. Never open it to the internet ([who can reach what](exposure.md)).
+Both pages answer on this computer only. For anything on another one, a phone included, open flexd to your network with a token of its own, once. Never open it to the internet ([who can reach what](exposure.md)); on a computer that the internet can reach, put its home network address in the place of `0.0.0.0`.
 
 ```bash
 printf 'FLEXD_BIND_ADDR=0.0.0.0\nFLEXD_API_TOKEN=%s\nFLEXD_API_TOKEN_FOR_READS=true\n' "$(openssl rand -hex 32)" >> .env
@@ -69,17 +71,21 @@ docker compose up -d
 ### Your automation: one address
 
 If an automation asks EMHASS for plans, give it `http://<flexd-host>:8321/emhass` where it had `http://<emhass-host>:5000`, and a timeout of 180 seconds.
-The token at this address is EMHASS's, `EMHASS_API_TOKEN` in `.env`. [More](one-address.md).
+The token at this address is EMHASS's, `EMHASS_API_TOKEN` in `.env`.
+Change it before you add a machine, and see under **Is it working?** that the call has arrived; only `naive-mpc-optim` takes the machines in.
+While flexd is down, this automation has no plan: the EMHASS of this setup answers on this computer only. [More](one-address.md).
 
 ### evcc: watch first
 
 Add `FLEXD_EVCC_OPTIMIZER_ENABLED=true` to `.env`, run `docker compose up -d`, and set EMHASS's `optimization_time_step` to 15 minutes.
-Give evcc the environment variable `OPTIMIZER_URI=http://evcc:<FLEXD_API_TOKEN>@<flexd-host>:8321`, switch on *Experimental* and *Optimizer*, and leave *Automatic control* off:
-evcc charges as before and flexd shows what it would do. Without a sponsor token your evcc has to contain [evcc-io/evcc#37274](https://github.com/evcc-io/evcc/pull/37274).
+Give evcc the environment variable `OPTIMIZER_URI=http://evcc:<FLEXD_API_TOKEN>@<flexd-host>:8321`, restart it, switch on *Experimental* and *Optimizer*, and leave *Automatic control* off:
+evcc charges as before and flexd shows what it would do, on its page and at `/api/v1/evcc` (`only_watches` is `true`, `problem` is `null`). If evcc does not answer on port 7070 of its host, set `FLEXD_EVCC_OPTIMIZER_EVCC_URL` in `.env`.
+EMHASS plans the car when flexd would charge it, while evcc charges when it likes: if this EMHASS already controls a battery, watch with a second one. Without a sponsor token your evcc has to contain [evcc-io/evcc#37274](https://github.com/evcc-io/evcc/pull/37274).
 Read [the evcc guide](evcc.md) before you let flexd decide.
 
 ### Your machines
 
+Start with a dishwasher or a washing machine. A dryer runs only while somebody is at home and awake, started in person.
 On flexd's page press **Add the first machine**. With the machine loaded press **Loaded, use flexd's time** and set the machine's timer to what the card says.
 Buttons and messages: [Home Assistant](clients/home-assistant.md), [Loxone](clients/loxone.md), [anything with HTTP or MQTT](clients/any-automation.md).
 

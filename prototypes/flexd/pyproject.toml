@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "flexd"
 dynamic = ["version"]
-description = "A planning proxy in front of EMHASS: adds the car and the household machines and asks EMHASS once"
+description = "A planning proxy in front of EMHASS: puts the car and the household machines into one plan with the house"
 license = {text = "MIT"}
 requires-python = ">=3.12"
 dependencies = [

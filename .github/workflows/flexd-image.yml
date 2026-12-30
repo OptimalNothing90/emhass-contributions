@@ -5,7 +5,12 @@
 #   - from then on:     gh variable set FLEXD_PUBLISH_IMAGE --body true
 #                       and every tag flexd-v* uploads by itself
 # Without the variable a tag does nothing here. A run by hand without "publish" builds both
-# images, starts them and throws them away. Only main and the tags flexd-v* can upload.
+# images, starts them, hands them to the last job and stops before the sign-in. Only main
+# and the tags flexd-v* can upload.
+#
+# Only the last job may write packages, and it runs no code of this repository. What it
+# runs from others is pinned to a commit or a digest; to move a pin, take the commit of the
+# action's newest release, or `docker buildx imagetools inspect tonistiigi/binfmt:latest`.
 name: flexd image
 
 on:
@@ -18,29 +23,35 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 # one upload at a time, or an older one could take "latest" back
 concurrency:
   group: flexd-image
+
+env:
+  IMAGE: ghcr.io/optimalnothing90/flexd
 
 jobs:
   tests:
     if: github.event_name == 'workflow_dispatch' || vars.FLEXD_PUBLISH_IMAGE == 'true'
     uses: ./.github/workflows/flexd-tests.yml
 
-  image:
-    needs: tests
+  build:  # beside the tests
+    if: github.event_name == 'workflow_dispatch' || vars.FLEXD_PUBLISH_IMAGE == 'true'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    env:
-      IMAGE: ghcr.io/optimalnothing90/flexd
-      PUBLISH: ${{ github.event_name == 'push' || (inputs.publish && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/flexd-v'))) }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
       - name: Version
+        id: version
         run: |
           version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' prototypes/flexd/src/flexd/__init__.py)
           test -n "$version"
@@ -48,8 +59,10 @@ jobs:
             echo "the tag $GITHUB_REF_NAME holds version $version" >&2
             exit 1
           fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build and start each architecture
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           for arch in amd64 arm64; do
             docker buildx build --platform "linux/$arch" --load --provenance=false -t "$IMAGE:$VERSION-$arch" \
@@ -58,21 +71,40 @@ jobs:
               prototypes/flexd
             bash prototypes/flexd/tests/e2e/check_image.sh "$IMAGE:$VERSION-$arch" "linux/$arch"
           done
+          docker save -o images.tar "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: images
+          path: images.tar
+          retention-days: 1
+
+  publish:
+    needs: [tests, build]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      PUBLISH: ${{ github.event_name == 'push' || (inputs.publish && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/flexd-v'))) }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: images
+      - name: Take the images that were started
+        run: docker load -i images.tar
       - name: Sign in to ghcr.io
         if: env.PUBLISH == 'true'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Upload the two images that were started, under one name
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Upload them under one name
         if: env.PUBLISH == 'true'
         run: |
           docker push "$IMAGE:$VERSION-amd64"
           docker push "$IMAGE:$VERSION-arm64"
           tags=(-t "$IMAGE:$VERSION")
           # an old release run again must not take the moving names back
-          newest=$(git ls-remote --tags origin 'flexd-v*' | sed -n 's|.*refs/tags/flexd-v\([0-9.]*\)$|\1|p' | sort -V | tail -1)
+          newest=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'flexd-v*' | sed -n 's|.*refs/tags/flexd-v\([0-9.]*\)$|\1|p' | sort -V | tail -1)
           if [ "$(printf '%s\n%s\n' "$newest" "$VERSION" | sort -V | tail -1)" = "$VERSION" ]; then
             tags+=(-t "$IMAGE:${VERSION%.*}" -t "$IMAGE:latest")
           fi
