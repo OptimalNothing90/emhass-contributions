@@ -14,7 +14,7 @@ from pathlib import Path
 
 from flexd import journal
 from flexd.errors import Conflict, Unknown
-from flexd.models import Demand, utcnow
+from flexd.models import CONFIG, Demand, utcnow
 from flexd.needs import (
     ProgramNeed,
     State,
@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 # pending-clear bound: keep the newest across a long broker outage; the oldest were
 # most likely cleared by publish_plan's mapped-but-inactive OFF anyway
 WRITE_AGAIN_S = 60.0
+FOR_MACHINES = 8  # of max_demands
 MAX_PENDING_CLEAR = 1000
 # ended runs stay this long: a late report can still correct them
 KEEP_ENDED = timedelta(days=7)
@@ -293,6 +294,8 @@ class Registry:
                 existing = None
             if existing is None:
                 self._check_room(now)
+                if waits and not demand.reserve_of:  # its car has a place
+                    self._leave_room(now)
             else:
                 self._check_source(existing, demand.source)
             if any(n.id == demand.id for n in self._programs.values()):
@@ -413,6 +416,16 @@ class Registry:
             raise RegistryFull(
                 f"registry holds {active} active needs; max_demands is "
                 f"{self._max_demands}"
+            )
+
+    def _leave_room(self, now: datetime) -> None:
+        """However many demands the clients send, a machine still finds a place."""
+        most = self._max_demands - min(FOR_MACHINES, self._max_demands // 4)
+        theirs = [d for d in self._active(now) if d.source != CONFIG]
+        if len(theirs) >= most:
+            raise RegistryFull(
+                f"registry holds {len(theirs)} demands; the other "
+                f"{self._max_demands - most} of max_demands are for machines"
             )
 
     def _count(self, needs: list[ProgramNeed], now: datetime) -> int:

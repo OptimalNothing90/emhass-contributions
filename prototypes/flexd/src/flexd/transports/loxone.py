@@ -8,12 +8,13 @@ bluesound, ulanzi and tedee-smartlock for outputs. Only attributes that occur th
 An input asks one address and looks for each value in the answer.
 """
 
+import ipaddress
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from urllib.parse import quote, urlencode, urlsplit
 
-from flexd.access import split_host
+from flexd.access import is_local, split_host
 from flexd.actions import Actions
 from flexd.errors import Invalid
 from flexd.localtime import minutes_left
@@ -57,7 +58,7 @@ def values(need: dict, number: int, to_empty: bool, now: datetime) -> dict[str, 
     return {
         "start_now": int(held > 0),
         "start_now_for_s": held,
-        "start_at_in_min": minutes("start_at", waits),
+        "start_at_in_min": start_in_min(need, now) if waits else -1,
         "latest_start_in_min": minutes("latest_start", waits),
         "ready_at_in_min": minutes("ready_at", waits or runs),
         "program": number,
@@ -95,6 +96,26 @@ def address_of(given: str, token: str | None) -> str:
         ) from None
     signed_in = f"flexd:{quote(token, safe='')}@" if token else ""
     return f"{parts.scheme}://{signed_in}{parts.netloc}{parts.path.rstrip('/')}"
+
+
+def check_is_home(address: str, own: str | None) -> None:
+    """The token goes to the flexd that was asked, or to one in the same network."""
+    host = urlsplit(address.strip()).hostname or ""
+    try:
+        is_near = not ipaddress.ip_address(host).is_global
+    except ValueError:
+        is_near = is_local(host)
+    if not is_near and host != own:
+        raise Invalid(
+            "address: a file with a token is only for this flexd or a local one"
+        )
+
+
+def start_in_min(need: dict, now: datetime) -> int:
+    """0 only while flexd recommends the start: a machine may wait for somebody, or be quiet
+    by the rules of the house, although the time that was set has come."""
+    left = minutes_left(need.get("start_at"), now)
+    return left if left > 0 or need.get("start_now_until") else -1
 
 
 def _file(root: ET.Element) -> bytes:

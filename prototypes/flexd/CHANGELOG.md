@@ -9,6 +9,37 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.10.0 (2026-12-30)
+
+What flexd takes from outside has limits now, and one token is enough ([who can reach what](docs/exposure.md)).
+
+**Look at these before you update:**
+
+- **With an API token set, `/emhass/` needs it, for reading too.** flexd goes on with its own token of EMHASS, so your automation needs only one. EMHASS's token, when flexd has it (`FLEXD_EMHASS_TOKEN`), still works there; links do not. Without an API token nothing changes.
+- **evcc: set `evcc_optimizer.evcc_url`** if you have not. Without it the page shows "evcc 1" instead of the car's name, and no link to evcc.
+- `start_at_in_min` (Loxone, simple API) is `0` only while `start_now` is `1`, else `-1` when the time has come. Go by `start_now`.
+- A link to the house makes no other links any more; make them with the token.
+- **A link to the house counts only when it was made with the token that is set now.** Make yours anew after this update, and after each change of the token; links for the wall and the family go on.
+- A demand cannot have the source `config` any more, which is flexd.yaml's; correcting a standing demand goes on as before. With evcc's cars planned, `evcc-0`, `evcc-1` and so on are theirs alone.
+- **Take the new `docker-compose.yml` with the update** (`docker compose up -d` renews the broker, too): flexd's container has a read-only root, no capabilities and no-new-privileges, the bundled broker no-new-privileges.
+- `/docs` and `/redoc` are gone; `/openapi.json` stays.
+
+Limits:
+
+- A demand that cannot be met no longer costs the house its plan: EMHASS plans without it, and the page says which one it was. Dry runs find out which one it is.
+- Times lie between 2000 and 2100, those of a demand at most a year ahead. A saved entry with another one is skipped at the start.
+- Of `max_demands` 8 places stay for machines. At most 5 machines are known by a report alone.
+- A machine has at most 30 programs, 30 rules and 30 quiet hours (a saved one with more is skipped); a demand has at least 1 W.
+- A call under `/emhass/` that EMHASS refuses no longer makes flexd leave the asking to an automation.
+- Every request has a length and at most 64 kB (1 MB under `/emhass/`). One of evcc has at most 1,000 slots, 14 days and 20 batteries.
+- `GET /api/v1/messages/news` is for programs; a browser is refused. A client that asks at least once an hour keeps its place.
+- Names and what is in a load are one line without control characters. A Loxone file with the token is only made for an address in your network.
+
+Installing:
+
+- The [quickstart](docs/quickstart.md) is one short path with three connections: automation, evcc, machines. It takes its files from the newest release. Demo, own EMHASS, MQTT, update and removal are in [install](docs/install.md).
+- The demo keeps its data in a volume. The image has no pip; `constraints.txt` holds the versions that the image and the tests use.
+
 ## 0.9.3 (2026-12-30)
 
 - **When EMHASS refuses, the page says at once why and what helps**, and the card of the machine points to it.

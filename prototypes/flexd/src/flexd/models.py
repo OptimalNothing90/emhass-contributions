@@ -8,14 +8,15 @@ the registry for the write discipline.
 import math
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
+from unicodedata import category
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
     ValidationInfo,
-    field_validator,
     model_validator,
 )
 
@@ -34,6 +35,35 @@ MAX_TTL_S = 366 * 24 * 3600.0  # one year
 CONFIG = "config"  # the source that owns what flexd.yaml describes
 
 
+FIRST, LAST = datetime(2000, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC)
+
+
+def in_reach(at: datetime) -> datetime:
+    """In UTC. A time centuries away is refused where it comes in, from a client or a file:
+    later, sums with it would leave the calendar, and nobody could refuse it any more."""
+    try:
+        utc = at.astimezone(UTC)
+    except OverflowError:
+        utc = None
+    if utc is None or not FIRST <= utc < LAST:
+        raise Invalid(f"{at.isoformat()} is out of range")
+    return utc
+
+
+Instant = Annotated[AwareDatetime, AfterValidator(in_reach)]
+
+
+def plain(text: str) -> str:
+    """One line of what can be seen. Pages, logs and agents read it: it must not break a
+    line, hide something or turn round what follows. Joined emojis stay whole."""
+    odd = "Cc", "Cf", "Cs", "Zl", "Zp"
+    kept = (c if category(c) not in odd or c == "\u200d" else " " for c in text)
+    return " ".join("".join(kept).split())
+
+
+Text = Annotated[str, AfterValidator(plain)]  # that somebody has typed
+
+
 def parse_generated_at(value: str, field: str = "generated_at") -> datetime:
     """ISO 8601 with Z or an explicit offset; naive values are rejected because their
     instant is ambiguous. `field` names the key in the error message."""
@@ -43,7 +73,10 @@ def parse_generated_at(value: str, field: str = "generated_at") -> datetime:
         raise Invalid(f"{field}: {exc}") from exc
     if parsed.utcoffset() is None:
         raise Invalid(f"{field} {value!r} carries no timezone")
-    return parsed
+    try:
+        return in_reach(parsed)
+    except Invalid as exc:
+        raise Invalid(f"{field} {exc}") from exc
 
 
 def is_number(value: object) -> bool:
@@ -91,16 +124,16 @@ class Demand(BaseModel):
     id: str = Field(pattern=ID_PATTERN)
     source: str = Field(pattern=ID_PATTERN)
     type: Literal["ev", "thermal", "generic"] = "generic"  # a label, plans nothing
-    name: str | None = Field(default=None, max_length=60)  # for people
+    name: Text | None = Field(default=None, max_length=60)  # for people
     # no counterpart in EMHASS: only the default is accepted (see _finalize)
     flexibility: Literal["shiftable", "committed", "hybrid"] = "shiftable"
     energy_target_wh: float = Field(gt=0, le=MAX_ENERGY_WH, allow_inf_nan=False)
-    nominal_power_w: float = Field(gt=0, le=MAX_POWER_W, allow_inf_nan=False)
+    nominal_power_w: float = Field(ge=1, le=MAX_POWER_W, allow_inf_nan=False)
     # lowest power the device runs at, for modulating demands
     p_min_w: float = Field(default=0, ge=0, le=MAX_POWER_W, allow_inf_nan=False)
-    window_start: datetime | None = None
-    deadline: datetime
-    expires_at: datetime
+    window_start: Instant | None = None
+    deadline: Instant
+    expires_at: Instant
     priority: int = Field(default=1, ge=0)  # like flexibility
     interruptible: bool = True  # False: planned as one block at nominal power
     # False (default): the device runs at nominal power or not at all -> semi-continuous
@@ -113,7 +146,7 @@ class Demand(BaseModel):
         default=None, min_length=1, max_length=1440
     )
     # dated windows in which it must not draw power
-    quiet: list[tuple[AwareDatetime, AwareDatetime]] = Field(default=[], max_length=100)
+    quiet: list[tuple[Instant, Instant]] = Field(default=[], max_length=100)
     # its controller learns of a new plan only minutes later: the step that begins stays as
     # it was planned, else the device starts and stops at every new solution of equal cost
     steady: bool = False
@@ -121,8 +154,8 @@ class Demand(BaseModel):
     # In a power group it takes what others leave
     reserve_of: str | None = Field(default=None, pattern=ID_PATTERN)
     current_power_w: float = Field(default=0, ge=0, le=MAX_POWER_W, allow_inf_nan=False)
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
+    created_at: Instant = Field(default_factory=utcnow)
+    updated_at: Instant = Field(default_factory=utcnow)
     # Run identity, assigned by the registry from a registry-wide counter: a new
     # registration (first, after delete, after expiry) gets a fresh, higher value; a
     # re-declaration of a live demand keeps it. The aggregated mapping carries the
@@ -133,21 +166,12 @@ class Demand(BaseModel):
         default=None, ge=0, allow_inf_nan=False
     )  # derived below; persisted for refresh semantics. Ceiling applies to explicit values only (see _finalize)
 
-    @field_validator(
-        "window_start", "deadline", "expires_at", "created_at", "updated_at"
-    )
-    @classmethod
-    def _aware_utc(cls, v: datetime | None) -> datetime | None:
-        if v is None:
-            return v
-        if v.tzinfo is None:
-            raise ValueError("datetime must be timezone-aware")
-        return v.astimezone(UTC)
-
     @model_validator(mode="after")
     def _finalize(self, info: ValidationInfo) -> "Demand":
         if self.window_start is not None and self.window_start >= self.deadline:
             raise ValueError("window_start must be before deadline")
+        if self.p_min_w < 1:
+            self.p_min_w = 0  # less is no power a device runs at
         if self.p_min_w > self.nominal_power_w:
             raise ValueError("p_min_w must not exceed nominal_power_w")
         if self.course_w is not None and (
@@ -169,19 +193,22 @@ class Demand(BaseModel):
                     "interruptible=false needs modulating=false: EMHASS plans one block "
                     "at nominal power only"
                 )
-            # Client input: no expiry further out than one year. A
+            # Client input: nothing further out than one year. A
             # registry reload is exempt so nothing already persisted is thrown away.
             now = (info.context or {}).get("now") or utcnow()
-            if (self.expires_at - now).total_seconds() > MAX_TTL_S:
-                raise ValueError(
-                    f"expires_at must not be more than {MAX_TTL_S:.0f} s (one year) "
-                    "from now"
-                )
+            for name in ("expires_at", "deadline", "window_start"):
+                at = getattr(self, name)
+                if at is not None and (at - now).total_seconds() > MAX_TTL_S:
+                    raise ValueError(
+                        f"{name} must not be more than {MAX_TTL_S:.0f} s (one year) "
+                        "from now"
+                    )
         if self.ttl_s is None:
             # expires_at in the past -> ttl_s 0: born expired, swept next cycle
             # (intended). Derived ttl is not capped: it must round-trip through the
             # registry file.
-            self.ttl_s = max(0.0, (self.expires_at - self.created_at).total_seconds())
+            lives = (self.expires_at - self.created_at).total_seconds()
+            self.ttl_s = max(0.0, lives if persisted else min(lives, MAX_TTL_S))
         elif not persisted and self.ttl_s > MAX_TTL_S:
             # Only client input is capped. A registry reload passes
             # context={"persisted": True} and may carry any ttl_s, including one lifted

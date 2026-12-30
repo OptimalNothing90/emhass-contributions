@@ -9,22 +9,20 @@ flexd does not claim to know.
 """
 
 from collections.abc import Iterable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import (
-    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
-    field_validator,
     model_validator,
 )
 
 from flexd.localtime import earliest_start, latest_start, quiet_blocks
-from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, on_grid
+from flexd.models import ID_PATTERN, MAX_ENERGY_WH, MAX_POWER_W, Instant, Text, on_grid
 
 MAX_DURATION_MIN = 24 * 60
 TRANSFER_MIN = 15.0  # from one machine into the next, when nobody says how long
@@ -43,10 +41,10 @@ class Program(BaseModel):
     id: str = Field(default="default", pattern=ID_PATTERN)
     # either the course of power, mean watts per `step_min` ...
     profile_w: list[float] | None = Field(default=None, min_length=1, max_length=1440)
-    step_min: float | None = Field(default=None, gt=0, le=MAX_DURATION_MIN)
+    step_min: float | None = Field(default=None, ge=0.001, le=MAX_DURATION_MIN)
     # ... or energy and duration, and the peak if it is known
     energy_wh: float | None = Field(default=None, gt=0, le=MAX_ENERGY_WH)
-    duration_min: float | None = Field(default=None, gt=0, le=MAX_DURATION_MIN)
+    duration_min: float | None = Field(default=None, ge=0.001, le=MAX_DURATION_MIN)
     peak_w: float | None = Field(default=None, gt=0, le=MAX_POWER_W)
     # "unknown": nobody has seen it yet, and its duration is only how far to plan ahead
     origin: Literal["manual", "learned", "typical", "unknown"] = "manual"
@@ -133,44 +131,44 @@ class ProgramNeed(BaseModel):
     id: str = Field(pattern=ID_PATTERN)
     device: str = Field(pattern=ID_PATTERN)
     source: str = Field(pattern=ID_PATTERN)
-    load: str | None = Field(default=None, max_length=60)  # "sports kit"
+    load: Text | None = Field(default=None, max_length=60)  # "sports kit"
     has_waited: bool = False  # in the queue: nobody may be there when its turn comes
     # Somebody has said that this load is in this machine. Never concluded from anything else:
     # "start it now" hangs on it, and a machine may start with nobody there.
     is_in: bool = False
     urgent: bool = False  # once: no hour is cheap enough to wait for
     # somebody has said then that they do what flexd says: the first time it finds is taken
-    followed_at: AwareDatetime | None = None
+    followed_at: Instant | None = None
     turn: int = 0  # in the queue of its device the lowest comes first, then the oldest
     program: Program
     chosen: bool = False  # somebody named the program, it is not just the usual one
     # the programs that will do, until the household has decided. While the need is open,
     # `program` is the one of the schedule in force, see suggested()
     options: list[Program] = []
-    ready_by: AwareDatetime
-    not_before: AwareDatetime | None = None
-    wished: AwareDatetime | None = None  # the `ready_by` that somebody has said
+    ready_by: Instant
+    not_before: Instant | None = None
+    wished: Instant | None = None  # the `ready_by` that somebody has said
     # No program can meet the `ready_by` of the house's rule any more: the load runs as soon
     # as it can, and this is the bound for that
-    late_until: AwareDatetime | None = None
+    late_until: Instant | None = None
     # which of the two somebody has said; the others are from the rules
     said: list[Literal["ready_by", "not_before"]] = []
     # the need this one has to wait for, and the minutes to move the load over
     after: str | None = Field(default=None, pattern=ID_PATTERN)
     transfer_min: float = Field(default=TRANSFER_MIN, ge=0, le=MAX_DURATION_MIN)
     # dated windows in which it must not run
-    quiet: list[tuple[AwareDatetime, AwareDatetime]] = []
+    quiet: list[tuple[Instant, Instant]] = []
     # and in which it must not end, because nobody would take the load out
-    unattended: list[tuple[AwareDatetime, AwareDatetime]] = []
+    unattended: list[tuple[Instant, Instant]] = []
     state: State = State.OPEN
-    chosen_start: AwareDatetime | None = None
-    actual_start: AwareDatetime | None = None
-    announced_at: AwareDatetime
-    ended_at: AwareDatetime | None = None
+    chosen_start: Instant | None = None
+    actual_start: Instant | None = None
+    announced_at: Instant
+    ended_at: Instant | None = None
     # somebody has said that it is done; else its time was up
     reported_done: bool = False
     taken_out: bool = False  # somebody has emptied the machine
-    remind_at: AwareDatetime | None = None  # when to say once more that it is full
+    remind_at: Instant | None = None  # when to say once more that it is full
     # a `set` run whose time has come without a report
     execution_unknown: bool = False
     # What a power meter says about the program of a run (flexd.learned.recognise); None
@@ -181,30 +179,14 @@ class ProgramNeed(BaseModel):
     revision: int = Field(default=0, ge=0)
     # What follows from the need in `after`, see linked(); never stored. Its end plus the
     # transfer, once that is known:
-    opens: AwareDatetime | None = Field(default=None, exclude=True)
+    opens: Instant | None = Field(default=None, exclude=True)
     # the device it waits for, until somebody has said that it is done
     waits_for: str | None = Field(default=None, exclude=True)
     blocked: str | None = Field(default=None, exclude=True)  # why it can never start
     # another load waits for the machine: no hour is cheap enough to wait for
     is_awaited: bool = Field(default=False, exclude=True)
     # when the next one in the chain needs it done; a wish, not a limit
-    due: AwareDatetime | None = Field(default=None, exclude=True)
-
-    @field_validator(
-        "ready_by",
-        "not_before",
-        "chosen_start",
-        "actual_start",
-        "announced_at",
-        "ended_at",
-        "remind_at",
-        "wished",
-        "late_until",
-        "followed_at",
-    )
-    @classmethod
-    def _utc(cls, v: datetime | None) -> datetime | None:
-        return None if v is None else v.astimezone(UTC)
+    due: Instant | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def _whole(self):

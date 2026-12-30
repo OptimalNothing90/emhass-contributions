@@ -26,7 +26,8 @@ DRYER = {"type": "dryer", "id": "dryer"}
 
 
 def key_of(house, view, name="") -> dict:
-    return house.actions.make_link(view, name)
+    token = house.cfg.api_token and house.cfg.api_token.get_secret_value()
+    return house.actions.make_link(view, name, token=token)
 
 
 def with_key(house, view) -> TestClient:
@@ -70,7 +71,7 @@ def test_what_each_view_may_do(tmp_path):
     }
     assert {r for r in every if may("wall", *r)} == wall
     assert {r for r in every if may("family", *r)} == family
-    assert {r for r in every if may("house", *r)} == every
+    assert {r for r in every if may("house", *r)} == every - {("POST", "/api/v1/links")}
     assert set(MAY) == {"wall", "family"}
 
 
@@ -99,7 +100,9 @@ def test_the_server_keeps_the_rights(tmp_path, token):
     assert family.post("/api/v1/needs/washer/cancel").is_success
     everything = with_key(house, "house")
     assert everything.get("/api/v1/access").json()["view"] == "house"
-    assert everything.post("/api/v1/links", json={"view": "wall"}).status_code == 201
+    assert everything.get("/api/v1/links").is_success
+    # what is made with a link would outlive it
+    assert everything.post("/api/v1/links", json={"view": "wall"}).status_code == 403
 
 
 def test_a_link_that_was_taken_back_opens_nothing(tmp_path):

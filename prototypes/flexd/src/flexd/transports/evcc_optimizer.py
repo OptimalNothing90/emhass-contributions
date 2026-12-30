@@ -26,7 +26,8 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from itertools import accumulate, groupby, zip_longest
+from itertools import accumulate, groupby, islice, zip_longest
+from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Request
@@ -38,7 +39,7 @@ from flexd.cars import EVCC as SOURCE
 from flexd.cars import FORCED
 from flexd.config import without_secrets
 from flexd.errors import Refused, Unknown
-from flexd.models import Demand, is_number
+from flexd.models import MAX_ENERGY_WH, Demand, is_number, plain
 from flexd.plan_check import OFF_BELOW_W
 from flexd.plan_view import overlap_wh
 from flexd.scheduler import Outdated
@@ -62,23 +63,33 @@ ENERGY_SLACK_WH = 500.0
 COURSE_SLACK_W = 500.0
 
 
+# evcc plans some days in quarter hours for a handful of batteries
+MAX_SLOTS, MAX_BATTERIES, MAX_HORIZON = 1000, 20, timedelta(days=14)
+MAX_STATE_BYTES = 5_000_000  # of /api/state; a large house has some 100 kB
+Value = Annotated[
+    float, Field(ge=-MAX_ENERGY_WH, le=MAX_ENERGY_WH, allow_inf_nan=False)
+]
+Series = Annotated[list[Value], Field(max_length=MAX_SLOTS)]
+Amount = Annotated[float, Field(ge=0, le=MAX_ENERGY_WH, allow_inf_nan=False)]
+
+
 class Battery(BaseModel):
     """BatteryConfig of evcc-io/optimizer's openapi.yaml. Unknown fields are ignored:
     evcc adds some with almost every release."""
 
-    s_min: float = Field(ge=0, allow_inf_nan=False)
-    s_max: float = Field(ge=0, allow_inf_nan=False)
-    s_initial: float = Field(ge=0, allow_inf_nan=False)
-    c_min: float = Field(ge=0, allow_inf_nan=False)
-    c_max: float = Field(ge=0, allow_inf_nan=False)
-    d_max: float = Field(ge=0, allow_inf_nan=False)
-    s_capacity: float = Field(default=0, ge=0, allow_inf_nan=False)
+    s_min: Amount
+    s_max: Amount
+    s_initial: Amount
+    c_min: Amount
+    c_max: Amount
+    d_max: Amount
+    s_capacity: Amount = 0
     charge_from_grid: bool = False
     discharge_to_grid: bool = False
     # evcc-io/optimizer#373; without it the request's eta_c counts
     eta_c: float | None = Field(default=None, gt=0, le=1)
-    p_demand: list[float] | None = None
-    s_goal: list[float] | None = None
+    p_demand: Series | None = None
+    s_goal: Series | None = None
 
     @property
     def is_house(self) -> bool:
@@ -87,15 +98,15 @@ class Battery(BaseModel):
 
 
 class TimeSeries(BaseModel):
-    dt: list[int] = Field(min_length=1)
-    gt: list[float]
-    ft: list[float]
-    p_N: list[float]
-    p_E: list[float]
+    dt: list[int] = Field(min_length=1, max_length=MAX_SLOTS)
+    gt: Series
+    ft: Series
+    p_N: Series
+    p_E: Series
 
 
 class OptimizationInput(BaseModel):
-    batteries: list[Battery] = Field(min_length=1)
+    batteries: list[Battery] = Field(min_length=1, max_length=MAX_BATTERIES)
     time_series: TimeSeries
     eta_c: float = Field(default=0.95, gt=0, le=1)
 
@@ -104,6 +115,8 @@ class OptimizationInput(BaseModel):
         n = len(self.time_series.dt)
         if min(self.time_series.dt) <= 0:
             raise ValueError("dt must be positive")
+        if sum(self.time_series.dt) > MAX_HORIZON.total_seconds():
+            raise ValueError(f"at most {MAX_HORIZON.days} days ahead")
         series = [getattr(self.time_series, k) for k in ("gt", "ft", "p_N", "p_E")]
         for b in self.batteries:
             series += [s for s in (b.p_demand, b.s_goal) if s]
@@ -218,25 +231,22 @@ class PlanSeries:
 
     def wh(self, column: str, a: datetime, b: datetime) -> float:
         """Energy in [a, b); 0 where there is no plan."""
-        return overlap_wh(
-            (
-                (start, start + self._step, float(rec.get(column) or 0))
-                for rec, start in zip(self._records, self._starts)
-            ),
-            a,
-            b,
-        )
+        if not self._records:
+            return 0.0
+        first = max(0, (a - self._starts[0]) // self._step)
+        last = max(0, -((self._starts[0] - b) // self._step))
+        near = zip(self._records[first:last], self._starts[first:last])
+        steps = ((t, t + self._step, float(rec.get(column) or 0)) for rec, t in near)
+        return overlap_wh(steps, a, b)
 
     def state(self, column: str, at: datetime, initial: float) -> float:
         """Linear between step ends: EMHASS states are values at the end of a step."""
-        t0, v0 = self._starts[0], initial
-        for rec, start in zip(self._records, self._starts):
-            t1, v1 = start + self._step, float(rec[column])
-            if at <= t1:
-                part = max(0.0, (at - t0).total_seconds() / (t1 - t0).total_seconds())
-                return v0 + (v1 - v0) * part
-            t0, v0 = t1, v1
-        return v0
+        k = max(0, -((self._starts[0] - at) // self._step) - 1)
+        if k >= len(self._records):
+            return float(self._records[-1][column])
+        before = float(self._records[k - 1][column]) if k else initial
+        part = max(0.0, (at - self._starts[k]) / self._step)
+        return before + (float(self._records[k][column]) - before) * part
 
     @property
     def end(self) -> datetime:
@@ -249,13 +259,24 @@ class EvccState:
     at any time."""
 
     def __init__(self, url: str | None):
-        self._url = url
+        self._url = (url or "").strip() or None
         self.last: dict = {}  # as read for the last request, empty when that failed
         self._read_at: str | None = None
 
     @property
+    def is_known(self) -> bool:
+        """Somebody has said where evcc is; else it is wherever a request comes from."""
+        return self._url is not None
+
+    def called(self, name: object) -> str:
+        """A name of evcc as it is shown. Empty when anybody could have sent it."""
+        return plain(str(name or "")[:60]) if self.is_known else ""
+
+    @property
     def page(self) -> str | None:
-        """Where a person finds evcc."""
+        """Where a person finds evcc. Not by a request alone, which anybody can send."""
+        if not self.is_known:
+            return None
         network = self.last.get("network") if isinstance(self.last, dict) else None
         named = network.get("externalUrl") if isinstance(network, dict) else None
         for url in (named, self._read_at):
@@ -265,7 +286,8 @@ class EvccState:
 
     @property
     def currency(self) -> str | None:
-        found = self.last.get("currency") if isinstance(self.last, dict) else None
+        is_told = self.is_known and isinstance(self.last, dict)
+        found = self.last.get("currency") if is_told else None
         is_one = isinstance(found, str) and re.fullmatch(r"[A-Z]{3}", found)
         return found if is_one else None
 
@@ -281,10 +303,18 @@ class EvccState:
         return said.get("optimizerAutomatic") == "off" and (is_alone or not has_battery)
 
     async def _read(self, url: str) -> dict:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(f"{url}/api/state")
+        text = b""
+        async with (
+            asyncio.timeout(10),
+            httpx.AsyncClient(timeout=5.0) as client,
+            client.stream("GET", f"{url}/api/state") as resp,
+        ):
             resp.raise_for_status()
-            body = resp.json()
+            async for part in resp.aiter_bytes():
+                text += part
+                if len(text) > MAX_STATE_BYTES:
+                    raise ValueError("too long")
+        body = json.loads(text)
         return body.get("result", body)
 
     async def refusal(self, caller: str, has_battery: bool) -> str | None:
@@ -296,9 +326,19 @@ class EvccState:
             self.last = await self._read(url)
             battery = self.last.get("battery") or {}
             devices = battery.get("devices") or []
-            controlled = [str(d.get("name")) for d in devices if d.get("controllable")]
+            names = (d.get("name") for d in devices if d.get("controllable"))
+            some = islice(names, MAX_BATTERIES)
+            controlled = [self.called(name) or "battery" for name in some]
             why = None if devices else "it names none"
-        except (httpx.HTTPError, ValueError, AttributeError, TypeError) as exc:
+        except (
+            httpx.HTTPError,
+            TimeoutError,
+            ValueError,
+            RecursionError,
+            AttributeError,
+            LookupError,
+            TypeError,
+        ) as exc:
             controlled, why = [], type(exc).__name__
         if controlled and not self.only_watches:
             return COMMANDED.format(", ".join(controlled))
@@ -310,7 +350,7 @@ class EvccState:
         return None
 
 
-def charge_points(state: dict) -> list[dict]:
+def charge_points(evcc: EvccState) -> list[dict]:
     """Where evcc charges cars, without heaters. `wh`: what the car holds, `modelled`:
     evcc puts it into its request when it is plugged in (evcc's vehicleModelled)."""
 
@@ -318,8 +358,9 @@ def charge_points(state: dict) -> list[dict]:
         return value if is_number(value) and value > 0 else None
 
     found = []
-    vehicles = state.get("vehicles") or {}
-    for number, point in enumerate(state.get("loadpoints") or [], start=1):
+    vehicles = evcc.last.get("vehicles") or {}
+    points = (evcc.last.get("loadpoints") or [])[:MAX_BATTERIES]
+    for number, point in enumerate(points, start=1):
         if point.get("chargerFeatureHeating"):
             continue
         car = vehicles.get(point.get("vehicleName")) or {}
@@ -327,11 +368,11 @@ def charge_points(state: dict) -> list[dict]:
         limit, plan = map(
             above_zero, (point.get("limitEnergy"), point.get("planEnergy"))
         )
-        name = point.get("vehicleTitle") or point.get("title") or f"evcc {number}"
+        name = evcc.called(point.get("vehicleTitle") or point.get("title"))
         found.append(
             {
                 "id": f"{SOURCE}-loadpoint-{number}",
-                "name": str(name),
+                "name": name or f"evcc {number}",
                 "connected": point.get("connected") is True,
                 "charging": point.get("charging") is True,
                 "power_w": round(above_zero(point.get("chargePower")) or 0),
@@ -566,9 +607,14 @@ class EvccOptimizer:
         """For people: every car evcc knows, with what it measured. `goals`: what EMHASS is
         asked for, `missing`: the same before a part was left for later."""
         try:
-            points = charge_points(self._evcc.last)
+            points = charge_points(self._evcc)
             mine = whose(points, list(cars.values()))
-        except (AttributeError, TypeError, ValueError):  # its shape may change
+        except (
+            AttributeError,
+            LookupError,
+            TypeError,
+            ValueError,
+        ):  # its shape may change
             log.warning("evcc optimizer: cannot read the cars in evcc's state")
             points, mine = [], [None] * len(cars)
         noted = []
@@ -742,18 +788,18 @@ class EvccOptimizer:
             return
         if before and result in FAILED:
             return  # the plan before solved exactly these tasks; same rule everywhere
+        unmet, known = self._scheduler.unmet, self._registry.get
+        if impossible := [i for i in tasks if unmet.has(known(i))]:
+            for demand_id in impossible:  # else every plan would try it again
+                self._withdraw(demand_id)
+            raise NoAnswer(f"no EMHASS plan with this car: {unmet.why}")
         reason = self._scheduler.last_reason
         if result == "ok":
             result = "somebody withdrew the car while EMHASS was planning"
         elif result == "rejected" and not isinstance(
             self._scheduler.last_error, Outdated
         ):
-            # One impossible car must not cost the rest of the house its plan. What is
-            # charged anyway stays in it for as long as it fits.
-            for demand_id in sorted(tasks, key=lambda i: "course_w" in tasks[i]):
-                self._withdraw(demand_id)
-                if await self._scheduler.run_once() != "rejected":
-                    break
+            self._withdraw_except(set())  # the house tries without the cars
         raise NoAnswer(f"no EMHASS plan: {result}" + (f" ({reason})" if reason else ""))
 
 
@@ -780,7 +826,7 @@ def create_evcc_router(
             return JSONResponse(
                 {"message": "Input payload validation failed", "details": details}, 400
             )
-        except ValueError:
+        except (ValueError, RecursionError):
             return JSONResponse({"message": "body is not valid JSON"}, 400)
         try:
             caller = request.client.host if request.client else "localhost"

@@ -45,7 +45,7 @@ from flexd.localtime import (
     parse_presence,
     parse_window,
 )
-from flexd.models import ID_PATTERN, MAX_POWER_W
+from flexd.models import ID_PATTERN, MAX_POWER_W, Text
 from flexd.needs import Program
 from flexd.words import Language
 
@@ -198,6 +198,9 @@ def _no_bracket_overlap(rules: list[DeadlineRule]) -> list[DeadlineRule]:
 Rules = Annotated[list[DeadlineRule], AfterValidator(_no_bracket_overlap)]
 
 
+MOST = 30  # programs, rules or windows of one machine
+
+
 class DeviceDefinition(BaseModel):
     """A machine with one or more programs (flexd.needs, flexd.devices). flexd suggests
     and records; the household starts it."""
@@ -206,19 +209,21 @@ class DeviceDefinition(BaseModel):
 
     type: DeviceType | None = None
     id: str = Field(pattern=ID_PATTERN)  # the type when not given
-    name: str | None = Field(default=None, max_length=60)
+    name: Text | None = Field(default=None, max_length=60)
     # people start it when they like, for example because it cannot be started from outside:
     # flexd suggests nothing and says from its power meter how long it runs
     watch_only: bool = False
     # those of the type when not given; none is enough for one that is only watched
-    programs: list[Program] = []
+    programs: list[Program] = Field(default=[], max_length=MOST)
     default_program: str | None = None  # the first one when not given
     # those flexd may choose from when somebody asks for `any`, a learned one by its name;
     # all but `quick` when not given
-    any_programs: list[str] | None = Field(default=None, min_length=1)
+    any_programs: list[str] | None = Field(default=None, min_length=1, max_length=MOST)
     # when it has to be ready; the type's or the house's rules when not given, [] for none
-    deadline_rules: Rules | None = None
-    quiet: list[str] = []  # daily windows in which it must not run, "22:00-06:00"
+    deadline_rules: Rules | None = Field(default=None, max_length=MOST)
+    quiet: list[str] = Field(
+        default=[], max_length=MOST
+    )  # daily windows in which it must not run, "22:00-06:00"
     # what somebody has to be at home for (`at_home`): the type's when not given
     attended: Literal["no", "end", "run"] = "no"
     # its own timer: hours until it starts or until it is ready, the time of day, or none.
@@ -329,8 +334,8 @@ class EvccOptimizerConfig(BaseModel):
     )
     evcc_url: str | None = setting(
         None,
-        "Where evcc answers, to see which batteries it controls; when not given, "
-        "port 7070 of the caller",
+        "Where evcc answers, to see which batteries it controls, what its cars are called "
+        "and where its page is; when not given, port 7070 of the caller, without names",
     )
 
 

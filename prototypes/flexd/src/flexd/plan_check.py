@@ -78,7 +78,7 @@ def verify_plan_structure(
             if nominal is None or least is None:
                 continue  # adopted by an earlier version
             if not can_draw(value, nominal, least):
-                raise PlanStructureError(
+                raise NoSolution(
                     f"plan record {i} runs {demand_id} at {value:.0f} W; it can only "
                     f"run at {least:.0f} to {nominal:.0f} W. EMHASS drops the on/off "
                     "rules when it finds no other plan"
@@ -126,12 +126,7 @@ def check_solution(
         )
     first = payload["number_of_deferrable_loads"] - len(sequences)
     slots = {f"program {k}": {"slot": first + k} for k in range(len(sequences))}
-    try:
-        verify_plan_structure({"plan": records}, slots | mapping, step, anchor=anchor)
-    except PlanStructureError as exc:
-        if status in DEGRADED:  # a demand at a power it cannot run at
-            raise NoSolution(str(exc)) from exc
-        raise
+    verify_plan_structure({"plan": records}, slots | mapping, step, anchor=anchor)
     check_on_off(records, payload, mapping)
     watts = {
         q.id: [rec[f"P_deferrable{first + i}"] for rec in records]

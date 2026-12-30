@@ -6,7 +6,7 @@ gets one plan from EMHASS and gives you EMHASS's answer. Everything comes out of
 | | Before | After |
 |---|---|---|
 | Address | `http://<emhass-host>:5000` | `http://<flexd-host>:8321/emhass` |
-| Token | EMHASS's | the same, EMHASS's |
+| Token | EMHASS's | flexd's, when it has one; EMHASS's still works ([details](exposure.md#emhass-behind-flexd)) |
 | What you send | | the same |
 | What you read | `/api/v1/plan`, your sensors | the same, `/emhass/api/v1/plan` |
 
@@ -32,18 +32,18 @@ rest_command:
     url: http://<flexd-host>:8321/emhass/action/naive-mpc-optim   # was http://<emhass-host>:5000/action/naive-mpc-optim
     method: post
     timeout: 180
-    headers: {authorization: "Bearer <the token of EMHASS>"}
+    headers: {authorization: "Bearer <the token>"}
     content_type: application/json
     payload: "{{ payload }}"
   emhass_publish:
     url: http://<flexd-host>:8321/emhass/action/publish-data
     method: post
-    headers: {authorization: "Bearer <the token of EMHASS>"}
+    headers: {authorization: "Bearer <the token>"}
     content_type: application/json
     payload: "{}"
 ```
 
-`/emhass/action/...`, `/emhass/api/v1/...` and `/emhass/get-config` go on to EMHASS with your token. EMHASS's pages and its settings stay at EMHASS.
+`/emhass/action/...`, `/emhass/api/v1/...` and `/emhass/get-config` go on to EMHASS. With an API token set in flexd, flexd checks the token and goes on with its own of EMHASS; without one your token goes on as it is. EMHASS's pages and its settings stay at EMHASS.
 
 ## How to see that it works
 

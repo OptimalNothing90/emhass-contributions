@@ -93,7 +93,7 @@ flexd exposes a full OpenAPI schema, so an agent with a generic HTTP tool can di
 its API without any flexd-specific integration code.
 
 - OpenAPI schema: `http://<flexd-host>:8321/openapi.json`
-- Interactive docs (Swagger UI): `http://<flexd-host>:8321/docs`
+- To browse it, open that file in a viewer of your choice; flexd itself serves none
 
 Point an agent framework's OpenAPI/tool-loader at the schema URL, or just paste it into a
 system prompt if the agent only has a raw HTTP-request tool.

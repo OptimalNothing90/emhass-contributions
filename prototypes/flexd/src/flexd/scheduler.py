@@ -17,9 +17,9 @@ import httpx
 
 from flexd.aggregator import build_runtimeparams, grid_anchor
 from flexd.caller import Caller, Inputs
-from flexd.emhass_driver import PlanRejected
+from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.fixed_loads import check_complete
-from flexd.joint import JointPlanner, Proposal, Schedule
+from flexd.joint import NO_ANSWER, JointPlanner, Proposal, Schedule
 from flexd.models import Demand, utcnow
 from flexd.needs import ProgramNeed
 from flexd.plan_check import (
@@ -56,6 +56,16 @@ class Solved(NamedTuple):
 
 class Outdated(PlanRejected):
     """The house has changed since the question. The next cycle asks again."""
+
+
+class Unmet(NamedTuple):
+    """Demands a plan had to do without, and what EMHASS says with them."""
+
+    runs: dict[str, int] = {}  # id -> revision; registered anew it is another one
+    why: str = ""
+
+    def has(self, demand: Demand | None) -> bool:
+        return demand is not None and self.runs.get(demand.id) == demand.revision
 
 
 class Scheduler:
@@ -120,6 +130,7 @@ class Scheduler:
         self.last_reason: str | None = None
         self.last_at: datetime | None = None
         self.last_error: PlanRejected | None = None  # tells the kinds of rejected apart
+        self.unmet = Unmet()  # by the plan in force
         self._cycle_lock = asyncio.Lock()
         # for the REST handlers, which run in threads of their own
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -154,19 +165,26 @@ class Scheduler:
             now = self._clock()
             left = self._seconds_left(now, first_step)
             until = time.monotonic() + left + CALLER_WAITS_S
+            is_answered = self.follows  # what EMHASS refuses is no house's automation
             try:
-                self.caller.called(body, saved, now, first_step)
-                self._begin(now)
-                self._has_s = min(CALLER_WAITS_S, SHARE_WITH_MACHINES * left)
-                if left >= TOO_SHORT_S and await self._run(now, live=True) == "ok":
-                    return self._driver.last_answer
-            except Exception:  # no fault of flexd costs the house its plan
-                log.exception("planning for the house's automation failed")
-            answer = await direct()
-            # one that took too long for flexd may still be under way there
-            while answer.status_code == 429 and time.monotonic() < until:
-                await asyncio.sleep(2)
+                try:
+                    self.caller.called(body, saved, now, first_step)
+                    self._begin(now)
+                    self._has_s = min(CALLER_WAITS_S, SHARE_WITH_MACHINES * left)
+                    if left >= TOO_SHORT_S and await self._run(now, live=True) == "ok":
+                        is_answered = True
+                        return self._driver.last_answer
+                except Exception:  # no fault of flexd costs the house its plan
+                    log.exception("planning for the house's automation failed")
                 answer = await direct()
+                # one that took too long for flexd may still be under way there
+                while answer.status_code == 429 and time.monotonic() < until:
+                    await asyncio.sleep(2)
+                    answer = await direct()
+                is_answered |= answer.is_success
+            finally:
+                if not is_answered:
+                    self.caller.leave()
             if answer.is_success:
                 try:
                     await self._is_without_the_machines(self._clock())
@@ -180,6 +198,7 @@ class Scheduler:
             self._standing.accrue(now=now, elapsed_lookup=self._view.on_hours_elapsed)
         finally:
             self._view.void()
+            self.unmet = Unmet()
         why = self.planner.problem
         self.planner.adopted(Schedule(), now)
         self.planner.failed(why)
@@ -280,15 +299,20 @@ class Scheduler:
             return await self._solve(demands, house, now, until)
 
         if not demands and not house and not self._solves_anyway:
+            self.unmet = Unmet()
             return "skipped"
         try:
-            solved = await self._calmly(solve, demands, house, now)
+            solved, unmet = await self._with_what_fits(
+                solve, demands, house, now, until
+            )
         except PlanStartMoved as exc:
             # the request crossed a step: windows and forecasts are off by one. Once more
             log.info("%s; solving again", exc)
             self._solved_at = now = later()
             demands, house = self._demands_at(now), self._machines_at(now)
-            solved = await self._calmly(solve, demands, house, now)
+            solved, unmet = await self._with_what_fits(
+                solve, demands, house, now, until
+            )
         plan, mapping, schedule, loads = solved
         # the plan before was served until this moment, and is credited until then
         switch_at = later()
@@ -299,6 +323,7 @@ class Scheduler:
             )
             self._view.adopt(plan, mapping, now=switch_at, schedule=schedule.to_json())
             self.loads = loads
+        self.unmet = unmet
         self.planner.adopted(schedule, switch_at)
         self.on_adopted(switch_at)
         # without a plan nothing lies within the horizon yet
@@ -337,6 +362,65 @@ class Scheduler:
                 "something was announced, set or reported while EMHASS was planning; "
                 "planning again"
             )
+
+    async def _with_what_fits(
+        self, solve, demands: list[Demand], house: list, now: datetime, until: float
+    ) -> tuple[Solved, Unmet]:
+        """_calmly(), and what it had to do without: a demand that cannot be met must not
+        cost the house its plan."""
+        try:
+            return await self._calmly(solve, demands, house, now), Unmet()
+        except NoSolution as exc:
+            why = exc
+        for rest in (await self._that_fit(demands, house, now, until), []):
+            if len(rest) == len(demands):
+                continue
+            try:
+                solved = await self._calmly(solve, rest, house, now)
+            except NoSolution:
+                continue
+            if solved.plan is not None:
+                planned = {d.id for d in rest}
+                runs = {d.id: d.revision for d in demands if d.id not in planned}
+                log.warning("planned without %s: %s", ", ".join(runs), why)
+                return solved, Unmet(runs, str(why))
+        raise why
+
+    async def _that_fit(
+        self, demands: list[Demand], house: list, now: datetime, until: float
+    ) -> list[Demand]:
+        """Those EMHASS finds a plan for together, by dry runs beside the machines that are
+        set or running. The one that wants the least power comes first, so that a large one
+        costs nobody else."""
+
+        def wants_w(d: Demand) -> float:
+            opens = max(now, d.window_start or now)
+            hours = max((d.deadline - opens) / timedelta(hours=1), 0.25)
+            return max(d.lowest_w, d.energy_target_wh / hours)
+
+        fits: list[Demand] = []
+        order = sorted(demands, key=wants_w)
+        inputs, begins = await self._inputs(now), self.plan_begins(now)
+        programs, groups = self.planner.held(house, begins)
+        sent = [q.as_sent for q in programs]
+        until -= self._has_s * LIVE_SHARE
+        for demand in order:
+            left = until - time.monotonic()
+            if left <= 1:
+                return fits or order[:-1]
+            try:
+                build = self._builder([*fits, demand], now, inputs)
+                payload, mapping = build(programs, groups)
+                records = await self._driver.dry_run(payload, timeout_s=left)
+                check_solution(
+                    records, payload, mapping, sent, groups, self._step, begins
+                )
+                fits.append(demand)
+            except NoSolution:
+                continue
+            except NO_ANSWER:  # as good a guess as any: the largest is at fault
+                return fits or order[:-1]
+        return fits
 
     async def _calmly(self, solve, demands: list[Demand], house: list, now: datetime):
         """solve(demands) with the beginning step of steady demands as announced, unless
@@ -402,7 +486,8 @@ class Scheduler:
                     sequences=sequences,
                     groups=groups,
                 )
-            except ValueError as exc:  # more than EMHASS takes in one request
+            # more than EMHASS takes in one request, or a number nobody can reckon with
+            except (ValueError, ArithmeticError) as exc:
                 raise PlanRejected(str(exc)) from exc
 
         return build
@@ -418,6 +503,7 @@ class Scheduler:
             async with self._cycle_lock:
                 now = self._clock()
                 (demands, house), inputs = ask(now), await self._inputs(now)
+                demands = [d for d in demands if not self.unmet.has(d)]
                 planner = self.planner.for_a_question()
 
                 async def solve(demands: list[Demand]) -> Proposal:
@@ -555,7 +641,7 @@ class Scheduler:
     def _background(self, work: Coroutine, what: str) -> asyncio.Task:
         async def logged():
             try:
-                await work
+                return await work
             except Exception:
                 log.exception("%s failed; the next cycle covers it", what)
 
@@ -586,13 +672,13 @@ class Scheduler:
         """The next cycle, for somebody who waits for its times. It begins almost at
         once; everybody who asks before it does shares it."""
 
-        async def begin() -> None:
+        async def begin() -> str:
             await asyncio.sleep(TOGETHER_S)
             if self._next is asyncio.current_task():
-                await self.run_once()
-            else:  # another cycle has begun since and saw the same; wait for its end
-                async with self._cycle_lock:
-                    pass
+                return await self.run_once()
+            # another cycle has begun since and saw the same; wait for its end
+            async with self._cycle_lock:
+                return self.last_result
 
         if self._next is None:
             self._next = self._background(begin(), "solving for a waiting client")

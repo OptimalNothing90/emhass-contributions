@@ -71,7 +71,7 @@ docker compose up -d
 ### Your automation: one address
 
 If an automation asks EMHASS for plans, give it `http://<flexd-host>:8321/emhass` where it had `http://<emhass-host>:5000`, and a timeout of 180 seconds.
-The token at this address is EMHASS's, `EMHASS_API_TOKEN` in `.env`.
+The token at this address is flexd's, `FLEXD_API_TOKEN` in `.env`; EMHASS's, which the automation has already, works there too.
 Change it before you add a machine, and see under **Is it working?** that the call has arrived; only `naive-mpc-optim` takes the machines in.
 While flexd is down, this automation has no plan: the EMHASS of this setup answers on this computer only. [More](one-address.md).
 

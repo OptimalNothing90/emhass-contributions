@@ -433,7 +433,7 @@ def test_what_is_adopted_is_also_given_out(watts, fits):
 
 
 @pytest.mark.parametrize(
-    ("second", "result"), [(1000.0, "ok"), (0.7, "ok"), (1500.0, "rejected")]
+    ("second", "result"), [(1000.0, "ok"), (0.7, "ok"), (1500.0, "without")]
 )
 async def test_a_group_of_plain_demands_is_checked_too(tmp_path, second, result):
     """EMHASS says that all is well; the two may draw 2 kW together."""
@@ -466,6 +466,7 @@ async def test_a_group_of_plain_demands_is_checked_too(tmp_path, second, result)
     )
     planner = JointPlanner(driver=driver, step=STEP, horizon_steps=48, groups=(group,))
     scheduler = make_scheduler(kept, driver, FakeView(), joint=planner)
-    assert await scheduler.run_once(now=now) == result
-    if result == "rejected":
-        assert "cellar would draw 2500 W" in scheduler.last_reason
+    assert await scheduler.run_once(now=now) == "ok"
+    # EMHASS's answer is the same without the heater, and then nobody misses the limit
+    assert {*scheduler.unmet.runs} == ({"pump"} if result == "without" else set())
+    assert result != "without" or "cellar would draw" in scheduler.unmet.why

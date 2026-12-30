@@ -17,7 +17,7 @@ from paho.mqtt.properties import Properties
 
 from flexd.actions import Actions
 from flexd.config import MqttConfig, secret
-from flexd.errors import Invalid, Refused, Unknown
+from flexd.errors import Conflict, Invalid, Refused, Unknown
 from flexd.household import REMIND_MIN
 from flexd.models import CONFIG, Demand, utcnow
 from flexd.needs import JUST_NOW
@@ -120,7 +120,9 @@ class MqttBridge:
         async for message in self._client.messages:
             topic = str(message.topic)
             if len(message.payload) > MAX_BODY_BYTES:
-                log.warning("%s: %d bytes are too many", topic, len(message.payload))
+                log.warning(
+                    "%.200r: %d bytes are too many", topic, len(message.payload)
+                )
                 continue
             payload = message.payload.decode("utf-8", "replace")
             try:
@@ -129,7 +131,9 @@ class MqttBridge:
                         await self._clear_unknown(topic.split("/")[-2])
                 elif message.retain and not self._may_be_kept(topic):
                     # said once, long ago perhaps: it must not start a second run
-                    log.warning("%s is retained and ignored; send it without", topic)
+                    log.warning(
+                        "%.200r is retained and ignored; send it without", topic
+                    )
                 else:
                     await self.handle_message(topic, payload)
             except Exception:
@@ -199,10 +203,9 @@ class MqttBridge:
 
     async def _news(self, source: str, name: str, payload: str) -> None:
         """From now on this client gets what is new, on .../plan/news/<source>."""
-        self._readers.pop(source, None)
+        if source not in self._readers and len(self._readers) >= MAX_READERS:
+            raise Conflict(f"{MAX_READERS} clients get messages over MQTT already")
         self._readers[source] = _json_object(payload or "{}").get("starts") is True
-        while len(self._readers) > MAX_READERS:
-            self._readers.pop(next(iter(self._readers)))
         self._asked.add(source)
 
     async def _remind(self, source: str, device: str, payload: str) -> None:
@@ -419,7 +422,11 @@ class MqttBridge:
             if starts not in messages:
                 messages[starts] = self._actions.messages(starts=starts)
             again = reader in self._asked
-            news = self._actions.news(reader, messages[starts], again=again)
+            try:
+                news = self._actions.news(reader, messages[starts], again=again)
+            except Refused as exc:  # it costs the others nothing
+                log.warning("no messages for %s: %s", reader, exc)
+                continue
             if any(news.values()):  # not retained: each is told once
                 topic = f"{self._base}/plan/news/{reader}"
                 await self._client.publish(topic, json.dumps(news), retain=False)

@@ -51,7 +51,7 @@ its own planner.
 
 flexd's [page](page.md#cars) shows the same: every car with its charge, its goal, the planned times and whether that is
 enough. Goal and mode are changed in evcc. The page links to evcc's *external URL* when evcc has one set, else to the
-address at which flexd reaches it.
+address at which flexd reaches it. Names, currency and that link need `evcc_optimizer.evcc_url` (`FLEXD_EVCC_OPTIMIZER_EVCC_URL`), for example `http://<evcc-host>:7070`; without it a car is "evcc 1".
 
 ## Go back
 

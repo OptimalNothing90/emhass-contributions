@@ -48,7 +48,7 @@ your time zone. Put them into `flexd.yaml` or into the environment, which wins.
 | `fixed_load_names` | - | What the page and agents call them, in their order | - |
 | `solve_without_demands` | `false` | Plan also while nothing is needed, for fixed loads and a battery | `FLEXD_SOLVE_WITHOUT_DEMANDS` |
 | `evcc_optimizer.enabled` | `false` | Plan evcc's cars: be the server in its `OPTIMIZER_URI`. Read docs/evcc.md first | `FLEXD_EVCC_OPTIMIZER_ENABLED` |
-| `evcc_optimizer.evcc_url` | - | Where evcc answers, to see which batteries it controls; when not given, port 7070 of the caller | `FLEXD_EVCC_OPTIMIZER_EVCC_URL` |
+| `evcc_optimizer.evcc_url` | - | Where evcc answers, to see which batteries it controls, what its cars are called and where its page is; when not given, port 7070 of the caller, without names | `FLEXD_EVCC_OPTIMIZER_EVCC_URL` |
 | `devices` | - | Machines with a program | - |
 | `power_groups` | - | Loads that together stay below a power | - |
 | `standing_demands` | - | Needs that return daily | - |

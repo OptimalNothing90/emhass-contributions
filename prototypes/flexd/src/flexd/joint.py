@@ -438,8 +438,7 @@ class JointPlanner:
         PlanStartMoved, and the httpx errors of an EMHASS that is not there."""
         self.steps = steps or self.steps
         fixed = [n for n in house if n.is_fixed]
-        committed = [q for n in fixed if (q := self._committed(n, n.start, anchor))]
-        groups = self._limits(committed)
+        committed, groups = self.held(fixed, anchor)
         reasons: dict[str, str] = {}
         todo: list[Placeable] = []
         for need in house:
@@ -500,6 +499,14 @@ class JointPlanner:
             schedule = Schedule({}, around, reasons | why)
             proposals.append(Proposal(schedule, committed, groups))
         return proposals
+
+    def held(
+        self, house: list[ProgramNeed], anchor: datetime
+    ) -> tuple[list[Sequence], list[PowerGroup]]:
+        """What is set or running, at its place, and the limits it leaves."""
+        fixed = [n for n in house if n.is_fixed]
+        committed = [q for n in fixed if (q := self._committed(n, n.start, anchor))]
+        return committed, self._limits(committed)
 
     def _committed(
         self, need: ProgramNeed, start: datetime, anchor: datetime

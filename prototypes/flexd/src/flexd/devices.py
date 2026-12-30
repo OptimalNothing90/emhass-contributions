@@ -11,7 +11,7 @@ import contextlib
 import threading
 from collections.abc import Callable, Container, Sequence
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -30,7 +30,7 @@ from flexd.joint import Placement, Shown
 from flexd.learned import Learned, SeenRun, choose, is_like, recognise
 from flexd.localtime import parse_when
 from flexd.metering import BIN, MAX_BINS, QUIET, Run
-from flexd.models import parse_generated_at
+from flexd.models import parse_generated_at, plain
 from flexd.needs import (
     JUST_NOW,
     PLANNING,
@@ -54,6 +54,7 @@ from flexd.words import Language
 STILL_THE_SAME = timedelta(minutes=30)
 STILL_TRUE = timedelta(minutes=10)  # so long after it was set a timer shows about that
 MAX_DEVICES = 100
+MAX_ON_TRIAL = 5  # machines that only a report has named
 MAX_QUEUED = 10  # loads that wait for one machine
 DOUBLE_PRESS = timedelta(seconds=5)  # "one more load" twice in this time is one
 # of a need: what a new date changes, and what it can change as well
@@ -95,10 +96,7 @@ def _bins_before(need: ProgramNeed, since: datetime) -> int:
 
 def past_instant(value: str, field: str, now: datetime) -> datetime:
     """When something was, as a client says it."""
-    try:
-        at = parse_generated_at(value, field=field).astimezone(UTC)
-    except OverflowError as exc:
-        raise Invalid(f"{field} {value!r} is out of range") from exc
+    at = parse_generated_at(value, field=field)
     if at > now + JUST_NOW:
         raise Invalid(f"{field} lies in the future")
     return at
@@ -230,6 +228,12 @@ class DeviceManager:
                 need = self.current(device_id, now)
                 if not there.on_trial or need and need.state is State.RUNNING:
                     return
+            on_trial = sum(bool(d.on_trial) for d in self.catalog.saved.values())
+            if there is None and on_trial >= MAX_ON_TRIAL:
+                raise Conflict(
+                    f"flexd knows {on_trial} machines by a report only, and takes in no "
+                    "more; describe one of them, or this one"
+                )
             if power_w is None or duration_min is None:
                 raise Invalid(f"{device_id} is not described: {SAY_BOTH}")
             if duration_min < 1:
@@ -377,7 +381,7 @@ class DeviceManager:
             chosen, options = self.catalog.pick(defn, program)
             last = self.current_or_last(device_id, now)
             first = after and self._before(device_id, after, now, last, another)
-            said: dict = {} if load is None else {"load": load}
+            said: dict = {} if load is None else {"load": plain(load)}
             said["followed_at"] = now if take else None
             if program is not None:
                 said |= {"program": chosen, "options": options, "chosen": not options}

@@ -16,7 +16,7 @@ from flexd.devices import Which
 from flexd.errors import Invalid, Refused
 from flexd.household import REMIND_MIN
 from flexd.links import View
-from flexd.models import ID_PATTERN, MAX_POWER_W, Demand
+from flexd.models import ID_PATTERN, MAX_POWER_W, Demand, Text
 from flexd.needs import MAX_DURATION_MIN
 from flexd.runtime_params import MAX_DOC_BYTES
 from flexd.transports import loxone
@@ -35,15 +35,16 @@ class BodyLimitMiddleware:
 
     async def __call__(self, scope, receive, send):
         refusal = None
-        if scope["type"] == "http" and scope.get("method") in ("POST", "PUT", "PATCH"):
+        if scope["type"] == "http":
             headers = {k.lower(): v for k, v in scope.get("headers", [])}
             length = headers.get(b"content-length")
-            if length is None:
-                if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
-                    refusal = 411, "Content-Length required"
-            else:
+            if b"transfer-encoding" in headers:  # it would count for more than a length
+                refusal = 411, "Content-Length required"
+            elif length is not None:
                 # what EMHASS is asked has a value for every step in every list
-                goes_on = scope["path"].startswith(f"{DOOR}/")
+                goes_on = scope["method"] == "POST" and scope["path"].startswith(
+                    f"{DOOR}/"
+                )
                 most = MAX_DOC_BYTES if goes_on else MAX_BODY_BYTES
                 if not length.isdigit() or int(length) > most:
                     refusal = 413, f"request body exceeds {most} bytes"
@@ -183,7 +184,7 @@ class NewLink(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     view: View
-    name: str = Field(default="", max_length=60)  # "tablet in the kitchen"
+    name: Text = Field(default="", max_length=60)  # "tablet in the kitchen"
 
 
 class LearnedName(BaseModel):
@@ -195,7 +196,13 @@ class LearnedName(BaseModel):
 def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     """`routes` and `lifespan` of what shares the app (MCP)."""
     app = FastAPI(
-        title="flexd", version=__version__, routes=[*routes], lifespan=lifespan
+        title="flexd",
+        version=__version__,
+        routes=[*routes],
+        lifespan=lifespan,
+        # these pages load a script from elsewhere; /openapi.json is what they show
+        docs_url=None,
+        redoc_url=None,
     )
     app.add_middleware(PressMiddleware)
     app.add_middleware(BodyLimitMiddleware)
@@ -325,6 +332,8 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
             )
         where = address or str(request.base_url)
         text = loxone.template(actions, device, kind, where, token)
+        if token:
+            loxone.check_is_home(where, request.base_url.hostname)
         name = f"{'VI' if kind == 'read' else 'VO'}_flexd_{device}.xml"
         kept = {"Content-Disposition": f'attachment; filename="{name}"'}
         return Response(text, media_type="application/xml", headers=kept)
@@ -535,10 +544,11 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         return actions.links.all()
 
     @app.post("/api/v1/links", status_code=201)
-    def make_link(body: NewLink):
+    def make_link(body: NewLink, request: Request):
         """The `key` is said this once: `http://<flexd>/#key=<key>` opens the view, and
         `Authorization: Bearer <key>` has its rights."""
-        return actions.make_link(body.view, body.name)
+        token = request.scope.get("flexd.token")
+        return actions.make_link(body.view, body.name, token=token)
 
     @app.delete("/api/v1/links/{link}", status_code=204)
     def revoke_link(link: str):

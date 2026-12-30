@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import functools
 import math
+import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -59,6 +60,9 @@ CAN_UNDO = timedelta(minutes=1)
 LATE_PRESS = timedelta(seconds=5)  # the button was still there when it was pressed
 MAX_PRESSES = 200
 MAX_CLIENTS = 20  # that hand messages on
+SILENT = timedelta(
+    hours=1
+)  # one that has not asked for so long hands nothing on any more
 MAX_HANDED = 200  # messages that are remembered for each of them
 HOUR = timedelta(hours=1)
 MAX_COURSE = 10_000  # steps of a reserve
@@ -121,7 +125,8 @@ class Actions:
         self._answers: dict[tuple, Answer] = {}  # to recommend()
         self._asking = asyncio.Lock()
         self._questions: set[asyncio.Task] = set()  # that wait for EMHASS
-        self._handed: dict[str, dict] = {}  # client -> the messages it had last
+        # client -> when it asked last, and the messages it had then
+        self._handed: dict[str, tuple[datetime, dict]] = {}
         self.registry, self.view, self.scheduler = registry, view, scheduler
         self.devices = devices or DeviceManager([], tz="UTC", registry=registry)
         self.catalog, self.rules = self.devices.catalog, self.devices.rules
@@ -154,6 +159,10 @@ class Actions:
         Registry.upsert."""
         if demand.reserve_of:
             raise Invalid("reserve_of is flexd's own; use reserve_wh of the car")
+        if demand.source == CONFIG and not self.is_standing(demand.id):
+            raise Conflict(f"{CONFIG} is the source of what flexd.yaml describes")
+        if self.evcc and re.fullmatch(rf"{EVCC}-\d+({FORCED})?", demand.id):
+            raise Conflict(f"{demand.id} is the name of a car of evcc's")
         return self._register(demand, **how)
 
     def _register(self, demand: Demand, **how: bool | None) -> Demand:
@@ -206,6 +215,8 @@ class Actions:
         opens, due = self.rules.parse_times(ready_by, not_before, now)
         if due <= now:
             raise Invalid("ready_by has passed")
+        if not 1 <= max_w <= MAX_POWER_W:
+            raise Invalid("max_w: at least 1 W, and no power station")
         if car.endswith(FORCED):
             raise Invalid(f"a name cannot end with {FORCED}")
         with self._cars:
@@ -875,10 +886,15 @@ class Actions:
         messages() when left out. `again`: it may have missed some, so those that it had and
         that still count come once more, as `changed`."""
         messages = self.messages() if messages is None else messages
-        # the last ones to ask stay. A message that is gone leaves its tag without an id
-        had = self._handed[client] = self._handed.pop(client, {})
-        while len(self._handed) > MAX_CLIENTS:
-            self._handed.pop(next(iter(self._handed)))
+        # A message that is gone leaves its tag without an id. One that asks keeps its place,
+        # whoever else turns up
+        now = self.clock()
+        self._handed = {
+            c: kept for c, kept in self._handed.items() if now - kept[0] < SILENT
+        }
+        if client not in self._handed and len(self._handed) >= MAX_CLIENTS:
+            raise Conflict(f"{MAX_CLIENTS} clients hand messages on already")
+        _, had = self._handed.get(client, (now, {}))
         current = {ring(m): m for m in messages}
         if not self.rules.is_anybody_there(self.clock()):  # a client may come late
             waits = {k for k, m in current.items() if not m["at_night"]}
@@ -897,7 +913,8 @@ class Actions:
             "gone": [{"tag": tag, "to": to} for tag, to in gone.items()],
         }
         before = {k: {"tag": m["tag"], "to": m["to"]} for k, m in had.items()}
-        self._handed[client] = dict([*(before | current).items()][-MAX_HANDED:])
+        kept = dict([*(before | current).items()][-MAX_HANDED:])
+        self._handed[client] = now, kept
         return news
 
     def exceptions(self) -> dict:
@@ -948,8 +965,9 @@ class Actions:
                 )
             self.devices.take_back(noted, now)
 
-    def make_link(self, view: str, name: str) -> dict:
-        return self.links.make(view, name, self.rules.iso(self.clock()))
+    def make_link(self, view: str, name: str, *, token: str | None = None) -> dict:
+        """`token`: the one of flexd with which somebody asks for it."""
+        return self.links.make(view, name, self.rules.iso(self.clock()), token)
 
     @undoable
     def cancel(self, need: str) -> dict:
@@ -1035,7 +1053,8 @@ class Actions:
             "on": bool(dv and dv.on),
             "clamped": bool(dv and dv.clamped),
             "truncated": bool(dv and dv.truncated),
-            "unschedulable": bool(dv and dv.unschedulable),
+            "unschedulable": bool(dv and dv.unschedulable)
+            or self.scheduler.unmet.has(self.registry.get(demand_id)),
             "state": self.state(),
             "pending": dv is None,
             "expired": status == "expired",
@@ -1089,7 +1108,9 @@ class Actions:
         return dv, "ok"
 
     async def solve(self) -> str:
-        return await self.scheduler.run_once()
+        """All who ask before it begins share it, so that nobody can make a long queue."""
+        result = await asyncio.shield(self.scheduler.next_cycle())
+        return result or self.scheduler.last_result
 
     async def health(self) -> dict:
         answers = self._driver is None or await self._driver.healthy()

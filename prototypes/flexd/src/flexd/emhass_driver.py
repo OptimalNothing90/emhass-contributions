@@ -90,13 +90,14 @@ class EmhassDriver:
         self.token_problem: str | None = None
         self._base = base_url.rstrip("/")
         self._has_token = token is not None
-        self._headers = {} if token is None else {"Authorization": f"Bearer {token}"}
+        # the headers with flexd's token of EMHASS
+        self.signed_in = {} if token is None else {"authorization": f"Bearer {token}"}
         self.last_answer: httpx.Response | None = None  # to the last run_cycle()
 
     async def pass_on(
         self, method: str, path: str, *, query: str, headers: dict, body: bytes
     ) -> httpx.Response:
-        """Somebody else's request, with their token and not flexd's."""
+        """Somebody else's request, with the headers given and no others."""
         timeout = httpx.Timeout(OPTIM_TIMEOUT_S, connect=10.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
             url = httpx.URL(f"{self._base}/{path}", query=query.encode() or None)
@@ -141,8 +142,9 @@ class EmhassDriver:
             msg = "EMHASS ran nothing for this request; its plan is an earlier one"
         elif run.get("status") != "ok":
             detail = run.get("error_message")
-            msg = f"EMHASS found no plan: last run is {run.get('status')!r}" + (
-                f" ({detail})" if detail else ""
+            raise NoSolution(
+                f"EMHASS found no plan: last run is {run.get('status')!r}"
+                + (f" ({detail})" if detail else "")
             )
         elif run.get("action") != ACTION:
             msg = (
@@ -162,7 +164,7 @@ class EmhassDriver:
         """POST the optim, GET the plan, enforce the adopt-guards."""
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(OPTIM_TIMEOUT_S, connect=10.0),
-            headers=self._headers,
+            headers=self.signed_in,
         ) as client:
             run_before = await self._get(client, "last-run")
             plan_before = await self._get(client, "plan")
@@ -208,7 +210,7 @@ class EmhassDriver:
         async with (
             asyncio.timeout(timeout_s),
             httpx.AsyncClient(
-                timeout=httpx.Timeout(timeout_s, connect=10.0), headers=self._headers
+                timeout=httpx.Timeout(timeout_s, connect=10.0), headers=self.signed_in
             ) as client,
         ):
             resp = await _post(client, url, runtimeparams)
@@ -234,7 +236,9 @@ class EmhassDriver:
     async def config(self) -> dict | None:
         """EMHASS's saved configuration, None when it does not give one."""
         try:
-            async with httpx.AsyncClient(timeout=10.0, headers=self._headers) as client:
+            async with httpx.AsyncClient(
+                timeout=10.0, headers=self.signed_in
+            ) as client:
                 resp = await client.get(f"{self._base}/get-config")
                 self._check_token_accepted(resp)
                 resp.raise_for_status()

@@ -12,6 +12,9 @@ dangers:
 
 A link (flexd.links) has the rights of its view and no others, whatever is open without it.
 
+Under /emhass flexd's token counts too, because flexd goes on from there with its own token of
+EMHASS (transports/emhass_door.py). EMHASS's counts there as well.
+
 Clients that are not browsers send no Origin and reach flexd by an address or a local
 name, so they notice nothing. The MQTT broker has its own users (mosquitto/).
 """
@@ -29,8 +32,11 @@ from flexd.links import PREFIX, Links
 
 log = logging.getLogger(__name__)
 
-# what goes on to EMHASS, with EMHASS's own token (transports/emhass_door.py)
-DOOR = "/emhass"
+DOOR = "/emhass"  # what goes on to EMHASS (transports/emhass_door.py)
+# every answer is given once, so it is for the client that hands messages on
+NEWS = "/api/v1/messages/news"
+# what a browser sends with every request, and no page can keep it from that
+A_BROWSER_SENDS = {"accept-language", "sec-fetch-site"}
 READING = ("GET", "HEAD", "OPTIONS")
 # names public DNS does not hand out, as in EMHASS's browser_guard
 LOCAL_SUFFIXES = (
@@ -65,6 +71,8 @@ MAY = {"wall": _WALL, "family": _FAMILY}
 
 
 def may(view: str, method: str, path: str) -> bool:
+    if path == "/api/v1/links" and method not in READING:
+        return False  # one that is taken back must not leave others behind
     return view not in MAY or any(
         method in methods and re.fullmatch(route, path) for methods, route in MAY[view]
     )
@@ -102,18 +110,23 @@ def is_local(host: str) -> bool:
     return "." not in host or host.endswith(tuple(f".{s}" for s in LOCAL_SUFFIXES))
 
 
+ASKS = "flexd asks for its API token (FLEXD_API_TOKEN)"
+
+
 class AccessGuard:
     def __init__(
         self,
         app,
         *,
         token: str | None = None,
+        emhass_token: str | None = None,
         token_for_reads: bool = False,
         allowed_hosts: tuple[str, ...] = (),
         links: Links | None = None,
     ):
         self._app = app
         self._token = None if token is None else token.encode()
+        self._emhass_token = None if emhass_token is None else emhass_token.encode()
         self._reads = token_for_reads
         self._links = links or Links(None)
         self._any_host = "*" in allowed_hosts
@@ -130,7 +143,7 @@ class AccessGuard:
             await self._app(scope, receive, send)
             return
         status, detail = refusal
-        log.warning("refused %s %s: %s", scope["method"], scope["path"], detail)
+        log.warning("refused %s %.200r: %s", scope["method"], scope["path"], detail)
         # Basic, because a client that can only call a plain URL puts the token there
         headers = {"WWW-Authenticate": 'Basic realm="flexd"'} if status == 401 else {}
         response = (
@@ -156,8 +169,8 @@ class AccessGuard:
                 )
             if changes and not self._own_origin(headers.get("origin", []), hosts):
                 return 403, "a web page of another origin must not change anything here"
-        if path.startswith(f"{DOOR}/"):
-            return None  # its token is EMHASS's, and EMHASS checks it (emhass_door)
+        if path == NEWS and A_BROWSER_SENDS & headers.keys():
+            return 403, "this is for programs that hand messages on, not for a browser"
         # the page itself says nothing about the house, and it is where the token is typed
         page = not changes and (path == "/" or path.startswith("/page/"))
         if page:
@@ -167,14 +180,14 @@ class AccessGuard:
             (self._given([v]) or "").startswith(PREFIX) for v in said
         ):
             return 401, "one Authorization header, please"
-        given = self._given(said)
-        if given is None:
-            given = ""
-        elif self._token and hmac.compare_digest(given.encode(), self._token):
+        given = self._given(said) or ""
+        if path.startswith(f"{DOOR}/"):
+            return self._at_the_door(scope, path, given)
+        if self._is(given, self._token):
             scope["flexd.token"] = given
             return None
         if given.startswith(PREFIX):
-            view = self._links.view_of(given)
+            view = self._links.view_of(given, self._token and self._token.decode())
             if view is None:
                 return 401, "this link does not count any more"
             if not may(view, scope["method"], path):
@@ -182,8 +195,22 @@ class AccessGuard:
             scope["flexd.view"] = view
             return None
         if self._token is not None and (changes or self._reads):
-            return 401, "flexd asks for its API token (FLEXD_API_TOKEN)"
+            return 401, ASKS
         return None
+
+    def _at_the_door(self, scope, path: str, given: str) -> tuple[int, str] | None:
+        if given.startswith(PREFIX):
+            return 403, "a link does not lead to EMHASS"
+        if self._token is None or path == f"{DOOR}/healthz":
+            return None  # as if flexd were not there: EMHASS checks its own token
+        if self._is(given, self._token) or self._is(given, self._emhass_token):
+            scope["flexd.known"] = True
+            return None
+        return 401, ASKS
+
+    @staticmethod
+    def _is(given: str, token: bytes | None) -> bool:
+        return token is not None and hmac.compare_digest(given.encode(), token)
 
     def _known(self, hosts: list[str]) -> bool:
         try:

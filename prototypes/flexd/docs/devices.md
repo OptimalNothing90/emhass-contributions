@@ -281,7 +281,7 @@ has to be started, and no time at which nobody is there.
 - For the **keeper** of flexd: a fault that has lasted for an hour.
 - Each has `answers`. `POST /api/v1/messages/<id>/answer` with `{"do": "taken-out"}`: the first answer counts for everybody. A later one, or one to a message that is
   no longer true, gets `409` and changes nothing.
-- A client that hands messages on asks `GET /api/v1/messages/news?client=<its-name>` once a minute: `new` since it asked last, `changed` (without ringing again), and
+- A client that hands messages on asks `GET /api/v1/messages/news?client=<its-name>` once a minute (at least once an hour): `new` since it asked last, `changed` (without ringing again), and
   `gone`, to take them back. When a phone cannot be reached, that message is lost; the second one comes an hour later.
 - Whoever follows flexd (`take`) and has no time after 15 minutes hears that, with the latest hour to start by hand.
 
@@ -461,7 +461,7 @@ For clients such as Loxone, always about the newest need of the device:
 | `GET .../start_now` | `1` while flexd recommends to start the loaded machine at once, else `0` |
 | `GET .../state` | a state from above, or `none` |
 | `GET .../latest_start`, `.../start_at`, `.../ready_at` | time with date and offset, `-` for none |
-| `GET .../latest_start_in_min`, `.../start_at_in_min`, `.../ready_at_in_min` | whole minutes until then, `-1` for none or passed |
+| `GET .../latest_start_in_min`, `.../start_at_in_min`, `.../ready_at_in_min` | whole minutes until then, `-1` for none or passed; `start_at_in_min` is `0` only while `start_now` is `1` |
 | `GET .../values`: all that is a number, one per line, `start_now=0`; off for a machine flexd does not know | for [Loxone](clients/loxone.md) |
 | `POST .../program?number=2` or `?program=eco`: the program of the load that waits and of the next one | `1` |
 | `POST .../power?watts=1500` or `?kw=1.5` | `1` |

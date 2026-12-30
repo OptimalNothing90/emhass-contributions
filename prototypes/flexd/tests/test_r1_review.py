@@ -3,7 +3,7 @@
 import json
 import logging
 import tracemalloc
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 import respx
@@ -27,9 +27,9 @@ def cheap_first(house):
     }
 
 
-def test_a_course_until_the_year_9999_costs_no_memory(tmp_path):
+def test_a_course_of_a_year_costs_no_memory(tmp_path):
     house = House(tmp_path, [])
-    far = datetime.fromisoformat("9999-01-01T00:00:00+00:00")
+    far = SEVEN + timedelta(days=365)
     demand = make_demand(
         window_start=SEVEN,
         deadline=far,

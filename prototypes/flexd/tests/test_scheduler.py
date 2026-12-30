@@ -38,6 +38,11 @@ class FakeDriver:
             raise self.error
         return self.result() if callable(self.result) else self.result
 
+    async def dry_run(self, payload, *, timeout_s):
+        if self.error:
+            raise self.error
+        return self.result["plan"]
+
 
 class FakeView:
     def __init__(self):

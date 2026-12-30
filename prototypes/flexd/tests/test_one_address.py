@@ -42,6 +42,7 @@ class Emhass:
         self.house, self.passed, self.sent, self.saved = house, [], [], dict(SAVED)
         self.last_answer, self.is_there = None, True
         self.live = house.driver
+        self.signed_in = {"authorization": TOKEN["Authorization"]}
 
     def __getattr__(self, name):
         return getattr(self.live, name)
@@ -186,14 +187,39 @@ def test_a_body_that_is_none(tmp_path):
     assert emhass.sent == [{}]
 
 
-def test_the_token_is_that_of_emhass(tmp_path):
-    house, emhass, web = the_house(tmp_path, api_token="flexds-own-token-1234")
-    body = request(house)
-    refused = web.post("/emhass/action/naive-mpc-optim", json=body)
+def test_without_a_token_of_flexd_it_is_that_of_emhass(tmp_path):
+    house, emhass, web = the_house(tmp_path)
+    refused = web.post("/emhass/action/naive-mpc-optim", json=request(house))
     assert refused.status_code == 401
     assert refused.headers["www-authenticate"] == 'Bearer realm="EMHASS"'
     assert emhass.sent == [] and not house.scheduler.follows
+
+
+def test_flexds_token_opens_this_door_too(tmp_path):
+    """And EMHASS gets the one flexd has for it."""
+    own = {"Authorization": "Bearer flexds-own-token-1234"}
+    house, emhass, web = the_house(
+        tmp_path,
+        api_token="flexds-own-token-1234",
+        emhass_token=TOKEN["Authorization"].removeprefix("Bearer "),
+    )
+    body = request(house)
+    for path in ("action/naive-mpc-optim", "action/publish-data"):
+        assert web.post(f"/emhass/{path}", json=body).status_code == 401
+        wrong = {"Authorization": "Bearer something-else-1234"}
+        assert web.post(f"/emhass/{path}", json=body, headers=wrong).status_code == 401
+    assert web.get("/emhass/api/v1/plan").status_code == 401
+    link = {"Authorization": f"Bearer {house.actions.make_link('house', '')['key']}"}
+    assert web.get("/emhass/api/v1/plan", headers=link).status_code == 403
+    assert emhass.passed == [] and not house.scheduler.follows
+    assert web.get("/emhass/api/v1/plan", headers=own).status_code == 200
+    done = web.post("/emhass/action/naive-mpc-optim", json=body, headers=own)
+    assert done.status_code == 200 and house.scheduler.follows
+    # whoever knows EMHASS's goes on with that
     assert ask(web, body).status_code == 200
+    emhass.signed_in = {}  # flexd's token of EMHASS is not the right one any more
+    answer = web.get("/emhass/api/v1/plan", headers=own)
+    assert answer.status_code == 502 and "FLEXD_EMHASS_TOKEN" in answer.text
     # and it opens nothing of flexd's
     assert web.post("/api/v1/cycle", headers=TOKEN).status_code == 401
 
@@ -268,14 +294,17 @@ def test_a_fault_of_flexd_costs_the_house_nothing(tmp_path):
 
 def test_after_a_failure_flexd_waits_for_the_next_call(tmp_path):
     house, emhass, web = the_house(tmp_path)
+    assert ask(web, request(house)).is_success  # it is the one that leads
     house.announce("washer")
+    house.now += timedelta(minutes=15)
 
     async def refused(*args, **kw):
         return httpx.Response(400 if args[0] == "POST" else 200, text="no")
 
-    emhass.pass_on = refused
+    emhass.pass_on, before = refused, len(emhass.sent)
     assert ask(web, request(house, heat_topology={"x": 1})).status_code == 400
-    assert house.cycle(by_the_clock=True) == NOT_ASKED and emhass.sent == []
+    assert house.cycle(by_the_clock=True) == NOT_ASKED
+    assert len(emhass.sent) == before
 
 
 def test_after_a_call_flexd_is_quiet_until_something_changes(tmp_path):

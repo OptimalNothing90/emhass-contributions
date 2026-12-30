@@ -295,11 +295,10 @@ def test_mixed_loads_emit_consistent_per_load_arrays():
     )
 
 
-def test_subnormal_power_does_not_crash_aggregation():
-    # plan review finding 4: wanted_h overflows to inf; the quotient must be guarded
+def test_hardly_any_power_does_not_crash_aggregation():
     d = make_demand(
-        nominal_power_w=1e-308,
-        energy_target_wh=1000,
+        nominal_power_w=1,
+        energy_target_wh=1e9,
         deadline=NOW + timedelta(hours=2),
         window_start=None,
         expires_at=NOW + timedelta(hours=3),

@@ -16,7 +16,7 @@ from openapi_schema_validator import OAS30Validator
 
 from flexd.aggregator import build_runtimeparams, reachable_wh
 from flexd.config import FlexdConfig
-from flexd.emhass_driver import PlanRejected
+from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.needs import ProgramNeed
 from flexd.plan_view import PlanView
 from flexd.transports.evcc_optimizer import EvccState, PlanSeries
@@ -49,6 +49,10 @@ class Emhass:
         self.clock, self.calls, self.error, self.battery = clock, [], None, True
         self.meanwhile = None
         self.prices = {"unit_load_cost": 0.35, "unit_prod_price": 0.08}
+
+    async def dry_run(self, payload, *, timeout_s):
+        plan = await self.run_cycle(payload)
+        return [rec | {"optim_status": "Optimal"} for rec in plan["plan"]]
 
     async def run_cycle(self, payload):
         now = self.clock()
@@ -707,7 +711,7 @@ def test_more_than_the_grid_gives_keeps_the_house_and_one_car(world):
     def limit():
         loads = world.emhass.calls[-1]["nominal_power_of_deferrable_loads"]
         if sum(max(n) for n in loads if isinstance(n, list)) > 12000:
-            raise PlanRejected("Infeasible")
+            raise NoSolution("Infeasible")
 
     world.emhass.meanwhile = limit
     body, _ = load("mode-now")

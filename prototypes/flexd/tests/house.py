@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import uvicorn
 
 from tests.parts import load_config
-from flexd.emhass_driver import NoSolution, PlanRejected
+from flexd.emhass_driver import NoSolution
 from flexd.main import Flexd
 
 TZ = ZoneInfo("Europe/Berlin")
@@ -234,8 +234,6 @@ class LiveDriver:
             raise error
         try:
             records = await self.solver.dry_run(payload, timeout_s=300)
-        except NoSolution as exc:
-            raise PlanRejected(str(exc)) from exc
         finally:
             self.solver.payloads.pop()  # so that `payloads` are the dry runs
         return {"generated_at": self.house.now.isoformat(), "plan": records}
@@ -381,7 +379,8 @@ def evcc_house(path, devices=(), now=None, **config):
     """(house, evcc's request for 80 % by 07:00, as recorded). The request has no date:
     at another `now` the goal lies eight and a quarter hours after it."""
     request, received_at = recorded("plan-0700")
-    enabled = {"evcc_optimizer": {"enabled": True}}
+    where = "http://evcc.lan:7070"
+    enabled = {"evcc_optimizer": {"enabled": True, "evcc_url": where}}
     house = House(path, [*devices], now=now or received_at, **enabled, **config)
     return house, request
 

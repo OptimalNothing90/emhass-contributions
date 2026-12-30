@@ -107,6 +107,8 @@ running=0
 to_empty=0
 ```
 
+`start_at_in_min` is `0` only while `start_now` is `1`. When the time has come and flexd does not recommend the start, for example at night for a dryer, it is `-1`.
+
 A single value as text has an address of its own:
 
 ```

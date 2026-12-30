@@ -234,6 +234,7 @@ class Flexd:
         app.add_middleware(
             AccessGuard,
             token=secret(cfg.api_token),
+            emhass_token=secret(cfg.emhass_token),
             token_for_reads=cfg.api_token_for_reads,
             allowed_hosts=tuple(cfg.allowed_hosts),
             links=self.actions.links,

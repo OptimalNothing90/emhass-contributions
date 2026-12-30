@@ -23,6 +23,7 @@ from flexd.localtime import (
     parse_when,
     rule_times,
 )
+from flexd.models import LAST
 from flexd.needs import ProgramNeed, State, dated_quiet
 
 MAX_AHEAD = timedelta(days=7)
@@ -69,6 +70,8 @@ class HouseRules:
             day = None
         if day is None:
             return parse_when(value, begins, self.tz)
+        if day.year >= LAST.year:
+            raise Invalid(f"{value} is out of range")
         return at_local(day + timedelta(days=1), "00:00", self.tz)[0]
 
     def usual_ready_by(self, d: DeviceDefinition, now: datetime) -> datetime | None:

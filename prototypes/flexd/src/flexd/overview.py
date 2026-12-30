@@ -26,6 +26,9 @@ def problem(
     if state in ("ok", "skipped") and (error := scheduler.planner.unanswered):
         # the cycle went well, but without the machines that wait for a time
         state, reason = "rejected", str(error) or "EMHASS took too long"
+    elif state in ("ok", "skipped") and (unmet := scheduler.unmet).runs:
+        without = ", ".join(sorted(unmet.runs))
+        state, reason = "rejected", f"planned without {without}: {unmet.why}"
     if token_problem and state != "down":
         state, reason = "token", token_problem
     elif state == "rejected" and isinstance(error, TokenProblem):

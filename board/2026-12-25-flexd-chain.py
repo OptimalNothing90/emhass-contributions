@@ -193,6 +193,11 @@ NOTES = {
         "limit of a power group is checked in every plan, and the page says when the disk is "
         "full. For flexd 0.9.3."
     ),
+    "S2": (
+        "Limits at the doors: one token is enough, also for the way to EMHASS; limits for times, "
+        "sizes, numbers and words; a demand that cannot be met no longer costs the house its "
+        "plan; evcc's name and link only from the evcc somebody has named. For flexd 0.10.0."
+    ),
 }
 
 

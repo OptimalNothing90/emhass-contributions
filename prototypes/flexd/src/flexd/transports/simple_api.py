@@ -239,6 +239,8 @@ def create_simple_router(actions: Actions) -> APIRouter:
 
     def one_of(need: dict, value: str) -> str:
         """`-` is "none", -1 "no minutes left"."""
+        if value == "start_at_in_min":
+            return str(loxone.start_in_min(need, actions.clock()))
         name = value.removesuffix("_in_min")
         if name in ("start_at", "ready_at", "latest_start"):
             at = need.get(name)

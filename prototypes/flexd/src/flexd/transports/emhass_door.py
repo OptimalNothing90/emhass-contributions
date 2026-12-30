@@ -1,6 +1,7 @@
 """EMHASS's own addresses, under /emhass: the house's automation asks here instead of there
-(docs/one-address.md). Everything goes on as it came, with the caller's own token. Only when
-it asks for a plan does flexd put the needs of the house behind its loads.
+(docs/one-address.md). Everything goes on as it came. Only when it asks for a plan does flexd
+put the needs of the house behind its loads. Whoever flexd.access knows goes on with flexd's
+token of EMHASS; without a token of its own flexd knows nobody, and EMHASS sees the caller's.
 
 Whatever goes wrong with that, the house gets the plan it would have got without flexd.
 """
@@ -41,12 +42,19 @@ def create_door(
             return PlainTextResponse("flexd does not pass this on; ask EMHASS\n", 404)
         headers = {k: v for k, v in request.headers.items() if k in KEPT}
         body = await request.body()
+        if known := "flexd.known" in request.scope:
+            headers.pop("authorization", None)
+            headers |= driver.signed_in
 
-        def direct():
+        async def direct() -> httpx.Response:
             query = request.url.query
-            return driver.pass_on(
+            answer = await driver.pass_on(
                 request.method, path, query=query, headers=headers, body=body
             )
+            if known and answer.status_code == 401:  # not the caller's token
+                text = "EMHASS refuses flexd's token (FLEXD_EMHASS_TOKEN)\n"
+                return httpx.Response(502, text=text)
+            return answer
 
         try:
             if request.method != "POST" or path != f"action/{ACTION}":
@@ -55,11 +63,11 @@ def create_door(
                 text = f"flexd asks EMHASS by itself here ({leads} is set)\n"
                 return PlainTextResponse(text, 409)
             is_json = JSON.match(headers.get("content-type", ""))
-            # is it EMHASS's token? EMHASS says so
-            known = await driver.pass_on(
+            # may this one ask? EMHASS says so
+            allowed = await driver.pass_on(
                 "GET", "api/v1/last-run", query="", headers=headers, body=b""
             )
-            if known.status_code != 200 or body.strip() and not is_json:
+            if allowed.status_code != 200 or body.strip() and not is_json:
                 return _as_it_is(await direct())  # and EMHASS says what is wrong
             asked, saved = _request(body), await driver.config()
             return _as_it_is(await scheduler.run_for(asked, saved, first_step, direct))

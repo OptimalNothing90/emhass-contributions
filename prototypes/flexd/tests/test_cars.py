@@ -11,7 +11,7 @@ from mcp.client import Client
 from flexd.config import load_config
 from flexd.errors import Conflict, Invalid
 from flexd.plan_view import missing_wh
-from flexd.transports.evcc_optimizer import Battery, charge_points, whose
+from flexd.transports.evcc_optimizer import Battery, EvccState, charge_points, whose
 from flexd.transports.mcp_server import create_mcp
 from tests.conftest import make_demand
 from tests.house import (
@@ -367,12 +367,12 @@ def test_numbers_beyond_all_measure_do_not_cost_the_answer(tmp_path, monkeypatch
 
 
 def test_two_cars_of_the_same_kind_without_a_charge_stay_nameless():
-    points = charge_points(
-        {
-            "vehicles": {"db:1": {"capacity": 60}},
-            "loadpoints": [charge_point(vehicleSoc=0), charge_point(vehicleSoc=0)],
-        }
-    )
+    evcc = EvccState("http://evcc.lan")
+    evcc.last = {
+        "vehicles": {"db:1": {"capacity": 60}},
+        "loadpoints": [charge_point(vehicleSoc=0), charge_point(vehicleSoc=0)],
+    }
+    points = charge_points(evcc)
     cars = [
         Battery(s_min=0, s_max=60000, s_initial=wh, c_min=0, c_max=11000, d_max=0)
         for wh in (12000, 42000)

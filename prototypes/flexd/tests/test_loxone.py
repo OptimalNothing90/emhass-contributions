@@ -125,7 +125,7 @@ def test_any_name_and_any_language(tmp_path):
     house.actions.save_device("m", TWO | {"name": NAME})
     for kind in ("read", "press"):
         root = file(web, kind, "m")
-        assert root.get("Title") == NAME.replace("\x07", " ") + " (flexd)"
+        assert root.get("Title") == 'Müller & Sohn "Eco" <1> (flexd)'
         titles = [c.get("Title") for c in root if c.tag != "Info"]
         assert all(t.startswith('Müller & Sohn "Eco" <1>') for t in titles)
     assert any(t.endswith("Beladen") for t in titles)

@@ -22,8 +22,15 @@ internet. For access from outside use a VPN.
 
 ## EMHASS behind flexd
 
-Under `/emhass/` flexd passes requests on to EMHASS ([one address](one-address.md)), so whoever reaches flexd reaches these addresses of EMHASS, too. With EMHASS authentication enabled, EMHASS asks for **its own** token there, and flexd's is not needed; without
-the right one it answers `401`. If authentication is disabled on EMHASS, keep flexd local too. EMHASS's pages are not passed on, and nothing that changes its settings; `get-config`, with which its settings are read, is.
+Under `/emhass/` flexd passes requests on to EMHASS ([one address](one-address.md)). Who may do that:
+
+| flexd | EMHASS | Needed under `/emhass/` |
+|---|---|---|
+| has an API token | any | **flexd's token**, for reading too. flexd goes on with its own token of EMHASS (`FLEXD_EMHASS_TOKEN`), so no client needs that one. Whoever has it may use it here as well |
+| has none | asks for a token | EMHASS's token. EMHASS checks it |
+| has none | asks for none | nothing: **whoever reaches flexd reaches EMHASS**. Set a token at one of the two, or keep both local |
+
+Links do not count here. EMHASS's pages are not passed on, and nothing that changes its settings; `get-config`, with which its settings are read, is. `/emhass/healthz` is open, as at EMHASS.
 
 ## The API token
 
@@ -49,7 +56,7 @@ token goes into the address in the same way ([guide](evcc.md)).
 
 **Links for people** ([how to make one](page.md#a-link-for-each-view)) are tokens with fewer rights: one for the wall can only read what has to be
 done now, one for the family can also announce and report. They work the same way (`Authorization: Bearer flexd-link-...`), also for a
-client that shall not do more than that, and each can be taken back alone. Over MCP, the simple API and for evcc only a link to the house counts. A link says what its bearer may do. It closes nothing for
+client that shall not do more than that, and each can be taken back alone. No link makes other links. **Once a token is set, a link to the house counts only when it was made with that token**: before, everybody in the network could make one. So make those anew after setting or changing it; links for the wall and the family go on. Over MCP, the simple API and for evcc only a link to the house counts. A link says what its bearer may do. It closes nothing for
 those who come without one: that is what the two settings above are for.
 
 There is no `?token=` in the URL, because addresses end up in logs. The token belongs to the household and not
@@ -78,7 +85,30 @@ refuses, with or without a token:
   `flexd.fritz.box` or one of your own domain, goes into `FLEXD_ALLOWED_HOSTS` (separated by commas, without a
   port). Pages under a listed name on its default port may change things as well. `*` switches both checks off.
 
-Programs such as Loxone, Home Assistant, Node-RED or `curl` send no `Origin` and notice nothing.
+Programs such as Loxone, Home Assistant, Node-RED or `curl` send no `Origin` and notice nothing. `GET /api/v1/messages/news` gives each message once and is for programs only; a browser gets `403` there and `GET /api/v1/messages` instead.
+
+## Limits
+
+flexd takes what a house needs and refuses the rest, with a token or without:
+
+| What | Most |
+|---|---|
+| A request | 64 kB, under `/emhass/` 1 MB; it has to say its length |
+| A time | between 2000 and 2100, and for a demand at most a year ahead |
+| Demands at a time | `max_demands` less 8 (less a quarter when it is below 32), which stay for machines; standing demands do not count |
+| Programs, rules or quiet hours of one machine | 30 of each |
+| Machines that only a report has named | 5 |
+| A request of evcc | 1,000 slots, 14 days, 20 batteries |
+| Clients that hand messages on | 20 together, at most 10 of them over MQTT; one that has not asked for an hour gives its place away |
+
+**A demand that cannot be met** does not cost the house its plan: EMHASS plans without it, the page says so, and `unschedulable` is true for it. Which one it is, flexd finds out with dry runs; with an EMHASS that has none it leaves out the largest. Names and what is in a load are one line without control characters.
+
+These are limits against mistakes and for order. They are no lock: without a token everybody who reaches flexd can still announce, report and cancel.
+
+## evcc
+
+Without `evcc_optimizer.evcc_url` flexd asks back at the address a request came from, and shows neither names nor a link nor the currency of that evcc. With it, names, batteries and the link come from the evcc you named. Who may send its requests is a question of the API token: put it
+into `OPTIMIZER_URI` ([guide](evcc.md)). flexd does not go by the address of the sender, because behind Docker's networks that is often the gateway's.
 
 ## The broker
 
@@ -88,12 +118,12 @@ that topic can switch it. The bundled broker knows two users and no anonymous on
 | User | Password in `.env` | May |
 |---|---|---|
 | `flexd` | `FLEXD_MQTT_PASSWORD` | everything under `flexd/` |
-| `client` | `FLEXD_MQTT_CLIENT_PASSWORD` | read `flexd/#`; demands (`flexd/demands/+/+/set`, `delete`, `refresh`), and machines (`flexd/devices/+/+/announce`, `set`, `running`, `done`, `cancel`, `power`) |
+| `client` | `FLEXD_MQTT_CLIENT_PASSWORD` | read `flexd/#`; demands (`flexd/demands/+/+/set`, `delete`, `refresh`); machines (`flexd/devices/+/+/announce`, `set`, `running`, `done`, `cancel`, `power`, `first`, `loaded`, `taken-out`, `remind`, `program`); messages (`flexd/messages/+/+/answer`, `news`); for Home Assistant itself read `homeassistant/#` and write `homeassistant/status` |
 
 **Every client can speak for every machine**: report the washing machine as done, or send readings its programs are learned
-from. A client that shall only read gets a user of its own without the `write` lines.
+from. The same goes for demands: `source` is a name and no proof, and with the source `config` a client corrects or ends today's standing demands, as [Home Assistant](clients/home-assistant.md) does.
 
-Both passwords are required and must differ, or the broker does not start. More users and finer rules go into
+Both passwords are required and must differ, or the broker does not start. It writes its two users anew at every start, so a user added by hand is gone with the next one. For more users, such as one that may only read, run a broker of your own and copy the rules of
 [`mosquitto/acl`](../mosquitto/acl).
 
 **Your own broker:** set `FLEXD_MQTT_HOST`, `FLEXD_MQTT_USERNAME` and `FLEXD_MQTT_PASSWORD`, and leave the `mqtt`

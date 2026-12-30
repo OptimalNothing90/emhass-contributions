@@ -84,10 +84,7 @@ def next_local(hhmm: str, now: datetime, tz: ZoneInfo) -> datetime:
 def parse_when(value: str, now: datetime, tz: ZoneInfo) -> datetime:
     """ISO 8601 with an offset, or a time of day for its next occurrence."""
     if len(value) > 5:
-        try:
-            return parse_generated_at(value, field="time").astimezone(UTC)
-        except OverflowError as exc:
-            raise Invalid(f"time {value!r} is out of range") from exc
+        return parse_generated_at(value, field="time")
     return next_local(value, now, tz)
 
 

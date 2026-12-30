@@ -6,6 +6,7 @@ all, and it is gone everywhere. There is one, and one more when nobody has answe
 a price, a plan or a run that went as it should. A fault goes to whoever looks after flexd.
 """
 
+import contextlib
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -38,11 +39,12 @@ class Exceptions:
         self._path = path
 
         def check(raw: dict) -> dict[str, Span]:
-            return {
-                kind: tuple(parse_generated_at(at) for at in raw[kind])
-                for kind in KINDS
-                if kind in raw
-            }
+            found = {}
+            for kind in raw.keys() & KINDS:
+                with contextlib.suppress(TypeError, ValueError):  # the others count
+                    begins, ends = map(parse_generated_at, raw[kind])
+                    found[kind] = begins, ends
+            return found
 
         self._all: dict[str, Span] = (path and read_json(path, check)) or {}
 
@@ -53,8 +55,10 @@ class Exceptions:
         """Answers what it was before."""
         if kind not in KINDS:
             raise Invalid(f"there is no exception {kind!r}; known: {', '.join(KINDS)}")
-        if span is not None and not max(now, span[0]) < span[1] <= now + LONGEST:
-            raise Invalid("an exception ends after it begins, and within 60 days")
+        if span is not None:
+            begins, ends = span
+            if not now - LONGEST <= begins < ends <= now + LONGEST or ends <= now:
+                raise Invalid("an exception ends after it begins, and within 60 days")
         before = self.at(now)
         kept = {k: v for k, v in before.items() if k != kind}
         if span is not None:

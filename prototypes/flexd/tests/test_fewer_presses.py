@@ -1284,7 +1284,7 @@ def test_a_profile_is_sent_as_it_was_given(tmp_path):
     house.report("running", "a", source="page")
     profile(house, "pump", modulating=False)
     house.cycle()
-    sent = house.driver.live[-1]["nominal_power_of_deferrable_loads"]
+    sent = house.driver.live[0]["nominal_power_of_deferrable_loads"]
     assert [2000] in sent
 
 

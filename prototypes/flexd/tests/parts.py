@@ -32,7 +32,7 @@ class ReadableEvcc(evcc_optimizer.EvccState):
     """An evcc with a battery it only reads."""
 
     def __init__(self, *devices):
-        super().__init__(None)
+        super().__init__("http://evcc.lan:7070")
         self.devices = devices or ({"name": "battery", "controllable": False},)
 
     async def _read(self, url):
