@@ -13,6 +13,8 @@ each setup.
 | plus `FLEXD_MQTT_BIND_ADDR=0.0.0.0` | as above | as above | the network, user name and password |
 | `FLEXD_EMHASS_BIND_ADDR=0.0.0.0` | as above | the network, token | as above |
 
+A container started with `docker run` or from [Unraid](unraid.md) has no such default: with `-p 8321:8321` everybody in the network may read and change, so set both token settings there.
+
 "This machine" means the loopback address. Docker Engine before 28.0 lets other hosts in the same network segment
 reach such ports as well; update it. All settings go into the `.env` file next to `docker-compose.yml`. It holds
 the passwords in clear text, and `docker compose config` prints them: do not paste its output anywhere. Never open any of these ports to the

@@ -4,8 +4,8 @@ EMHASS contribution workspace: audits, design RFCs, board source-of-truth, and t
 
 > **Important:** This is **not** an alternative EMHASS distribution. The canonical project is [`davidusb-geek/emhass`](https://github.com/davidusb-geek/emhass). For general EMHASS development see [`upstream/docs/develop.md`](upstream/docs/develop.md). This repo complements upstream — it doesn't replace or fork it.
 
-**Looking for [flexd](prototypes/flexd/)?** Try the [local dishwasher demo](prototypes/flexd/docs/quickstart.md#1-try-it).
-It runs separately from the production build and needs no Home Assistant or existing EMHASS.
+**Looking for [flexd](prototypes/flexd/)?** It says when the washing, the dishwasher or the car should run, planned by EMHASS. Try the [local dishwasher demo](prototypes/flexd/docs/quickstart.md#1-try-it):
+a published image, nothing to clone, no Home Assistant or existing EMHASS needed.
 
 ## What's here
 
@@ -58,4 +58,4 @@ git push
 
 ## License
 
-GPL-3.0 (matches upstream EMHASS). See [`LICENSE`](LICENSE).
+GPL-3.0, see [`LICENSE`](LICENSE). flexd in `prototypes/flexd` has its own [MIT licence](prototypes/flexd/LICENSE).

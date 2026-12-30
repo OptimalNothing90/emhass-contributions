@@ -2,8 +2,15 @@
 
 flexd recommends and listens; it switches nothing. For each machine it writes **two files that Loxone Config imports**: one reads the values, one has the buttons.
 
-**Nobody has imported them into a Loxone Config yet.** They have the format of templates that Loxone Config itself has exported, and a test calls every address in them. If yours refuses one,
-[the addresses by hand](#by-hand) do the same; please say so in an issue.
+The two files have been imported into Loxone Config 17.2, and in the first house the Miniserver has read the values and pressed the buttons since 2026-12-26. That is one house and a few weeks short of experience:
+if yours refuses a file, [the addresses by hand](#by-hand) do the same; please say so in an issue.
+
+## The shortest way
+
+1. flexd runs on a computer beside the Miniserver, which cannot run it itself ([quickstart](../quickstart.md); it needs an EMHASS and, without Home Assistant, [forecasts](../forecasts.md)).
+2. Open it to your network, with a token: [Reach flexd from another device](../quickstart.md#reach-flexd-from-another-device).
+3. Add one machine on flexd's page and import its [two files](#the-two-files).
+4. Wire *Loaded* to a push button and *Start now* to a message. That is enough for a first week.
 
 ## The two files
 
@@ -116,7 +123,7 @@ GET /simple/devices/dishwasher/program
 
 All machines at once, with buttons, are on [flexd's own page](../page.md#on-a-wall-display), for a tablet on the wall.
 
-A test runs these addresses in this order (`tests/test_clients.py`). A Miniserver has not run them yet.
+A test runs these addresses in this order (`tests/test_clients.py`). On a Miniserver the ones of the two files are in use.
 
 ## Loads that may be switched at any time
 
@@ -155,8 +162,6 @@ A successful call returns `1`. In Loxone Config, wire this Virtual Output's comm
 Virtual Input Text or a program-start block that fires once when the load should start being
 considered.
 
-![TODO screenshot: Virtual Output configuration dialog]
-
 ### 2. Mark it done, or refresh — a second Virtual Output
 
 When the appliance actually finishes (or you want to cancel), call:
@@ -173,8 +178,6 @@ POST /simple/demands/water-heater/refresh?source=loxone
 ```
 
 `source` must match the one used at registration, or the call is rejected.
-
-![TODO screenshot: second Virtual Output for done/refresh]
 
 ### 3. Read the setpoint — Virtual Inputs (HTTP polling)
 
@@ -193,8 +196,6 @@ always return a number, so a Virtual Input's error handling never has to special
 `0` covers "off", "unknown id", and "expired" alike. Mutating endpoints (register, done,
 refresh) behave the opposite way — they fail loudly with a non-2xx status so a
 misconfigured Virtual Output is visible in the Miniserver's log.
-
-![TODO screenshot: Virtual Input polling configuration]
 
 ### 4. Watchdog — switch off when flexd falls silent
 
@@ -228,8 +229,6 @@ GET /simple/status
 After `rejected`, `down` or `stale_inputs` the plan before it stays in force for a while, and `on` says so.
 **With nothing registered `status` cannot show `down`**, because flexd does not contact EMHASS then
 (except with `solve_without_demands`). `/healthz` shows EMHASS's health at any time.
-
-![TODO screenshot: watchdog logic block]
 
 ## Fail-safe contract
 

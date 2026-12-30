@@ -1,0 +1,28 @@
+name: flexd
+description: Something in flexd does not work, or does not do what you expected
+title: "flexd: "
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Please paste no `.env`, `flexd.yaml`, tokens, links to your page or plans: a plan shows when a house is empty.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what flexd said or did.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Version, state and changed settings
+      description: >
+        The output of the command under "Report a problem" in
+        https://github.com/OptimalNothing90/emhass-contributions/blob/main/prototypes/flexd/CONTRIBUTING.md
+      render: text
+  - type: input
+    id: around
+    attributes:
+      label: Around it
+      description: EMHASS version, and what you use flexd with (page, Home Assistant, Loxone, evcc, ...).
