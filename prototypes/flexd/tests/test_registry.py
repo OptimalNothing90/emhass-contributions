@@ -46,9 +46,11 @@ def test_refresh_bumps_expires_by_ttl(registry):
     d = make_demand()
     registry.upsert(d)
     old = registry.get("dishwasher").expires_at
-    registry.refresh("dishwasher", source="loxone")
+    # a minute later: some clocks stand still for 16 ms (Python 3.12 on Windows)
+    later = d.created_at + timedelta(minutes=1)
+    registry.refresh("dishwasher", source="loxone", now=later)
     new = registry.get("dishwasher").expires_at
-    assert new > old  # now + ttl_s > created_at + ttl_s
+    assert new - old == timedelta(minutes=1)  # now + ttl_s, and not created_at + ttl_s
 
 
 def test_sweep_drops_expired(registry):

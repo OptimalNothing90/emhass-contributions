@@ -739,8 +739,8 @@ class Week:
 
     def due(self, at: datetime, load: Load) -> datetime:
         """Ready by when, for what is loaded at `at`."""
-        devices = self.home.devices
-        rules = devices._defs[load.device].deadline_rules
+        machines = self.home.devices.catalog.definitions
+        rules = machines[load.device].deadline_rules
         rule = match_rule(rules or self.home.cfg.deadline_rules, at, TZ)
         return rule_times(rule, at, TZ)[1]
 

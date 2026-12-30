@@ -71,10 +71,10 @@ def template(
     actions: Actions, device: str, kind: str, address: str, token: str | None
 ) -> bytes:
     """`read` or `press`, for the flexd at this address."""
-    words = actions.devices.words
+    words = actions.catalog.words
     with actions.devices.held():
-        about = actions.devices.describe_device(device)
-        numbered = actions.devices.numbered(device)
+        about = actions.catalog.describe_device(device)
+        numbered = actions.catalog.numbered(device)
     labels = program_labels(about, words)
     said = ((n, labels.get(p) or words.program(p)) for n, p in numbered.items())
     numbers = ", ".join(f"{n} = {name}" for n, name in said)

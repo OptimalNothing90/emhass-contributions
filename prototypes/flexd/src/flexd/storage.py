@@ -12,6 +12,9 @@ from flexd.errors import NotKept
 
 log = logging.getLogger(__name__)
 
+problem: str | None = None  # why nothing can be written, as far as the last writes tell
+_too_long = 0  # what did not fit; that a short file did says nothing about it
+
 
 def _backup(path: Path) -> Path:
     return path.with_suffix(path.suffix + ".bak")
@@ -24,21 +27,27 @@ def write_json(
     stays as `.bak` if wanted. The temporary name is unique, so that two writers never
     share a file. Not `needed`: it can be found out again, and a full disk is only logged.
     True: it is on the disk."""
+    global problem, _too_long
+    text = json.dumps(content, indent=2)
     try:
-        _replace(path, content, backup)
+        _replace(path, text, backup)
+        if 2 * len(text) >= _too_long:
+            problem, _too_long = None, 0
         return True
     except OSError as exc:
+        problem = f"{path}: {exc.strerror or exc}"
+        _too_long = max(_too_long, len(text))
         log.error("%s cannot be written: %s", path, exc)
         if needed:
             raise NotKept(f"flexd cannot write to its disk: {exc.strerror}") from exc
         return False
 
 
-def _replace(path: Path, content: object, backup: bool) -> None:
+def _replace(path: Path, text: str, backup: bool) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(content, fh, indent=2)
+            fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
         if backup and path.exists():

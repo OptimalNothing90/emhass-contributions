@@ -9,6 +9,12 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.9.3 (2026-12-30)
+
+- **A full disk is said on the page**, among what needs attention, and as `problem.code` `disk` in `GET /api/v1/status`. Before, only the log knew until somebody wanted to save something.
+- The limit of a power group is checked in every plan. Before, flexd relied on EMHASS when no machine was in the plan.
+- For whoever reads the code: `devices.py` is four files now, by what they answer ([where is what](docs/developers.md#where-is-what)). Nothing works differently.
+
 ## 0.9.2 (2026-12-30)
 
 *Today* is short enough for a phone: three machines with nothing to do fit on the screen.

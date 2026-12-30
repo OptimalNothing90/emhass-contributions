@@ -15,7 +15,8 @@ from flexd.words import Words
 SOURCE = "home-assistant"  # as which it reports, see MqttBridge
 # what Home Assistant listens to unless somebody has changed it
 PREFIX = MqttConfig.model_fields["discovery_prefix"].default
-STATES = ("none", *State, "probably-done", "unconfirmed")  # flexd.devices.said_state
+# see flexd.device_view.said_state
+STATES = ("none", *State, "probably-done", "unconfirmed")
 
 # key: (platform, words, what it does or shows). An empty object is a report without details.
 BUTTONS = {

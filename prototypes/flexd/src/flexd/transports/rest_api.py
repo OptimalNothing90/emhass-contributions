@@ -522,7 +522,7 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     def access(request: Request):
         """The view this client has: `wall`, `family` or `house`, which is everything."""
         view = request.scope.get("flexd.view", "house")
-        return {"now": actions.devices.iso(actions.clock()), "view": view}
+        return {"now": actions.rules.iso(actions.clock()), "view": view}
 
     @app.get("/api/v1/wall")
     def wall():

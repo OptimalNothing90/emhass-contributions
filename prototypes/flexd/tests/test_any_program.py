@@ -131,7 +131,7 @@ def test_a_program_that_never_fitted_names_one_that_does(tmp_path):
 
 def allowed(path, **kw):
     house = House(path, [machine(**kw)])
-    (found,) = house.devices.devices(house.now)
+    (found,) = house.device_view.list_devices(house.now)
     return found["any_programs"]
 
 
@@ -154,7 +154,7 @@ def test_any_means_the_programs_for_a_full_load(tmp_path):
 )
 def test_ready_types_leave_out_the_quick_one(tmp_path, kind, programs):
     house = House(tmp_path, [{"type": kind}])
-    (found,) = house.devices.devices(house.now)
+    (found,) = house.device_view.list_devices(house.now)
     assert found["any_programs"] == programs
 
 
@@ -172,12 +172,12 @@ def test_learned_programs_count_as_soon_as_they_have_a_name(tmp_path):
         for n in (1, 2, 3)
     ]
     for run in runs:
-        house.devices.learned.add("dishwasher", run, None)
-    (found,) = house.devices.devices(house.now)
+        house.devices.catalog.learned.add("dishwasher", run, None)
+    (found,) = house.device_view.list_devices(house.now)
     (group,) = found["learned"]
     assert found["any_programs"] == ["eco", "classic"]
     house.actions.name_learned("dishwasher", group["id"], "auto")
-    (found,) = house.devices.devices(house.now)
+    (found,) = house.device_view.list_devices(house.now)
     assert found["any_programs"] == ["eco", "classic", "auto"]
 
 
@@ -498,7 +498,7 @@ def test_a_new_plan_between_two_looks(tmp_path):
     house.planner.schedule = replace(
         schedule, starts=later, programs={old.id: "classic"}
     )
-    seen = house.devices.describe(old, house.now)
+    seen = house.device_view.describe(old, house.now)
     assert (seen["program"], seen["start_at"]) == ("eco", None)
     seen = house.view_of("dishwasher")
     assert (seen["program"], seen["start_at"]) == ("classic", local(11).isoformat())

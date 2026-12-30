@@ -167,7 +167,7 @@ def create_simple_router(actions: Actions) -> APIRouter:
         number; 0 is none and changes nothing."""
         if (number is None) == (not program) or number and number % 1:
             raise HTTPException(400, detail="a whole number or a program required")
-        program = program or actions.devices.program_of(device, int(number))
+        program = program or actions.catalog.program_of(device, int(number))
         if program:
             actions.choose(device, program, source=BY_HAND)
         return "1"
@@ -220,10 +220,10 @@ def create_simple_router(actions: Actions) -> APIRouter:
         need, number, is_full = {}, 0, False
         with actions.devices.held():  # all of it from one moment
             now = actions.clock()
-            if actions.devices.knows(device):
-                need = actions.devices.newest(device, now) or {}
+            if actions.catalog.knows(device):
+                need = actions.device_view.newest(device, now) or {}
                 name = need["program"] if need.get("state") in LIVE else None
-                number = actions.devices.number_of(device, name)
+                number = actions.catalog.number_of(device, name)
                 is_full = device in actions.devices.full(now)
         said = loxone.values(need, number, is_full, now)
         return "".join(f"{name}={value}\n" for name, value in said.items())

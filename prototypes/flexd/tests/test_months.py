@@ -12,8 +12,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flexd import registry, storage
+from flexd.aggregator import PowerGroup
 from flexd.config import MqttConfig
 from flexd.errors import NotKept
+from flexd.joint import JointPlanner
 from flexd.plan_check import can_draw
 from flexd.registry import Registry
 from flexd.transports import mqtt_bridge
@@ -390,6 +392,20 @@ def test_a_client_that_calls_itself_config_is_told_the_truth(tmp_path, disk):
     assert kept.list_active() == []
 
 
+def test_a_short_file_that_fits_does_not_hide_a_full_disk(tmp_path, monkeypatch):
+    def nearly_full(path, text, backup):
+        if len(text) > 1000:
+            raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_replace", nearly_full)
+        assert not storage.write_json(tmp_path / "plan.json", "x" * 2000, needed=False)
+        assert storage.write_json(tmp_path / "last_cycle.json", "x")
+        assert "plan.json" in storage.problem
+    assert storage.write_json(tmp_path / "plan.json", "x" * 1900)
+    assert storage.problem is None
+
+
 def test_everybody_hears_why_nothing_was_saved(tmp_path, disk):
     house = House(tmp_path, [device("dishwasher", ECO)])
     disk.is_full = True
@@ -398,6 +414,13 @@ def test_everybody_hears_why_nothing_was_saved(tmp_path, disk):
     assert answer.status_code == 507
     assert "No space left on device" in answer.json()["detail"]
     assert house.actions.list_needs() == []
+    status = client.get("/api/v1/status").json()
+    assert status["problem"]["code"] == "disk"
+    assert "No space left" in status["problem"]["details"]
+    disk.is_full = False
+    client.post("/api/v1/devices/dishwasher/announce", json={"source": "me"})
+    problem = client.get("/api/v1/status").json()["problem"]
+    assert problem is None or problem["code"] != "disk"
 
 
 @pytest.mark.parametrize(
@@ -407,3 +430,42 @@ def test_everybody_hears_why_nothing_was_saved(tmp_path, disk):
 def test_what_is_adopted_is_also_given_out(watts, fits):
     """A car: 1.4 to 11 kW."""
     assert can_draw(watts, 11000, 1400) is fits
+
+
+@pytest.mark.parametrize(
+    ("second", "result"), [(1000.0, "ok"), (0.7, "ok"), (1500.0, "rejected")]
+)
+async def test_a_group_of_plain_demands_is_checked_too(tmp_path, second, result):
+    """EMHASS says that all is well; the two may draw 2 kW together."""
+    now = datetime(2026, 7, 5, 12, tzinfo=UTC)
+    kept = Registry(tmp_path / "demands.json")
+    for name in ("pump", "heater"):
+        kept.upsert(
+            make_demand(
+                id=name,
+                nominal_power_w=1500,
+                energy_target_wh=750,
+                deadline=now + 4 * STEP,
+                expires_at=now + 5 * STEP,
+                modulating=True,
+            ),
+            now=now,
+        )
+    rows = [
+        {
+            "timestamp": (now + k * STEP).isoformat(),
+            "optim_status": "Optimal",
+            "P_deferrable0": 1500.0 if second < 1 else 1000.0,
+            "P_deferrable1": second,
+        }
+        for k in range(48)
+    ]
+    driver = FakeDriver(result=PLAN | {"plan": rows})
+    group = PowerGroup(
+        "cellar", 1500 if second < 1 else 2000, frozenset({"pump", "heater"})
+    )
+    planner = JointPlanner(driver=driver, step=STEP, horizon_steps=48, groups=(group,))
+    scheduler = make_scheduler(kept, driver, FakeView(), joint=planner)
+    assert await scheduler.run_once(now=now) == result
+    if result == "rejected":
+        assert "cellar would draw 2500 W" in scheduler.last_reason

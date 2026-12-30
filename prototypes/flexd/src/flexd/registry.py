@@ -114,7 +114,7 @@ class Registry:
         # need id -> program, as suggested at that time; the scheduler knows it
         self.suggested_programs: Callable[[datetime], dict[str, str]] = lambda at: {}
         # (need, the one it waits for, now) -> the need with the times for its turn;
-        # flexd.devices knows the rules
+        # flexd.house_rules knows them
         self.at_its_turn: Callable[..., ProgramNeed] = lambda need, first, now: need
         # Refresh bursts (a client re-arming every few seconds) must not rewrite the
         # whole file each time on an SD-card host: a refresh inside the

@@ -604,7 +604,7 @@ class EvccOptimizer:
     def cars(self, now: datetime) -> list[dict]:
         """evcc's cars as flexd.cars shows them. Without a car and a battery evcc asks
         nothing any more, so what it said last grows old."""
-        iso = self._actions.devices.iso
+        iso = self._actions.rules.iso
         out = []
         for car in self._cars:
             old = now - car["at"] > DEMAND_TTL
@@ -636,7 +636,7 @@ class EvccOptimizer:
         at = self.status["last_request"]
         asks = at is not None and now - at <= DEMAND_TTL
         return {
-            "last_request": at and self._actions.devices.iso(at),
+            "last_request": at and self._actions.rules.iso(at),
             "problem": self.status.get("problem") if asks else None,
             # it charges by its own plan, whatever flexd answers
             "only_watches": asks and self.status.get("only_watches", False),

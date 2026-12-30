@@ -24,6 +24,7 @@ from flexd.models import Demand, utcnow
 from flexd.needs import ProgramNeed
 from flexd.plan_check import (
     PlanStartMoved,
+    check_groups,
     check_on_off,
     check_solution,
     verify_plan_structure,
@@ -490,6 +491,7 @@ class Scheduler:
             )
         else:
             check_on_off(plan["plan"], self._payload, mapping)
+            check_groups(plan["plan"], mapping, proposal.groups, [], {})
         return plan, mapping
 
     def _demands_at(self, now: datetime) -> list:

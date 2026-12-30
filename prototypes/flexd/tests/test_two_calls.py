@@ -172,7 +172,7 @@ def test_a_report_while_the_answer_is_put_together(tmp_path):
     house = house_at(tmp_path, worth_waiting=100)
     house.actions.announce("dishwasher", source="page")
     house.cycle()
-    describe, reported = house.devices.describe, []
+    describe, reported = house.device_view.describe, []
 
     def then_a_report(*args, **kw):
         said = describe(*args, **kw)
@@ -181,7 +181,7 @@ def test_a_report_while_the_answer_is_put_together(tmp_path):
             house.actions.running("dishwasher", source="page")
         return said
 
-    house.devices.describe = then_a_report
+    house.device_view.describe = then_a_report
     said = ask(house)
     assert said["state"] == "running" and said["delay_min"] is None
 

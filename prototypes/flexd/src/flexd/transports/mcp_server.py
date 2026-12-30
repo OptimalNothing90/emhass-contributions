@@ -24,7 +24,7 @@ from flexd import journal
 from flexd.actions import Actions
 from flexd.cars import BY_HAND
 from flexd.device_types import DEVICE_TYPES, DeviceType
-from flexd.devices import programs_in_short
+from flexd.device_catalog import programs_in_short
 from flexd.errors import Conflict, Refused
 from flexd.models import MAX_POWER_W
 from flexd.needs import MAX_DURATION_MIN
@@ -49,7 +49,7 @@ When = Annotated[
     str | None, Field(description="HH:MM (next occurrence) or ISO 8601 with offset")
 ]
 
-NEXT = {  # by phase, see flexd.devices
+NEXT = {  # by phase, see flexd.device_view
     "planning": "flexd is planning; call overview again in a minute.",
     "no-time": "It has no time, see reason. Another program or ready_by may help (cancel, "
     "then announce).",
@@ -325,7 +325,7 @@ def create_mcp(actions: Actions, *, wait_s: float = WAIT_S) -> MCPServer:
         if any(d["need"] and d["need"]["phase"] == "planning" for d in found):
             planning = "a new plan is on its way"
         return {
-            "now": actions.devices.iso(at),
+            "now": actions.rules.iso(at),
             "planning": planning,
             **({"problem": problem} if problem else {}),
             "devices": devices,

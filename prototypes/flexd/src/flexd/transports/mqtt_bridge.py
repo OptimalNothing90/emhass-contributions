@@ -188,7 +188,7 @@ class MqttBridge:
 
     async def _choose(self, source: str, device: str, payload: str) -> None:
         """An id, or as Home Assistant shows it."""
-        known = self._actions.devices.describe_device(device)
+        known = self._actions.catalog.describe_device(device)
         labels = ha_discovery.program_labels(known, self._words)
         ids = {label: program for program, label in labels.items()}
         program = ids.get(payload, payload)
@@ -427,7 +427,7 @@ class MqttBridge:
 
     @property
     def _words(self):
-        return self._actions.devices.words
+        return self._actions.catalog.words
 
     def _leaf(self, device: str, leaf: str) -> str:
         return f"{self._base}/plan/devices/{device}/{leaf}"

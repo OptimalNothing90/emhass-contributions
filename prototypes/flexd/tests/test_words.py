@@ -147,7 +147,7 @@ def test_two_machines_of_a_kind_without_names(tmp_path):
         WASHER,
         WASHER | {"id": "b", "name": "Bosch"},
     ]
-    names = House(tmp_path, two, language="de").devices.names()
+    names = House(tmp_path, two, language="de").devices.catalog.names()
     assert names == {
         "dryer": "Trockner (dryer)",
         "dryer-2": "Trockner (dryer-2)",

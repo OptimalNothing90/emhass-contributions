@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from flexd.config import DeadlineRule, DeviceDefinition
 from tests.parts import load_config
+from flexd.device_view import DeviceView
 from flexd.devices import DeviceManager, past_instant
 from flexd.errors import Conflict, Unknown
 from flexd.localtime import (
@@ -72,6 +73,7 @@ class Home:
             registry=self.registry,
             path=self.path / "devices.json",
         )
+        self.device_view = DeviceView(self.devices)
 
     def needs(self, **kw):
         parts = {"registry": self.registry, "view": None, "scheduler": None}
@@ -91,7 +93,7 @@ class Home:
         return self.devices.running(target, source="home", now=self.now, **kw)
 
     def view(self, target="dishwasher"):
-        return self.devices.newest(target, self.now)
+        return self.device_view.newest(target, self.now)
 
 
 @pytest.fixture
@@ -710,7 +712,7 @@ def test_one_machine_is_not_configured_twice(tmp_path):
 
 def test_without_devices_nothing_is_there(tmp_path):
     home = Home(tmp_path, text="{}")
-    assert home.devices.devices(home.now) == []
+    assert home.device_view.list_devices(home.now) == []
 
 
 # -- the machines themselves, over REST ---------------------------------------------------------
@@ -728,7 +730,7 @@ def test_devices_are_saved_changed_and_removed(client, home):
     # the whole definition: what is left out is gone
     assert client.put(url, json=DRYER).json()["definition"]["quiet"] == []
     home.restart()
-    listed = {d["id"]: d for d in home.devices.devices(home.now)}
+    listed = {d["id"]: d for d in home.device_view.list_devices(home.now)}
     assert listed["heat-dryer"]["name"] == "Dryer"
     assert listed["dishwasher"]["origin"] == "file"
     assert client.get("/api/v1/device-types").json()["dryer"]["quiet"]
@@ -775,7 +777,9 @@ def test_the_file_counts_when_both_describe_a_device(tmp_path):
     saved = [{"id": "dishwasher", "name": "Old", "programs": DRYER["programs"]}]
     (tmp_path / "devices.json").write_text(json.dumps(saved), "utf-8")
     home = Home(tmp_path)
-    (found,) = [d for d in home.devices.devices(home.now) if d["id"] == "dishwasher"]
+    (found,) = [
+        d for d in home.device_view.list_devices(home.now) if d["id"] == "dishwasher"
+    ]
     assert (found["name"], found["origin"]) == ("Dishwasher", "file")
 
 
@@ -839,5 +843,5 @@ def test_a_damaged_list_of_machines(tmp_path, damaged, found):
     good = [{"id": "good", "programs": DRYER["programs"]}]
     (tmp_path / "devices.json.bak").write_text(json.dumps(good), "utf-8")
     (tmp_path / "devices.json").write_text(damaged, "utf-8")
-    listed = Home(tmp_path).devices.devices(MONDAY)
+    listed = Home(tmp_path).device_view.list_devices(MONDAY)
     assert [d["id"] for d in listed if d["origin"] == "saved"] == found

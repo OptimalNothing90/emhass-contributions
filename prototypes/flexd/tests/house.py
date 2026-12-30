@@ -271,6 +271,7 @@ class House:
         self.actions, self.scheduler = flexd.actions, flexd.scheduler
         self.registry, self.view = self.actions.registry, self.actions.view
         self.devices, self.planner = self.actions.devices, self.scheduler.planner
+        self.device_view = self.actions.device_view
         self.actions.clock = self.scheduler._clock = lambda: self.now
         self.scheduler._clock_injected = True
         self.scheduler._provider = self
@@ -297,7 +298,7 @@ class House:
         self.now = datetime(2026, 7, day, hour, minute, second, tzinfo=TZ)
 
     def view_of(self, name):
-        return self.devices.newest(name, self.now)
+        return self.device_view.newest(name, self.now)
 
     def start(self, name):
         at = self.view_of(name)["start_at"]

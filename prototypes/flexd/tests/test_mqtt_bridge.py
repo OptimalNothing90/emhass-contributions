@@ -146,10 +146,12 @@ async def test_delete_unknown_is_idempotent_no_error(bridge):
     assert _error_topics(pub) == []
 
 
-async def test_intake_refresh_bumps_expiry(bridge):
+async def test_intake_refresh_bumps_expiry(bridge, monkeypatch):
     b, pub, registry = bridge
     await b.handle_message("flexd/demands/loxone/dishwasher/set", demand_json())
     old = registry.get("dishwasher").expires_at
+    later = datetime.now(timezone.utc) + timedelta(minutes=1)
+    monkeypatch.setattr("flexd.registry.utcnow", lambda: later)
     await b.handle_message("flexd/demands/loxone/dishwasher/refresh", "")
     assert registry.get("dishwasher").expires_at > old
 

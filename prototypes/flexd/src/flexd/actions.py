@@ -25,13 +25,9 @@ from flexd import journal
 from flexd.cars import BY_HAND, EVCC, FORCED, cars
 from flexd.config import DeviceDefinition
 from flexd.device_types import DEVICE_TYPES
-from flexd.devices import (
-    SAY_BOTH,
-    DeviceManager,
-    as_json,
-    past_instant,
-    refusing,
-)
+from flexd.device_catalog import as_json, refusing
+from flexd.device_view import DeviceView
+from flexd.devices import SAY_BOTH, DeviceManager, past_instant
 from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.errors import Conflict, Invalid, NoAnswer, NotKept, Refused, Unknown
 from flexd.explain import reasons, run_costs
@@ -128,6 +124,8 @@ class Actions:
         self._handed: dict[str, dict] = {}  # client -> the messages it had last
         self.registry, self.view, self.scheduler = registry, view, scheduler
         self.devices = devices or DeviceManager([], tz="UTC", registry=registry)
+        self.catalog, self.rules = self.devices.catalog, self.devices.rules
+        self.device_view = DeviceView(self.devices)
         self._driver, self._standing = driver, standing
         self._fixed_loads = fixed_loads
         self.evcc = None  # EvccOptimizer, when flexd plans evcc's cars
@@ -148,7 +146,7 @@ class Actions:
         if self.is_standing(demand_id):
             # reserved even while no window is open, or a client could take the id
             raise Conflict(f"{demand_id} is a standing demand; correct it with PUT")
-        if self.devices.knows(demand_id):
+        if self.catalog.knows(demand_id):
             raise Conflict(f"{demand_id} is a device; announce it instead")
 
     def register(self, demand: Demand, **how: bool | None) -> Demand:
@@ -205,7 +203,7 @@ class Actions:
         now = self.clock()
         if car.startswith(f"{EVCC}-"):
             raise Conflict(f"{car}: names that begin with evcc- are evcc's")
-        opens, due = self.devices.times(ready_by, not_before, now)
+        opens, due = self.rules.parse_times(ready_by, not_before, now)
         if due <= now:
             raise Invalid("ready_by has passed")
         if car.endswith(FORCED):
@@ -332,7 +330,7 @@ class Actions:
         """Every car: goal, charge, what the plan has for it (flexd.cars)."""
         now = self.clock()
         reported = self.evcc.cars(now) if self.evcc else []
-        demands, iso = self.registry.list_active(now=now), self.devices.iso
+        demands, iso = self.registry.list_active(now=now), self.rules.iso
         return cars(demands, reported, self.view, self._setpoint_of, now, iso)
 
     def list_demands(self) -> list[Demand]:
@@ -426,7 +424,7 @@ class Actions:
         def in_phase(*phases: str) -> bool:
             now = self.clock()
             house = self.registry.snapshot(now).live
-            needs = self.devices.describe_all(house, now)
+            needs = self.device_view.describe_all(house, now)
             return any(n["phase"] in phases and need in (None, n["id"]) for n in needs)
 
         # why the last cycle failed says nothing about the next one
@@ -455,13 +453,13 @@ class Actions:
         nearest one to the start at which it may run; None when there is none."""
         now = self.clock()
         found = self.devices.find(need, now)
-        answer = self.devices.describe(found, now)
+        answer = self.device_view.describe(found, now)
         if delay_step_min and answer["start_at"]:
             delay = self._delay_min(found, answer["start_at"], delay_step_min, now)
             answer["delay_min"] = delay
             # when it starts with that, which is not quite the best start
             later = None if delay is None else now + timedelta(minutes=delay)
-            answer["delayed_start_at"] = self.devices.iso(later)
+            answer["delayed_start_at"] = self.rules.iso(later)
         return answer
 
     def _delay_min(
@@ -487,7 +485,7 @@ class Actions:
         """Why a need has the time it has, and what other starts would cost."""
         now = self.clock()
         found = self.devices.find(need, now)
-        answer = self.devices.describe(found, now)
+        answer = self.device_view.describe(found, now)
         latest = (answer["programs"] or [answer])[0]["latest_start"]  # as it is shown
         costs = {}
         if found.state in (State.OPEN, State.SET) and self.view.usable(now):
@@ -502,10 +500,10 @@ class Actions:
             )
         if "same_cost" in costs:
             same = costs["same_cost"].items()
-            costs["same_cost"] = {name: self.devices.iso(t) for name, t in same}
+            costs["same_cost"] = {name: self.rules.iso(t) for name, t in same}
         if "by_start" in costs:
             hours = costs["by_start"].items()
-            costs["by_start"] = {self.devices.iso(t): cost for t, cost in hours}
+            costs["by_start"] = {self.rules.iso(t): cost for t, cost in hours}
         limits = self.scheduler.planner.limits_of(found.device)
         return answer | {"costs": costs, "because": reasons(answer, costs, limits)}
 
@@ -537,7 +535,7 @@ class Actions:
                         await asyncio.shield(answer.task)
                         continue
                     found, times = self._shown(found, answer.task.result(), now)
-            shown = self.devices.describe(found, now, times or None)
+            shown = self.device_view.describe(found, now, times or None)
             said = self._recommendation(shown, found, there, delay_step_min, now)
             # somebody may have reported something while this was put together
             if self.registry.snapshot(now).generation == before:
@@ -555,7 +553,7 @@ class Actions:
         waits, delay = found.state in (State.OPEN, State.SET), None
         if waits and shown["start_at"]:
             if found.state is State.SET:
-                found = self.devices.by_the_rules_of(now, found)
+                found = self.rules.with_quiet_now(now, found)
             delay = self._delay_min(found, shown["start_at"], delay_step_min, now)
         # nor is it "now" when its place has been given to another machine
         until = shown["start_now_until"] if delay == 0 else None
@@ -654,7 +652,7 @@ class Actions:
         if wishes.get("take") and how != "new":  # there may be a time already
             self.devices.take_times(now)
             need = self.devices.find(need.id, now)
-        answer = self.devices.describe(need, now) | {"announced": how}
+        answer = self.device_view.describe(need, now) | {"announced": how}
         if follower:
             answer["then"] = follower
         return answer, how == "new"
@@ -714,17 +712,17 @@ class Actions:
     @undoable
     def name_learned(self, device: str, learned: str, program: str) -> dict:
         """These runs a meter saw were this program."""
-        return self.devices.name_learned(device, learned, program)
+        return self.catalog.name_learned(device, learned, program)
 
     @undoable
     def forget_learned(self, device: str, learned: str) -> None:
-        self.devices.forget_learned(device, learned)
+        self.catalog.forget_learned(device, learned)
 
     @undoable
     def choose(self, device: str, program: str, *, source: str) -> dict:
         """The program of the load that waits, and of all that are announced without one."""
         self.devices.choose(device, program, source=source, now=self.clock())
-        return self.devices.describe_device(device)
+        return self.catalog.describe_device(device)
 
     # `need` is the id of a need, or of a device for its newest one
 
@@ -767,7 +765,7 @@ class Actions:
         try:
             return self._report(self.devices.running, need, **said)
         except Unknown as exc:
-            if self.devices.knows(need):  # but not the program
+            if self.catalog.knows(need):  # but not the program
                 raise
             raise Unknown(f"{exc}. Or, {SAY_BOTH}") from exc
 
@@ -823,11 +821,11 @@ class Actions:
     def messages(self, *, starts: bool = False) -> list[dict]:
         """What somebody has to know now, for the `household` or for the `keeper` of flexd.
         The same id is the same message; one that is not in here any more was answered or is
-        no longer true. `starts`: see DeviceManager.messages."""
+        no longer true. `starts`: see DeviceView.messages."""
         now = self.clock()
         fault = self._fault(now)
-        told = for_the_keeper(fault, self._fault_since or now, now, self.devices.words)
-        return self.devices.messages(now, starts=starts) + told
+        told = for_the_keeper(fault, self._fault_since or now, now, self.catalog.words)
+        return self.device_view.messages(now, starts=starts) + told
 
     def _problem(self, state: str, evcc: dict | None) -> dict | None:
         token_problem = self._driver.token_problem if self._driver else None
@@ -858,7 +856,7 @@ class Actions:
         return self.taken_out(need)  # the meters come first; twice is the same
 
     def _still_true(self, message: str, do: str) -> dict:
-        found = self.devices.messages(self.clock(), starts=True)
+        found = self.device_view.messages(self.clock(), starts=True)
         current = {ring(m): m for m in found}
         said = current.get(ring({"id": message}))
         # who has read of another machine means that one
@@ -882,7 +880,7 @@ class Actions:
         while len(self._handed) > MAX_CLIENTS:
             self._handed.pop(next(iter(self._handed)))
         current = {ring(m): m for m in messages}
-        if not self.devices.is_anybody_there(self.clock()):  # a client may come late
+        if not self.rules.is_anybody_there(self.clock()):  # a client may come late
             waits = {k for k, m in current.items() if not m["at_night"]}
             current = {k: m for k, m in current.items() if k in had or k not in waits}
         tags = {m["tag"] for m in current.values()}
@@ -903,7 +901,7 @@ class Actions:
         return news
 
     def exceptions(self) -> dict:
-        return self.devices.exceptions(self.clock())
+        return self.rules.exceptions(self.clock())
 
     @undoable
     def set_exception(
@@ -918,7 +916,7 @@ class Actions:
     def at_a_glance(self) -> dict:
         """For a wall display: what somebody has to do now, and what runs."""
         now = self.clock()
-        return {"now": self.devices.iso(now)} | self.devices.at_a_glance(now)
+        return {"now": self.rules.iso(now)} | self.device_view.at_a_glance(now)
 
     def _keep_press(self, name: str | None, noted: dict) -> None:
         now = self.clock()
@@ -951,7 +949,7 @@ class Actions:
             self.devices.take_back(noted, now)
 
     def make_link(self, view: str, name: str) -> dict:
-        return self.links.make(view, name, self.devices.iso(self.clock()))
+        return self.links.make(view, name, self.rules.iso(self.clock()))
 
     @undoable
     def cancel(self, need: str) -> dict:
@@ -959,10 +957,10 @@ class Actions:
 
     def _report(self, action: Callable[..., ProgramNeed], need: str, **details) -> dict:
         now = self.clock()
-        return self.devices.describe(action(need, now=now, **details), now)
+        return self.device_view.describe(action(need, now=now, **details), now)
 
     def list_devices(self) -> list[dict]:
-        return self.devices.devices(self.clock())
+        return self.device_view.list_devices(self.clock())
 
     def list_energy(self) -> list[dict]:
         """The needs that are neither a run of a machine nor a car."""
@@ -980,7 +978,7 @@ class Actions:
         now = self.clock()
         house = self.registry.snapshot(now)  # both kinds from one moment
         needs = [self._describe(d, now) for d in house.demands]
-        needs += self.devices.describe_all(house.programs, now, ended=ended)
+        needs += self.device_view.describe_all(house.programs, now, ended=ended)
         return sorted(needs, key=lambda n: (self._due(n), n["id"]))
 
     def _describe(self, d: Demand, now: datetime) -> dict:
@@ -992,8 +990,8 @@ class Actions:
             "name": d.name,
             "source": d.source,
             "state": State.OPEN,
-            "ready_by": self.devices.iso(d.deadline),
-            "not_before": self.devices.iso(d.window_start),
+            "ready_by": self.rules.iso(d.deadline),
+            "not_before": self.rules.iso(d.window_start),
             "on": bool(planned and planned.on),
             "pending": planned is None,  # not solved for yet
             "requirement": {
@@ -1006,7 +1004,7 @@ class Actions:
         }
 
     def newest_need(self, device: str) -> dict | None:
-        return self.devices.newest(device, self.clock())
+        return self.device_view.newest(device, self.clock())
 
     # -- the plan --------------------------------------------------------------------
     def state(self, now: datetime | None = None) -> str:
@@ -1100,7 +1098,7 @@ class Actions:
     async def overview(self) -> dict:
         """Is it working, since when, and what to do if not; the cars, and what the plan
         says about this moment."""
-        now, iso, cycle = self.clock(), self.devices.iso, self.scheduler
+        now, iso, cycle = self.clock(), self.rules.iso, self.scheduler
         state, made_at = self.state(now), self.view.adopted_at
         emhass = "ok" if self._driver is None else await self._driver.reach()
         cars, evcc = self.list_cars(), self.evcc and self.evcc.said(now)
@@ -1108,7 +1106,7 @@ class Actions:
         wrong = "down" if emhass == "down" else state
         return {
             "now": iso(now),
-            "timezone": self.devices.timezone,
+            "timezone": self.rules.tz.key,
             "currency": self._currency or (evcc and evcc["currency"]),
             "state": state,
             "emhass": emhass,
@@ -1144,10 +1142,10 @@ class Actions:
     def _timeline(self, cars: list[dict]) -> dict:
         return timeline(
             self.list_needs(),
-            self.devices.names(),
+            self.catalog.names(),
             cars,
             self.view,
             (self._fixed_loads + [""] * self.scheduler.loads)[: self.scheduler.loads],
             self.clock(),
-            self.devices.iso,
+            self.rules.iso,
         )

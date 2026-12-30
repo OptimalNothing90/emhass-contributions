@@ -63,7 +63,7 @@ class Meters:
         self._lock = threading.Lock()  # of the dict
 
     def feed(self, device: str, watts: float, *, at: datetime, now: datetime) -> None:
-        if not self._devices.knows(device):
+        if not self._devices.catalog.knows(device):
             raise Unknown(f"unknown device {device!r}")
         with self._lock:
             if device not in self._watched:
@@ -140,7 +140,7 @@ class Meters:
         """What time alone decides: meters that only send changes say nothing after the
         end of a run."""
         with self._lock:
-            known = self._devices.knows
+            known = self._devices.catalog.knows
             self._watched = {k: w for k, w in self._watched.items() if known(k)}
             watched = list(self._watched.items())
         for device, one in watched:

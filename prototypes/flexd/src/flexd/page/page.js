@@ -800,9 +800,7 @@ export function nameOf(id, otherwise = id) {
 export const title = ({ id, name, type, twin }) => name ?? (!type ? id : twin ? `${t(type)} (${id})` : t(type));
 
 const reason = (need) =>
-  need.phase === "planning" ? h("p", {}, t("planning")) : need.reason && plain(`${need.id}-reason`,
-    // then it is not for lack of time, and the reason stands in the card of the problem
-    t(isHouse() && state.status.problem && state.status.problem.code !== "car" ? "see_problem" : "no_time_why"), need.reason);
+  need.phase === "planning" ? h("p", {}, t("planning")) : need.reason && plain(`${need.id}-reason`, t("no_time_why"), need.reason);
 const ready = (need) =>
   need.misses_ready_by
     ? h("p.bad", {}, t("late", when(need.latest_end ?? need.ready_at), when(need.ready_by)))
@@ -891,8 +889,7 @@ function problem() {
   return h("section.card", { role: "alert" },
     h("h2.bad", {}, `⚠ ${t("problem")}`), h("p", {}, word("text")),
     h("p", {}, h("strong", {}, `${t("what_to_do")}: `), word("fix")),
-    // nothing to open first: whoever reads this wants the reason now
-    found.details && h("p.quiet", { lang: "en" }, found.details));
+    found.details && h("details", { id: "problem-details" }, h("summary", {}, t("details")), h("p", { lang: "en" }, found.details)));
 }
 
 function health() {

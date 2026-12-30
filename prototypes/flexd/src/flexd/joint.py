@@ -194,7 +194,7 @@ class Shown(NamedTuple):
     # program -> (its best start, what the house would pay more): where flexd may choose
     others: dict[str, tuple[datetime, float]] = {}
     saves: float | None = None  # by waiting until then
-    better_now: bool = False  # see DeviceManager.describe
+    better_now: bool = False  # see DeviceView.describe
     to_set: dict | None = None  # what to set at the machine for it
 
 
@@ -206,7 +206,9 @@ class Placement:
     shown: dict[str, Shown]
     taken: list[tuple[ProgramNeed, datetime]]
     unplaced: set[str]  # unfinished predecessors without a place
-    has_room: Callable[[ProgramNeed, datetime, list[tuple[ProgramNeed, datetime]]], bool]
+    has_room: Callable[
+        [ProgramNeed, datetime, list[tuple[ProgramNeed, datetime]]], bool
+    ]
 
     def fits_beside(
         self,

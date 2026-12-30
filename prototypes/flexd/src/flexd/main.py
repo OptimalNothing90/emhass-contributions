@@ -211,7 +211,7 @@ class Flexd:
         )
         self.scheduler.on_adopted = self.actions.adopted
         self.actions.devices.loads = self.actions.loads
-        self.actions.devices.plan_holds = lambda now: (
+        self.actions.device_view.plan_holds = lambda now: (
             view.usable_until if view.usable(now) else None
         )
         self.mqtt = MqttLink(

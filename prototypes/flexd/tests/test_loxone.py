@@ -176,7 +176,7 @@ def test_a_program_keeps_its_number(tmp_path):
     def saved(*names):
         programs = [{"id": n, "energy_wh": 900, "duration_min": 60} for n in names]
         house.actions.save_device("m", {"programs": programs, "any_programs": [*names]})
-        return {name: n for n, name in house.devices.numbered("m").items()}
+        return {name: n for n, name in house.devices.catalog.numbered("m").items()}
 
     first = saved("eco", "quick")
     assert first == {"eco": 1, "quick": 2, "any": 3}
@@ -186,9 +186,9 @@ def test_a_program_keeps_its_number(tmp_path):
     again = House(tmp_path, [], now=SEVEN)
     program = {"id": "new", "energy_wh": 900, "duration_min": 60}
     again.actions.save_device("m", {"programs": [program]})
-    assert again.devices.numbered("m") == {5: "new"}
+    assert again.devices.catalog.numbered("m") == {5: "new"}
     with pytest.raises(Exception, match="no program 1; it has 5 = new"):
-        again.devices.program_of("m", 1)
+        again.devices.catalog.program_of("m", 1)
 
 
 @pytest.mark.parametrize(
@@ -196,18 +196,18 @@ def test_a_program_keeps_its_number(tmp_path):
 )
 def test_numbers_nobody_can_read_are_not_given_to_others(tmp_path, broken):
     house = House(tmp_path, [{"id": "m"} | TWO])
-    assert house.devices.numbered("m") == {1: "a", 2: "b", 3: "any"}
+    assert house.devices.catalog.numbered("m") == {1: "a", 2: "b", 3: "any"}
     file = house.cfg.data_dir / "program_numbers.json"
     file.write_text(broken, "utf-8")
     again = House(tmp_path, [{"id": "m"} | TWO, {"id": "n"} | TWO])
-    now = again.devices.numbered("m")
+    now = again.devices.catalog.numbered("m")
     assert [*now.values()] == ["a", "b", "any"] and min(now) > 1000
     with pytest.raises(Invalid, match="no program 1;"):
-        again.devices.program_of("m", 1)
+        again.devices.catalog.program_of("m", 1)
     # nor to another machine that is asked about later
     third = House(tmp_path, [{"id": "m"} | TWO, {"id": "n"} | TWO])
-    assert third.devices.numbered("m") == now
-    assert min(third.devices.numbered("n")) > 1000
+    assert third.devices.catalog.numbered("m") == now
+    assert min(third.devices.catalog.numbered("n")) > 1000
 
 
 def test_a_program_that_runs_and_is_not_there_any_more(tmp_path):

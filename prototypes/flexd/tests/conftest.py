@@ -12,6 +12,13 @@ from flexd.registry import Registry
 from flexd.runtime_params import RuntimeParamsProvider
 from tests.parts import create_app, fake_parts
 
+
+@pytest.fixture(autouse=True)
+def _a_disk_of_its_own(monkeypatch):
+    monkeypatch.setattr(storage, "problem", None)
+    monkeypatch.setattr(storage, "_too_long", 0)
+
+
 # runtime-params provider document (what an external relay would write)
 PROVIDER_FIXTURE = Path(__file__).parent / "fixtures" / "runtime_params_provider.json"
 PROVIDER_DOC = json.loads(PROVIDER_FIXTURE.read_text(encoding="utf-8"))

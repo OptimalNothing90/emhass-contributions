@@ -340,7 +340,9 @@ def test_when_no_program_fits_any_more_the_usual_one_is_back(tmp_path):
     assert run_until(house, twice, begin, 25)["program"] == "short"
     need = run_until(house, twice, begin, 65)
     assert (need["program"], need["seen"]) == ("eco", "unknown")
-    assert all(m["ready_at"] > house.devices.iso(house.now) for m in need["maybe"])
+    assert all(
+        m["ready_at"] > house.devices.rules.iso(house.now) for m in need["maybe"]
+    )
 
 
 def test_changing_a_machine_that_is_watched(tmp_path):
@@ -573,16 +575,16 @@ def test_somebody_names_a_program_while_the_meter_compares(tmp_path, monkeypatch
     house.now = SEVEN
     play(house, "dishwasher", [(25, 1), (30, 900)], SEVEN, until=SEVEN + HALF_AN_HOUR)
     need = house.registry.program_needs(house.now)[-1]
-    real, asked = house.devices.learned.of, []
+    real, asked = house.devices.catalog.learned.of, []
 
     def and_then_it_is_named(device):
         found = list(real(device))
         if not asked:
             asked.append(device)
-            house.devices.learned.name(device, name, "mine")
+            house.devices.catalog.learned.name(device, name, "mine")
         return found
 
-    monkeypatch.setattr(house.devices.learned, "of", and_then_it_is_named)
+    monkeypatch.setattr(house.devices.catalog.learned, "of", and_then_it_is_named)
     how = {"begun": True, "blur_wh": 0.0, "now": house.now}
     house.devices.compare(need.id, need.actual_start, [900.0], **how)
     assert asked and "mine" in learned(house, "dishwasher")

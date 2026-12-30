@@ -187,6 +187,12 @@ NOTES = {
         "set and an EMHASS with other settings cost no plan and need nobody. What is left, and "
         "which parts are dear to maintain, stands in the package. For flexd 0.9.1."
     ),
+    "Q4": (
+        "devices.py is four files now, by what they answer: which machines there are, when a "
+        "load may run, what a report changes, how it is shown. Nothing works differently. The "
+        "limit of a power group is checked in every plan, and the page says when the disk is "
+        "full. For flexd 0.9.3."
+    ),
 }
 
 

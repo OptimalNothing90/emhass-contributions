@@ -526,9 +526,9 @@ def test_a_machine_that_is_only_watched_since(tmp_path):
     house.actions.announce("washer", source="page")
     house.cycle()
     assert signal(house)
-    house.devices._from_file["washer"] = house.devices._defs["washer"].model_copy(
-        update={"watch_only": True}
-    )
+    house.devices.catalog._from_file["washer"] = house.devices.catalog.definitions[
+        "washer"
+    ].model_copy(update={"watch_only": True})
     assert not signal(house)
 
 

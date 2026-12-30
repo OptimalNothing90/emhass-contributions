@@ -21,7 +21,10 @@ to survive a restart. No database, no solver of its own.
 | Why was it refused? | `errors.py`, with the HTTP status |
 | Which settings exist? | `config.py`, once. `docs/settings.md`, the environment names and `GET /api/v1/settings` come from it |
 | What does the house need? | `needs.py` (one run of a machine, chains), `models.py` (a demand), `registry.py` (both, stored) |
-| What are the machines? | `devices.py`, `device_types.py` |
+| Which machines are there, with which programs? | `device_catalog.py`, `device_types.py` |
+| When may a load run? | `house_rules.py`: ready by when, quiet hours, who is at home |
+| What follows when somebody reports something? | `devices.py`; the readings behind a report: `meters.py`, `metering.py`, `learned.py` |
+| How is a machine shown? | `device_view.py` |
 | When does each start? | `joint.py`: which dry runs are asked, and what follows from the answers |
 | What is sent to EMHASS? | `aggregator.py`, `fixed_loads.py`, `runtime_params.py` (forecasts from outside) |
 | Is this plan the answer? | `emhass_driver.py` (is it ours), `plan_check.py` (can the devices follow it) |

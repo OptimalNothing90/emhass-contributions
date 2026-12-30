@@ -155,7 +155,7 @@ class Client:
 
 def run(client: Client) -> None:
     house = make_house("dishwasher", "washer", DRYER, BASIN)
-    house.devices._defs[BASIN].attended = "end"
+    house.devices.catalog.definitions[BASIN].attended = "end"
     folder = Path(tempfile.mkdtemp(prefix="flexd-client-"))
     flexd = stand_in.served(house, cycles=True)
     address = flexd.__enter__().replace("127.0.0.1", HOST)

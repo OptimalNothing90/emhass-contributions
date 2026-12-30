@@ -11,6 +11,11 @@ class NoSuchTime(Invalid):
     """The clock change skips this time of day."""
 
 
+def as_iso(at: datetime | None, tz: ZoneInfo) -> str | None:
+    """Dated, with the offset of the household's clock: never a bare time of day."""
+    return None if at is None else at.astimezone(tz).isoformat(timespec="seconds")
+
+
 def parse_hhmm(value: str) -> tuple[int, int]:
     hour, _, minute = value.partition(":")
     ok = len(value) == 5 and hour.isdecimal() and minute.isdecimal()

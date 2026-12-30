@@ -296,7 +296,7 @@ def test_no_message_names_the_bound(tmp_path):
     house.now += 20 * MINUTE
     texts = [m["text"] for m in house.actions.messages()]
     assert texts and not [t for t in texts if "05:" in t or "06:" in t]
-    (task,) = house.devices.at_a_glance(house.now)["tasks"]
+    (task,) = house.device_view.at_a_glance(house.now)["tasks"]
     assert task["kind"] == "no-time" and task["latest_start"] is None
 
 

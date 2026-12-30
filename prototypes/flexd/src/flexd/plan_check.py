@@ -142,10 +142,24 @@ def check_solution(
         if seq.reward and max(watts[seq.id]) < OFF_BELOW_W / 2:
             continue
         found[seq.id] = _find_start(watts[seq.id], seq.id, seq.sent, seq.starts)
+    check_groups(records, mapping, groups, sequences, watts)
+    return found
+
+
+def check_groups(
+    records: list[dict],
+    mapping: dict,
+    groups: list[PowerGroup],
+    sequences: Many[Sequence],
+    watts: dict[str, list[float]],
+) -> None:
+    """NoSolution when the members of a group draw more than they may together. `watts`:
+    what the programs draw."""
     drawing = [*watts.items()]
     for demand_id, entry in mapping.items():
         column = f"P_deferrable{entry['slot']}"
-        drawing.append((demand_id, [rec[column] for rec in records]))
+        real = [rec[column] if rec[column] >= OFF_BELOW_W else 0.0 for rec in records]
+        drawing.append((demand_id, real))
     for group in (g.with_floor(sequences) for g in groups):
         members = [w for i, w in drawing if i in group.members]
         for k, drawn in enumerate(zip(*members, strict=True)):
@@ -155,7 +169,6 @@ def check_solution(
         for drawn in zip(*machines, strict=True) if group.one_at_a_time else ():
             if sum(w >= FLOOR_W / 2 for w in drawn) > 1:
                 raise NoSolution(f"two of {group.id} would run at a time")
-    return found
 
 
 def _find_start(

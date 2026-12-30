@@ -725,7 +725,7 @@ def test_a_late_start_is_planned_anew(tmp_path):
     house.now = shown + 10 * MINUTE
     house.asked = 0
     house.actions.loaded("washer", source="page")
-    assert house.view_of("washer")["chosen_start"] == house.devices.iso(house.now)
+    assert house.view_of("washer")["chosen_start"] == house.devices.rules.iso(house.now)
     assert house.asked
 
 
@@ -1104,7 +1104,7 @@ def test_nothing_changes_while_somebody_answers(tmp_path, monkeypatch):
     dryer = house.view_of("dryer")["id"]
     house.now += 45 * MINUTE
     (said,) = messages(house)
-    real, blocked = house.devices.messages, []
+    real, blocked = house.device_view.messages, []
 
     def somebody_else():
         house.report("cancel", dryer)
@@ -1119,7 +1119,7 @@ def test_nothing_changes_while_somebody_answers(tmp_path, monkeypatch):
         assert other.is_alive()
         return found
 
-    monkeypatch.setattr(house.devices, "messages", read)
+    monkeypatch.setattr(house.device_view, "messages", read)
     assert answer(house, said, "moved-over").status_code == 200
     monkeypatch.undo()
     blocked[0].join(5)
@@ -1480,7 +1480,9 @@ def test_it_is_in_after_a_run_that_was_somebody_elses(tmp_path, waits):
     assert need["requirement"]["program"] == "cotton" and need["take"]
     house.cycle()
     need, dryer = house.actions.need(mine["id"]), house.view_of("dryer")
-    assert need["state"] == "set" and need["ready_at"] > house.devices.iso(house.now)
+    assert need["state"] == "set" and need["ready_at"] > house.devices.rules.iso(
+        house.now
+    )
     assert dryer["after"] == mine["id"]
     assert dryer["start_at"] is None or dryer["start_at"] >= need["ready_at"]
     # the other run is kept, and it is out of the machine

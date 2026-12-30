@@ -3,6 +3,7 @@ happens in the next hours. Read only; flexd.actions offers both."""
 
 from datetime import datetime, timedelta
 
+from flexd import storage
 from flexd.emhass_driver import TokenProblem
 from flexd.plan_check import OFF_BELOW_W
 from flexd.scheduler import Outdated
@@ -11,7 +12,7 @@ from flexd.words import TEXT
 AHEAD = timedelta(hours=24)
 
 # code: what is wrong, what to do about it
-CODES = "down", "token", "rejected", "stale_inputs", "caller", "stale", "car"
+CODES = "down", "token", "rejected", "stale_inputs", "caller", "stale", "disk", "car"
 PROBLEMS = {c: (TEXT["en"][f"text_{c}"], TEXT["en"][f"fix_{c}"]) for c in CODES}
 
 
@@ -31,9 +32,13 @@ def problem(
         state = "token"
     if state == "stale_inputs" and scheduler.follows:
         state = "caller"
+    if state == "rejected" and isinstance(error, Outdated):
+        state = "ok"  # it is planning again already
+    if state not in PROBLEMS and storage.problem:
+        state, reason = "disk", storage.problem
     if state not in PROBLEMS and evcc and evcc["problem"]:
         state, reason = "car", evcc["problem"]
-    if state not in PROBLEMS or (state == "rejected" and isinstance(error, Outdated)):
+    if state not in PROBLEMS:
         return None
     text, fix = PROBLEMS[state]
     return {"code": state, "text": text, "fix": fix, "details": reason}
