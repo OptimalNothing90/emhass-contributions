@@ -29,12 +29,12 @@ The owner wants to publish flexd soon. Today somebody has to clone a repository 
 ### For the owner: how to publish
 
 1. `gh workflow run flexd-image.yml -f publish=true --repo OptimalNothing90/emhass-contributions` (tests, builds, starts both images, uploads them as the version on `main`, at 0.9.3 `0.9.3`, `0.9` and `latest`).
-2. The first upload of a package is private. On GitHub, open the package `flexd` → *Package settings* → *Change visibility* → *Public*. Without this nobody else can download it.
+2. The package was public at once (2026-12-30, 0.9.3): an upload by a workflow of a public repository. Were it ever private: on GitHub, package `flexd` → *Package settings* → *Change visibility* → *Public*.
 3. Check from a machine that is not signed in to ghcr.io: `docker pull ghcr.io/optimalnothing90/flexd:latest`.
 4. From then on, if tags shall upload by themselves: `gh variable set FLEXD_PUBLISH_IMAGE --body true`.
 5. Then the texts in `.tmp/R2-post-*.md` (each says at its top what to check first), and `python board/2026-12-30-r2-ready-to-publish.py`.
 
-Until step 2 is done the short way in the README and quickstart fails at the download of the image; the quickstart points to building it then.
+Steps 1 to 3 are done since 2026-12-30: 0.9.3 is on ghcr.io (run 52707603496), pulled for amd64 without signing in. Steps 4 and 5 are open.
 
 ### Decisions
 
@@ -79,7 +79,7 @@ network" while the port is local, and buttons move when the banner goes away.
 
 ### Not checked
 
-- No download from ghcr.io, as nothing is uploaded.
+- arm64 from ghcr.io on a real machine; the index lists it.
 - arm64 only under emulation; no Raspberry Pi, no Unraid server, no Home Assistant OS.
 - `down -v --rmi all` only as `--dry-run`, the images are shared on this PC.
 - On Windows one test fails, `test_adopt_fsyncs_before_replace` (2092 pass, 122 skipped); on GitHub's Linux the tests of `775a295` passed.
