@@ -1,0 +1,68 @@
+# The image of flexd for amd64 and arm64: ghcr.io/optimalnothing90/flexd.
+#
+# Nothing is uploaded unless the owner says so, in one of two ways:
+#   - once, by hand:    gh workflow run flexd-image.yml -f publish=true
+#   - from then on:     gh variable set FLEXD_PUBLISH_IMAGE --body true
+#                       and every tag flexd-v* uploads by itself
+# Without the variable a tag does nothing here. A run by hand without "publish" builds both
+# images, starts them and throws them away.
+name: flexd image
+
+on:
+  push:
+    tags: ["flexd-v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload to ghcr.io
+        type: boolean
+        default: false
+
+jobs:
+  tests:
+    if: github.event_name == 'workflow_dispatch' || vars.FLEXD_PUBLISH_IMAGE == 'true'
+    uses: ./.github/workflows/flexd-tests.yml
+
+  image:
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/optimalnothing90/flexd
+      PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Version
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' prototypes/flexd/src/flexd/__init__.py)
+          test -n "$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "flexd-v$version" ]; then
+            echo "the tag $GITHUB_REF_NAME holds version $version" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build and start each architecture
+        run: |
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" --load -t "flexd:$arch" prototypes/flexd
+            bash prototypes/flexd/tests/e2e/check_image.sh "flexd:$arch" "linux/$arch"
+          done
+      - name: Sign in to ghcr.io
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload
+        if: env.PUBLISH == 'true'
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:${VERSION%.*}" -t "$IMAGE:latest" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            prototypes/flexd

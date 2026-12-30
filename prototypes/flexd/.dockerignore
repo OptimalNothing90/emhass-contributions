@@ -1,5 +1,6 @@
 # A demo build in an installed checkout must never send house settings to the builder.
 *
 !pyproject.toml
+!LICENSE
 !src/
 **/__pycache__/

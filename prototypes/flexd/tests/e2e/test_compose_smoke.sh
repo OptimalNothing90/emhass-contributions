@@ -13,6 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 unset ${!FLEXD_@} ${!EMHASS_@} ${!HASS_@} ${!E2E_@} # an exported one would win over none.env
+export FLEXD_VERSION=e2e # what is built here never takes the place of a published image
 export FLEXD_DEMO_PORT=0 FLEXD_HOST_PORT=0 FLEXD_EMHASS_HOST_PORT=0 FLEXD_MQTT_HOST_PORT=0 # any free port
 # test values, no secrets
 export FLEXD_MQTT_PASSWORD="flexd-e2e-broker-1" FLEXD_MQTT_CLIENT_PASSWORD="flexd-e2e-broker-2"
@@ -382,6 +383,8 @@ echo "$cycle_body" | grep -q '"result":"ok"' || {
 assert_not_logged "$API_TOKEN"
 
 # -- the quickstart's demo: one command, no settings, and the dishwasher gets a time ---------
+docker rm -f flexd-e2e-own-emhass >/dev/null
+"${COMPOSE[@]}" down -v >/dev/null 2>&1 # one bundle at a time is enough for a small computer
 "${DEMO[@]}" up -d --build
 FLEXD="http://$("${DEMO[@]}" port flexd 8321)"
 wait_for_flexd

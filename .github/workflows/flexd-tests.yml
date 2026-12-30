@@ -8,6 +8,7 @@
 name: flexd tests
 
 on:
+  workflow_call: # flexd-image.yml: no image without green tests
   push:
     branches: [main]
     tags: ["flexd-v*"]
