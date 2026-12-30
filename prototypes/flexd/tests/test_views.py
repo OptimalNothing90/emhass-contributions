@@ -635,7 +635,7 @@ def test_the_wall_view(browser, tmp_path):  # noqa: F811
         page.evaluate("location.hash += '&view=machines'")
         page.get_by_text("sports kit is done since 10:00").wait_for()
         assert page.locator("body.wall").count() == 1
-        size = page.locator(".task p").first.evaluate(
+        size = page.locator(".due p").first.evaluate(
             "e => parseFloat(getComputedStyle(e).fontSize)"
         )
         assert size >= 22

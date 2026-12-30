@@ -1,5 +1,5 @@
 // The cars: a card for each, and a form for those that evcc does not know.
-import { addressOf, api, change, clock, costTable, draw, field, h, kwh, money, nameOf, number, perKwh, period, power, say, state, t, technical, view, when } from "./page.js";
+import { addressOf, api, change, clock, costTable, draw, field, h, kwh, money, nameOf, number, perKwh, period, power, say, state, t, technical, view, when, loud } from "./page.js";
 
 const LOST = 0.1; // of what a car draws, about a tenth does not reach its battery
 let draft = null; // what the form holds; null: it is closed
@@ -28,8 +28,8 @@ function card(car) {
     : t("still", kwh(goal.energy_wh), when(goal.ready_by)) + (goal.reserve_wh ? ` ${t("reserve_now", kwh(goal.reserve_wh))}` : ""));
   return h("section.card", { "aria-labelledby": id("name") },
     h("div.head", {}, h("h2", { id: id("name") }, nameOf(car.id)), h("span.tag", {}, t(`car_${car.state}`))),
-    known && charge !== null && h("p.big", {}, t("charged", charge)),
-    goalText && h(charge === null ? "p.big" : "p", {}, goalText),
+    known && charge !== null && h("p.big", {}, loud(t("charged", charge))),
+    goalText && h(charge === null ? "p.big" : "p", {}, loud(goalText)),
     !goal && known && h("p", {}, t(blocks.length ? "charges_anyway" : "no_goal")),
     car.state === "silent" && h("p", {}, t("silent_since", when(reading.at))),
     car.state === "planning" && h("p", {}, t("planning")),

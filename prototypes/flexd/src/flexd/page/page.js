@@ -109,6 +109,10 @@ export const field = (label, input) => h("label", {}, label, input);
 export const table = (heads, rows) =>
   h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ...heads.map((key) => h("th", {}, t(key))))), h("tbody", {}, ...rows.filter(Boolean))));
 
+// the times and percents of a sentence, large; "Uhr" stays on the line of its time
+export const loud = (text) =>
+  text.replace(/(\d\d:\d\d) /g, "$1\u00a0").split(/(\d\d:\d\d|\d+ %)/).map((part, i) => (i % 2 ? h("b", {}, part) : part));
+
 // -- the API -----------------------------------------------------------------------------
 class LoggedOut extends Error {}
 class Refusal extends Error {
@@ -279,6 +283,8 @@ let touched = 0;
 // an open list or clock would close when the page is drawn
 const isBusy = () => main.contains(document.activeElement) && document.activeElement.matches("input, select") && Date.now() - touched < 60000;
 main.addEventListener("focusin", () => (touched = Date.now()));
+let pressed; // the card of what was clicked last
+main.addEventListener("click", ({ target }) => (pressed = target.closest("section")?.getAttribute("aria-labelledby")), true);
 main.addEventListener("input", ({ target }) => {
   touched = Date.now();
   if (target.dataset.of) typed[target.id] = { value: target.value, of: target.dataset.of };
@@ -356,13 +362,15 @@ function switchLanguage() {
 // a name for it, and for a minute it can be taken back.
 export async function change(work, done, { undo = false } = {}) {
   const press = undo && `page-${[...crypto.getRandomValues(new Uint8Array(12))].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
-  const isMine = sameVisit();
+  const isMine = sameVisit(), from = pressed;
   try {
     await work(press);
     if (!isMine()) return;
     if (press && view() !== "wall") say([done ?? t("noted"), " ", h("button", { id: "undo", onclick: () => change(() => api("POST", `undo/${press}`), t("undone")) }, t("undo"))], 60);
     else say(done ?? "");
     await load({ redraw: true });
+    // its card may have moved up or down: it stays in sight
+    if (from) main.querySelector(`[aria-labelledby="${from}"]`)?.scrollIntoView({ block: "nearest" });
   } catch (error) {
     if (error instanceof LoggedOut) key ? isOver() : ask(() => change(work, done, { undo }));
     else if (error instanceof TypeError || error.name === "TimeoutError") await load();
@@ -415,15 +423,17 @@ function logOut() {
 
 // -- today -------------------------------------------------------------------------------
 function today() {
+  // what somebody has to do comes first, then what is under way
+  const rank = (d) => (isMyTurn(d) ? 0 : isLive(d.need) || d.queue.length ? 1 : 2);
   return [
     isHouse() && problem(),
-    state.devices.length > 0 && h("p.quiet", {}, t("switches_nothing")),
     state.devices.length
-      ? h("div.cards", {}, ...state.devices.map(card))
+      ? h("div.cards", {}, ...state.devices.toSorted((a, b) => rank(a) - rank(b)).map(card))
       : h("section.card", {}, h("h2", {}, t("no_machines")),
         isHouse() && h("p", {}, t("first_load")),
         isHouse() && h("button.main", { onclick: addMachine }, t("add_first"))),
     state.devices.length > 0 && differentToday(),
+    state.devices.length > 0 && h("p.quiet", {}, t("switches_nothing")),
   ];
 }
 
@@ -488,6 +498,16 @@ function question({ id, asks }) {
 const onTrial = ({ id, version, on_trial: is, definition: { on_trial: _, ...definition } }) => is && isHouse() && h("div", {}, h("p", {}, t("on_trial")),
   h("div.row", {}, h("button", { id: `${id}-keep`, onclick: () => change(() => api("PUT", `devices/${id}`, definition, { headers: { "If-Match": version } }), t("saved")) }, t("keep_it"))));
 
+// whether somebody has something to do at this machine now; an old picture never says so
+function isMyTurn({ need, to_empty: full, watch_only: isWatched }) {
+  if (gone) return false;
+  if (full || isWatched || !need) return Boolean(full);
+  if (need.state === "set") return isDue(need.start_at);
+  if (need.state !== "open") return need.state === "missed" || isGuess(need);
+  const timer = need.to_set && (need.to_set.how === "clock" || need.to_set.minutes !== null);
+  return need.just_turned || (!need.waits_for && Boolean(need.phase === "now" || timer || (need.start_at && isDue(need.start_at))));
+}
+
 function card(device) {
   const need = device.need;
   const live = isLive(need);
@@ -546,7 +566,7 @@ function card(device) {
     const main = isInside ? "" : ".main"; // no answer stands out while flexd asks
     // the next one is in the machine, and this one goes on
     const next = [need, ...device.queue].find((n) => ["open", "queued"].includes(n?.state));
-    lines.push(h("p", {}, h("strong", {}, isInside ? doubt[0] : `${isDone(full, device.definition.type)} ${t("take_out")}`)),
+    lines.push(h("p.big", {}, loud(isInside ? doubt[0] : `${isDone(full, device.definition.type)} ${t("take_out")}`)),
       h("div.row", {},
         full.then && next && moved("moved_and_next", main, post(next.id, "loaded", { source: "page", moved_over: true })),
         full.then && moved("moved_over", next ? "" : main, post(full.then, "running", { source: "page" })),
@@ -576,12 +596,12 @@ function card(device) {
       const soon = !gone && (need.phase === "now" || (at && isDue(at)));
       const next = state.devices.find((d) => d.need?.after === need.id && isLive(d.need));
       lines.push(
-        at ? h("p.big", {}, need.programs.length ? t("best_program", called(need.program), soon ? t("now") : when(at))
-          : soon ? t("best_now") : `${t("best_start")} ${when(at)}`) : h("p.big", {}, t(need.phase === "planning" ? "looking" : "no_time")),
+        at ? h("p.big", {}, loud(need.programs.length ? t("best_program", called(need.program), soon ? t("now") : when(at))
+          : soon ? t("best_now") : `${t("best_start")} ${when(at)}`)) : h("p.big", {}, t(need.phase === "planning" ? "looking" : "no_time")),
         ...need.programs.slice(at ? 1 : 0).map((p) => h("p.quiet", {}, alternative(p))),
         at && !gone && (need.to_set ? h("p", {}, atMachine(need.to_set)) : !soon && h("p", {}, t("delay", span(minutesTo(at))))),
         at && gone && h("p", {}, t("old_suggestion", when(state.now))),
-        at && h("p", {}, ending({ ...need, ready_at: bestEnd }), isHouse() && need.waiting_saves ? `. ${t("waiting_saves", money(need.waiting_saves))}` : ""),
+        at && h("p", {}, loud(ending({ ...need, ready_at: bestEnd })), isHouse() && need.waiting_saves ? `. ${t("waiting_saves", money(need.waiting_saves))}` : ""),
         !at && reason(need),
         latest && h("p.quiet", {}, `${need.programs.length ? t("latest_of", called(need.program), when(latest)) : t("latest_start", when(latest))} (${distance(latest)})`,
           need.ready_by && `, ${t("to_be_ready", when(need.ready_by))}`, next && need.latest_for_next && `, ${t("latest_chain", nameOf(next.id))}`),
@@ -590,7 +610,7 @@ function card(device) {
       );
     } else if (need.state === "set") {
       lines.push(
-        h("p.big", {}, t("starts", when(need.start_at))),
+        h("p.big", {}, loud(t("starts", when(need.start_at)))),
         // whoever has set the time has set the machine
         h("p", {}, need.execution_unknown ? t("probably") : need.take && need.to_set && !gone ? atMachine(need.to_set) : distance(need.start_at)),
         need.better_now && h("p", {}, h("strong", {}, t("better_now"))),
@@ -609,7 +629,7 @@ function card(device) {
   } else if (device.watch_only) {
     lines.push(h("p", {}, need?.ended_at ? need.state === "done" ? t("was_ready", when(need.ended_at)) : ending({ ready_at: need.ended_at, is_typical: true }) : t("watching")));
   } else {
-    if (doubt && !isInside) lines.push(h("p", {}, h("strong", {}, doubt[0])), h("div.row", {}, button("yes_finished", "", report("done")), doubt[1]));
+    if (doubt && !isInside) lines.push(h("p.big", {}, loud(doubt[0])), h("div.row", {}, button("yes_finished", "", report("done")), doubt[1]));
     const [program, loaded, fields] = form(false), isMissed = need?.state === "missed";
     lines.push(
       (doubt || full) && h("h3", {}, t("next_load")),
@@ -637,7 +657,7 @@ function card(device) {
       fields, h("div.row", {}, button("add_load", ".main", () => add()))));
   }
   if (live && !device.watch_only) lines.push(apart(need.state === "running" ? "wrong_report" : "cancel_load"));
-  return h("section.card", { "aria-labelledby": id("name") },
+  return h(isMyTurn(device) ? "section.card.due" : "section.card", { "aria-labelledby": id("name") },
     h("div.head", {}, h("h2", { id: id("name") }, nameOf(device.id), need?.load && live ? `: ${need.load}` : ""),
       h("span.tag", {}, t(need?.state ?? "none"))), ...lines);
 }
@@ -677,7 +697,7 @@ function running(need, asks) {
   const { program } = need.requirement;
   const sofar = -minutesTo(start), whole = end && need.requirement.duration_min;
   return [
-    h("p.big", {}, ending(need)),
+    h("p.big", {}, loud(ending(need))),
     end && h("progress", { max: whole, value: Math.min(sofar, whole), "aria-label": t("so_far") }),
     h("p", {}, t("runs_since", when(start)), ", ", end ? t("of_minutes", span(sofar), span(whole)) : span(sofar)),
     seen && seen !== "unknown" && !isAsked && h("p", {}, t("seems", called(program))),
@@ -752,7 +772,7 @@ const reason = (need) =>
 const ready = (need) =>
   need.misses_ready_by
     ? h("p.bad", {}, t("late", when(need.latest_end ?? need.ready_at), when(need.ready_by)))
-    : need.state === "set" && h("p.quiet", {}, ending(need));
+    : need.state === "set" && h("p", {}, loud(ending(need)));
 
 // -- the next 24 hours -------------------------------------------------------------------
 const SVG = "http://www.w3.org/2000/svg";
@@ -802,21 +822,25 @@ function timeline() {
     return [h("div.name", {}, loadName(row)), track];
   });
   const hour = (at) => local.format(at);
+  const values = price.map((p) => p.value);
+  const low = Math.min(...values), high = Math.max(...values);
   const hourly = byHour();
   const flows = flowTable(hourly, hour);
   const asTable = h("details", { id: "as-table" }, h("summary", {}, t("as_table")),
     table(["what", "when", "power"], rows.flatMap((row) => row.blocks.map((b) =>
       h("tr", {}, h("td", {}, loadName(row)), h("td", {}, lasting(row, b)), h("td", {}, power(b.mean_w)))))),
     flows && h("div.hourly", {}, table(...flows)));
-  return h("section.card", {},
-    !rows.length && !price.length && h("p", {}, t("no_plan")),
-    h(isMore() ? "div.timeline.more" : "div.timeline", {}, ...tracks, ...flowTracks(hourly, place, hour), ...prices(price, place), h("div.name", {}), hours), asTable);
+  const chart = h(isMore() ? "div.timeline.more" : "div.timeline", {},
+    ...prices(price, place, low, high), ...tracks, ...flowTracks(hourly, place, hour), h("div.name", {}), hours);
+  if (high > low) {
+    const shades = price.map((p) => `color-mix(in srgb, var(--ink) ${(12 * (p.value - low)) / (high - low)}%, transparent) ${place(p.start)}% ${place(p.end)}%`);
+    chart.style.setProperty("--prices", `linear-gradient(90deg, ${shades})`);
+  }
+  return h("section.card", {}, !rows.length && !price.length && h("p", {}, t("no_plan")), chart, asTable);
 }
 
-function prices(price, place) {
+function prices(price, place, low, high) {
   if (!price.length) return [];
-  const values = price.map((p) => p.value);
-  const low = Math.min(...values), high = Math.max(...values);
   const y = (v) => (high === low ? 50 : 92 - (84 * (v - low)) / (high - low));
   const line = `M${steps(price, place, y).slice(1)}`;
   return [
