@@ -38,16 +38,10 @@
   }
 }
 /* your turn: the same yellow and the same dark ink in both schemes. A card shows it on its
-   name and its first sentence, the wall on the whole task. */
-.due > .head, .due > .head + p, body.wall .due {
+   name and on the sentence that says what to do, the wall on the whole task. */
+.due > .head, .due > .turn, body.wall .due {
   --ink: #15181b;
   --quiet-ink: #43400f;
-  --line: #b4911a;
-  --surface: #fff;
-  --button: #15181b;
-  --on-button: #fff;
-  --planned: #15181b;
-  --bad: #8c1d17;
   background: var(--due);
   color: var(--ink);
 }
@@ -77,10 +71,9 @@ p { margin: .3rem 0; }
 .row + .cards, form + .cards { margin-top: 1.5rem; }
 .cards { display: grid; gap: 1.5rem var(--pad); align-items: start; grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr)); }
 .card { border-top: var(--rule) solid var(--ink); padding: .75rem var(--pad) var(--pad); min-width: 0; scroll-margin-top: 4rem; }
-.due > .head, .due > .head + p { margin: 0 calc(-1 * var(--pad)); padding: .25rem var(--pad) .75rem; }
+.due > .head, .due > .turn { margin: 0 calc(-1 * var(--pad)); padding: .25rem var(--pad) .75rem; }
 .due > .head { margin-top: -.75rem; padding: .75rem var(--pad) .25rem; }
-.card + .card, .card + .row { margin-top: var(--pad); }
-.cards > .card { margin-top: 0; }
+:not(.cards) > .card + .card { margin-top: var(--pad); }
 .card[role=alert] { border-color: var(--bad); margin-bottom: var(--pad); }
 /* on a phone a row goes from edge to edge */
 @media (max-width: 40rem) {
@@ -90,7 +83,7 @@ p { margin: .3rem 0; }
 .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--gap); margin-bottom: var(--gap); }
 .tag { font-size: var(--small); color: var(--quiet-ink); white-space: nowrap; }
 .big { font-size: var(--big); font-weight: 600; line-height: 1.25; }
-.big b { font-size: var(--figure); line-height: 1.1; letter-spacing: -.02em; white-space: nowrap; }
+.big b, body.wall b { font-size: var(--figure); line-height: 1.1; letter-spacing: -.02em; white-space: nowrap; }
 .quiet { color: var(--quiet-ink); font-size: var(--small); }
 .bad { color: var(--bad); font-weight: 700; }
 .row { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: end; margin-top: .75rem; }
@@ -107,7 +100,6 @@ button.main { background: var(--button); border-color: var(--button); color: var
 .apart { margin-top: var(--pad); justify-content: flex-end; }
 .card .apart > button { flex: 0 1 auto; padding-inline: var(--gap); border: 0; text-decoration: underline; color: var(--quiet-ink); }
 input[type=checkbox] { min-height: 0; width: 1.3rem; height: 1.3rem; accent-color: var(--button); }
-input[type=number] { width: 7rem; }
 label { display: inline-flex; flex-direction: column; justify-content: end; gap: .15rem; font-size: var(--small); max-width: 100%; }
 label > :is(select, input:not([type=checkbox])) { width: 100%; }
 label.check { flex-direction: row; justify-content: start; align-items: center; gap: var(--gap); margin-top: var(--gap); font-size: 1rem; }
@@ -136,7 +128,7 @@ th, td { text-align: left; vertical-align: top; padding: var(--gap) .8rem var(--
 .track svg path { fill: none; stroke: var(--ink); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .track.hours { min-height: 1.5rem; color: var(--quiet-ink); background: none; }
 .track.hours span { position: absolute; border-left: 1px solid var(--line); padding-left: .2rem; }
-.block { position: absolute; top: .4rem; height: 1.2rem; min-width: 3px; border-radius: 2px; background: var(--planned); }
+.block { position: absolute; top: .4rem; height: 1.2rem; min-width: 3px; border-radius: var(--radius); background: var(--planned); }
 .block.fixed { background: var(--fixed); }
 /* it runs, and nobody knows until when */
 .block.open { background: linear-gradient(90deg, var(--planned), transparent); }
@@ -166,7 +158,6 @@ body.wall { font-size: clamp(1.4rem, 3.2vw, 2.6rem); }
 body.wall header { font-size: 1rem; }
 body.wall main { max-width: none; }
 body.wall h1 { font-size: 1.5em; margin: 0; }
-body.wall b { font-size: var(--figure); line-height: 1.1; white-space: nowrap; }
 .nothing { margin-top: 15vh; font-size: 1.6em; font-weight: 600; }
 .running { list-style: none; padding: 0; color: var(--quiet-ink); }
 body.wall .running b { font-size: 1.3em; }

@@ -336,7 +336,6 @@ export function draw(always = true) {
   );
   document.getElementById("corner").replaceChildren(
     ...(stored("flexd-token") && !key ? [h("button", { id: "log-out", onclick: logOut }, t("log_out"))] : []),
-    " ",
     h("button", { id: "language", lang: language === "de" ? "en" : "de", onclick: switchLanguage }, t("other_language")),
   );
   main.replaceChildren(...VIEWS[view()]().filter(Boolean));
@@ -424,11 +423,12 @@ function logOut() {
 // -- today -------------------------------------------------------------------------------
 function today() {
   // what somebody has to do comes first, then what is under way
-  const rank = (d) => (isMyTurn(d) ? 0 : isLive(d.need) || d.queue.length ? 1 : 2);
+  const rank = ([device, node]) => (node.classList.contains("due") ? 0 : isLive(device.need) || device.queue.length ? 1 : 2);
+  const cards = state.devices.map((device) => [device, card(device)]).toSorted((a, b) => rank(a) - rank(b));
   return [
     isHouse() && problem(),
     state.devices.length
-      ? h("div.cards", {}, ...state.devices.toSorted((a, b) => rank(a) - rank(b)).map(card))
+      ? h("div.cards", {}, ...cards.map(([, node]) => node))
       : h("section.card", {}, h("h2", {}, t("no_machines")),
         isHouse() && h("p", {}, t("first_load")),
         isHouse() && h("button.main", { onclick: addMachine }, t("add_first"))),
@@ -498,16 +498,6 @@ function question({ id, asks }) {
 const onTrial = ({ id, version, on_trial: is, definition: { on_trial: _, ...definition } }) => is && isHouse() && h("div", {}, h("p", {}, t("on_trial")),
   h("div.row", {}, h("button", { id: `${id}-keep`, onclick: () => change(() => api("PUT", `devices/${id}`, definition, { headers: { "If-Match": version } }), t("saved")) }, t("keep_it"))));
 
-// whether somebody has something to do at this machine now; an old picture never says so
-function isMyTurn({ need, to_empty: full, watch_only: isWatched }) {
-  if (gone) return false;
-  if (full || isWatched || !need) return Boolean(full);
-  if (need.state === "set") return isDue(need.start_at);
-  if (need.state !== "open") return need.state === "missed" || isGuess(need);
-  const timer = need.to_set && (need.to_set.how === "clock" || need.to_set.minutes !== null);
-  return need.just_turned || (!need.waits_for && Boolean(need.phase === "now" || timer || (need.start_at && isDue(need.start_at))));
-}
-
 function card(device) {
   const need = device.need;
   const live = isLive(need);
@@ -523,6 +513,16 @@ function card(device) {
   // nothing that ends a run stands beside something that is pressed every day
   const apart = (part) => h("div.row.apart", {}, button(part, "", report("cancel")));
   const lines = [];
+  // The sentence that says what somebody has to do here now: it and the name stand on
+  // yellow, and the card comes first. An old picture never says so.
+  let isMyTurn = false;
+  const turn = (sentence, isNow = true) => {
+    if (isNow && !gone) {
+      isMyTurn = true;
+      sentence.classList.add("turn");
+    }
+    return sentence;
+  };
   // what is loaded, or will be; `another`: into a machine that somebody else needs first
   const form = (another) => {
     const part = (name) => id(another ? `next-${name}` : name);
@@ -566,7 +566,7 @@ function card(device) {
     const main = isInside ? "" : ".main"; // no answer stands out while flexd asks
     // the next one is in the machine, and this one goes on
     const next = [need, ...device.queue].find((n) => ["open", "queued"].includes(n?.state));
-    lines.push(h("p.big", {}, loud(isInside ? doubt[0] : `${isDone(full, device.definition.type)} ${t("take_out")}`)),
+    lines.push(turn(h("p.big", {}, loud(isInside ? doubt[0] : `${isDone(full, device.definition.type)} ${t("take_out")}`))),
       h("div.row", {},
         full.then && next && moved("moved_and_next", main, post(next.id, "loaded", { source: "page", moved_over: true })),
         full.then && moved("moved_over", next ? "" : main, post(full.then, "running", { source: "page" })),
@@ -595,9 +595,12 @@ function card(device) {
       const latest = (need.programs[0] ?? need).latest_start; // of the program shown
       const soon = !gone && (need.phase === "now" || (at && isDue(at)));
       const next = state.devices.find((d) => d.need?.after === need.id && isLive(d.need));
+      // its own timer can be set now
+      const isToSet = at && need.to_set && (need.to_set.how === "clock" || need.to_set.minutes !== null);
       lines.push(
-        at ? h("p.big", {}, loud(need.programs.length ? t("best_program", called(need.program), soon ? t("now") : when(at))
-          : soon ? t("best_now") : `${t("best_start")} ${when(at)}`)) : h("p.big", {}, t(need.phase === "planning" ? "looking" : "no_time")),
+        at ? turn(h("p.big", {}, loud(need.programs.length ? t("best_program", called(need.program), soon ? t("now") : when(at))
+          : soon ? t("best_now") : `${t("best_start")} ${when(at)}`)), need.just_turned || (!need.waits_for && Boolean(soon || isToSet)))
+          : h("p.big", {}, t(need.phase === "planning" ? "looking" : "no_time")),
         ...need.programs.slice(at ? 1 : 0).map((p) => h("p.quiet", {}, alternative(p))),
         at && !gone && (need.to_set ? h("p", {}, atMachine(need.to_set)) : !soon && h("p", {}, t("delay", span(minutesTo(at))))),
         at && gone && h("p", {}, t("old_suggestion", when(state.now))),
@@ -610,7 +613,7 @@ function card(device) {
       );
     } else if (need.state === "set") {
       lines.push(
-        h("p.big", {}, loud(t("starts", when(need.start_at)))),
+        turn(h("p.big", {}, loud(t("starts", when(need.start_at)))), isDue(need.start_at) && !need.waits_for),
         // whoever has set the time has set the machine
         h("p", {}, need.execution_unknown ? t("probably") : need.take && need.to_set && !gone ? atMachine(need.to_set) : distance(need.start_at)),
         need.better_now && h("p", {}, h("strong", {}, t("better_now"))),
@@ -629,11 +632,11 @@ function card(device) {
   } else if (device.watch_only) {
     lines.push(h("p", {}, need?.ended_at ? need.state === "done" ? t("was_ready", when(need.ended_at)) : ending({ ready_at: need.ended_at, is_typical: true }) : t("watching")));
   } else {
-    if (doubt && !isInside) lines.push(h("p.big", {}, loud(doubt[0])), h("div.row", {}, button("yes_finished", "", report("done")), doubt[1]));
+    if (doubt && !isInside) lines.push(turn(h("p.big", {}, loud(doubt[0]))), h("div.row", {}, button("yes_finished", "", report("done")), doubt[1]));
     const [program, loaded, fields] = form(false), isMissed = need?.state === "missed";
     lines.push(
       (doubt || full) && h("h3", {}, t("next_load")),
-      need?.state === "missed" && h("p", {}, t("missed_text", when(need.ready_by), when(need.latest_start), called(need.program))),
+      isMissed && turn(h("p", {}, t("missed_text", when(need.ready_by), when(need.latest_start), called(need.program)))),
       need?.programs.length > 0 && h("div.row", {}, h("span", {}, t("still_fits")), ...need.programs.map((p) =>
         h("button", { id: id(`with-${p.program}`),
           onclick: () => announce({ program: p.program, ready_by: need.ready_by, not_before: need.not_before, after: need.after }) },
@@ -657,7 +660,7 @@ function card(device) {
       fields, h("div.row", {}, button("add_load", ".main", () => add()))));
   }
   if (live && !device.watch_only) lines.push(apart(need.state === "running" ? "wrong_report" : "cancel_load"));
-  return h(isMyTurn(device) ? "section.card.due" : "section.card", { "aria-labelledby": id("name") },
+  return h(isMyTurn ? "section.card.due" : "section.card", { "aria-labelledby": id("name") },
     h("div.head", {}, h("h2", { id: id("name") }, nameOf(device.id), need?.load && live ? `: ${need.load}` : ""),
       h("span.tag", {}, t(need?.state ?? "none"))), ...lines);
 }

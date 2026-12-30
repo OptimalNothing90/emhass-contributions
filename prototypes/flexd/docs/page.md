@@ -20,6 +20,10 @@ Opened without a link, the page is the house. [Make a link](#a-link-for-each-vie
 
 ![Today: a card for each machine](images/page-today.png)
 
+Where it is **your turn** the name stands on yellow, and that machine comes first: something to take out, a timer to
+set or a start that is due, a question of flexd, a load that is too late. Then come the machines with a time or running,
+and last those with nothing to do. Times are the large figures.
+
 1. Load the machine and press **Loaded, I choose the time**. The program and the time by which it has to be ready can be changed
    first.
    With **flexd chooses the program** it picks that as well, among those that suit a full load, and says it first: "Best: classic
@@ -70,7 +74,8 @@ A machine without a name of its own is called what it is: "Dishwasher".
 ![House: the cars, the house now and the next 24 hours](images/page-house.png)
 
 Here are other needs such as a pump, and the next 24 hours: machines, cars and needs in blue, the loads that
-EMHASS plans by itself in grey, and the price. "As a table" has the same as text.
+EMHASS plans by itself in grey, and the price on top. The dearer an hour, the darker it is behind all of them.
+"As a table" has the same as text.
 
 A house with a car, sun or a battery has more here:
 
