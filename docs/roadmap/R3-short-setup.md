@@ -27,7 +27,7 @@ flexd is: a planning proxy in front of EMHASS, through which evcc's car and the 
   a dishwasher was loaded the next plan had one more column and a start for it. The network block: `401` without flexd's token, `200`
   with it, and EMHASS's token alone at `/emhass/`. The evcc view and `/optimize/charge-schedule` answer to `evcc:<token>`; no evcc asked.
 - **Found on the way:** the guide sent people to `http://localhost:5000/`, which answers `401` with a line about a Bearer header.
-  A browser signs in at `/login`. The quickstart on `main` still has the old link until this is merged.
+  A browser signs in at `/login`.
 - **Introduction**: README, the root README, the image's and the package's description, the four drafts. Out of date and corrected:
   "No house has run it yet" (`one-address.md`), "Tried in simulation only" (`evcc.md`), the table of what was tried. It says what C3
   says: one house since 2026-12-30, the fallback tried once, no machine waiting in its live plan yet, no car steered.
@@ -42,5 +42,6 @@ flexd is: a planning proxy in front of EMHASS, through which evcc's car and the 
   itself. Before a release is the natural moment; a `dependabot.yml` for this folder would open the pull request instead.
 - **Workflow**: actions pinned to commits, the emulator image to a digest. `build` runs beside `tests`, and only `publish` may
   write packages; it runs no code of this repository. The images go from one job to the next as an artifact kept one day.
+  Dry run (52720544850): 7 minutes where the runs before took 11, sign-in and upload skipped.
 - **Files and image of one version**: step 1 of the quickstart takes the files from the newest tag `flexd-v*`, found with one
   line, so nothing is edited per release. Between a tag and its image the files are the newer ones.

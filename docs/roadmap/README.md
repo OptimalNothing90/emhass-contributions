@@ -61,7 +61,7 @@ person), `parked`, `done`.
 | [R2](R2-ready-to-publish.md) | Ready to publish: image, front door, texts | this | Q2 | post | gate (code on main 2026-12-30, `32d071b`; the owner publishes, [steps](R2-ready-to-publish.md#for-the-owner-how-to-publish)) |
 | [Q3](Q3-running-for-months.md) | Running for months (0.9.1) | this | B3, E5 | none | done (2026-12-30, `393d3dd`) |
 | [Q4](Q4-easier-to-read.md) | `devices.py`, easier to read (0.9.3) | this | Q3 | none | done (2026-12-30, `b3c7312`) |
-| [R3](R3-short-setup.md) | A short setup, and flexd as a planning proxy | this | R2 | post | active (2026-12-30, `docs/r3-short-setup`; merges before 0.10.0) |
+| [R3](R3-short-setup.md) | A short setup, and flexd as a planning proxy | this | R2 | post | done (2026-12-30, `31b51c0`; the posts are drafts) |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 C1 to C3 follow one aim, set by the owner on 2026-12-26: flexd receives and recommends, it is easy to use from Home Assistant and Loxone, and in the end one plan covers the whole house.
