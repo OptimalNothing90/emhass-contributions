@@ -83,6 +83,7 @@ place, a full disk, a solve still under way, a step that ends meanwhile. Suite, 
 - flexd was stopped for one call. The automation asked EMHASS itself, the house had its plan two seconds later, and the next call went through flexd again.
 - The automation changed one address and got a fallback. Publishing and reading the plan still go to EMHASS directly.
 
-Not seen yet in that house: a machine that waits while the live EMHASS plans, and a car.
+On 2027-01-01 the first machine stood in that house's live plan: a dryer, recognised from its power meter while it ran, as one more load behind the house's own two. By then 0.10.0 had answered about
+230 calls in two and a half days, and the automation had not needed its fallback once. Not seen yet: a machine that waits for its time in the live plan, and a car.
 
 **Known and left**: numbers sent as text (`"48"`) are read by EMHASS and not by flexd. A request that has to wait until the next step has begun is sent on once, as it came, with lists that begin a step too early.
