@@ -63,6 +63,8 @@ person), `parked`, `done`.
 | [Q4](Q4-easier-to-read.md) | `devices.py`, easier to read (0.9.3) | this | Q3 | none | done (2026-12-30, `b3c7312`) |
 | [R3](R3-short-setup.md) | A short setup, and flexd as a planning proxy | this | R2 | post | done (2026-12-30, `31b51c0`; the posts are drafts) |
 | [S2](S2-limits-at-the-doors.md) | Limits at the doors (0.10.0) | this | Q4 | none | done (2026-12-30, `c0e918b`) |
+| [R4](R4-what-the-first-reader-found.md) | What the first reader from outside found (0.10.1) | this | S2 | post | ready |
+| [C5](C5-house-values-one-by-one.md) | What the plan says for the house now, value by value, for Loxone too | this | S2 | owner | gate (the owner starts it) |
 | [E3](E3-evcc-planner-tariff.md) | Hand the plan to evcc as a planner tariff | this | E2 said no | owner | parked (E2 said yes) |
 
 C1 to C3 follow one aim, set by the owner on 2026-12-26: flexd receives and recommends, it is easy to use from Home Assistant and Loxone, and in the end one plan covers the whole house.
