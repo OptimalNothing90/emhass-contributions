@@ -198,6 +198,11 @@ NOTES = {
         "sizes, numbers and words; a demand that cannot be met no longer costs the house its "
         "plan; evcc's name and link only from the evcc somebody has named. For flexd 0.10.0."
     ),
+    "R4": (
+        "What the first reader from outside found: flexd takes method_ts_round from the "
+        "request, an automation has its answer in a bounded time, and the guide says what to do "
+        "when none comes and who brings the car. For flexd 0.10.1."
+    ),
 }
 
 

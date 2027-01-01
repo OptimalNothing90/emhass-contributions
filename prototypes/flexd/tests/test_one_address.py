@@ -4,16 +4,18 @@ plan and its sensors, and the machines are in the same plan."""
 import asyncio
 import copy
 import json
+import time
 from datetime import timedelta
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from flexd.aggregator import grid_anchor
 from flexd.caller import Caller, understood
 from flexd.runtime_params import StaleInputs
 from flexd.scheduler import NOT_ASKED
-from tests.house import ECO, SEVEN, House, device, forecasts
+from tests.house import ECO, SEVEN, House, device, forecasts, served
 
 TOKEN = {"Authorization": "Bearer the-token-of-emhass"}
 SAVED = {
@@ -147,6 +149,7 @@ def test_the_house_gets_its_plan_when_the_machines_have_none(tmp_path):
     [
         ({"heat_topology": {"loads": []} | {"x": 1}}, "heat_topology"),
         ({"optimization_time_step": 5}, "steps of 5 min"),
+        ({"method_ts_round": "up"}, "none of nearest, first, last"),
         ({"first_time_step_effective_time": 0.1}, "first step"),
         ({"number_of_deferrable_loads": "two"}, "no whole number"),
         ({"number_of_deferrable_loads": 100_000_000}, "from 0 to 100"),
@@ -461,3 +464,79 @@ def test_a_caller_nobody_has_configured_for(tmp_path):
     caller.called({}, None, SEVEN, SEVEN)
     with pytest.raises(StaleInputs, match="how it is configured"):
         caller.inputs(SEVEN)
+
+
+# -- what the first reader from outside asked (R4) ----------------------------------------
+
+
+@pytest.mark.parametrize("rule", ["first", "last"])
+def test_the_rounding_of_the_request_counts(tmp_path, rule):
+    """EMHASS has saved `nearest`; its plan begins where the request says."""
+    house, emhass, web = the_house(tmp_path)
+    house.now += timedelta(minutes=10 if rule == "first" else 5)
+    house.solver.anchor = lambda: grid_anchor(house.now, 15, rule)
+    house.announce("washer")
+    lists = forecasts(house.solver.anchor())
+    body = request(house, **lists, method_ts_round=rule)
+    assert ask(web, body).status_code == 200
+    assert house.scheduler.last_reason is None and emhass.asked_verbatim() == []
+    assert emhass.sent[-1]["method_ts_round"] == rule
+    assert house.view_of("washer")["start_at"]
+    # something new in the same step is planned by the same rule
+    house.now += timedelta(minutes=2)
+    house.announce("washer")
+    assert house.cycle() == "ok"
+    # and a request without one goes by what EMHASS has saved
+    house.solver.anchor = house.anchor
+    assert ask(web, request(house)).status_code == 200
+    assert house.scheduler.last_reason is None and emhass.asked_verbatim() == []
+
+
+def test_the_automation_hangs_up_while_flexd_searches(tmp_path):
+    """flexd goes on, so the plan EMHASS has in the end is one it knows, and says that it is
+    there meanwhile."""
+    house, emhass, _ = the_house(tmp_path)
+    house.announce("washer")
+    dry_run = house.driver.live.dry_run
+
+    async def slowly(payload, *, timeout_s):
+        await asyncio.sleep(0.5)
+        return await dry_run(payload, timeout_s=timeout_s)
+
+    house.driver.live.dry_run = slowly
+    with served(house, cycles=False) as address:
+        with pytest.raises(httpx.ReadTimeout):
+            url = f"{address}/emhass/action/naive-mpc-optim"
+            httpx.post(url, json=request(house), headers=TOKEN, timeout=0.4)
+        assert not emhass.sent
+        assert httpx.get(f"{address}/healthz").json()["status"] == "ok"
+        for _ in range(200):
+            if house.view_of("washer")["start_at"]:
+                break
+            time.sleep(0.1)
+    assert house.view_of("washer")["start_at"] and house.scheduler.last_result == "ok"
+    assert len(emhass.sent) == 1 and emhass.asked_verbatim() == []
+
+
+@pytest.mark.parametrize("waited, has", [(0, 90), (40, 50), (80, None)])
+def test_waiting_for_a_cycle_counts(tmp_path, monkeypatch, waited, has):
+    """It comes off the time for the machines, not on top of it."""
+    house, emhass, web = the_house(tmp_path)
+    config, run, had = emhass.config, house.scheduler._run, []
+
+    async def after_a_while():
+        house.now += timedelta(seconds=waited)
+        return await config()
+
+    async def seen(*args, **how):
+        had.append(house.scheduler._has_s)
+        return await run(*args, **how)
+
+    emhass.config = after_a_while
+    monkeypatch.setattr(house.scheduler, "_run", seen)
+    assert ask(web, request(house)).status_code == 200
+    assert had == ([has] if has else [])
+    assert len(emhass.asked_verbatim()) == (not has)
+    house.scheduler.caller.called(None, None, SEVEN, house.anchor())
+    house.cycle()
+    assert had[-1] == 60  # one of flexd's own does not keep it waiting for long

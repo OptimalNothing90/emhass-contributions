@@ -9,6 +9,16 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.10.1 (2027-01-01)
+
+What the first reader from outside asked. All of it is about [one address](docs/one-address.md).
+
+- **`method_ts_round` in a request counts.** flexd went by what EMHASS has saved. When the two differ, EMHASS's plan began at another step than flexd had reckoned with, so the house had its plan and the machines never had a time.
+- **Your automation has its answer after a minute and a half at most, plus EMHASS's own time**, also when flexd is planning something else at that moment. Until now it waited for that first, in the worst case for five minutes.
+- **No answer in time is not "flexd is away".** The guide says [what to do then](docs/one-address.md#when-no-answer-comes): ask flexd's `/healthz`, and when it answers, nothing.
+- The guide says how long any automation has to wait, and to take the car out of it when evcc asks flexd.
+- The README says that EMHASS as a Home Assistant add-on stays where it is.
+
 ## 0.10.0 (2026-12-30)
 
 What flexd takes from outside has limits now, and one token is enough ([who can reach what](docs/exposure.md)).

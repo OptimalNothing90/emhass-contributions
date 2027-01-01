@@ -390,7 +390,7 @@ EMHASS `v0.18.7` or later, because flexd tries plans out with a dry run.
   names another time.
 - EMHASS plans `horizon_steps` ahead. A machine that cannot start within that time gets its suggestion later.
 - When EMHASS is down or takes too long, the last times stay as long as they are still possible.
-  `planning_budget_s` (default 300) limits one cycle, all its calculations together.
+  `planning_budget_s` (default 300) limits one cycle, all its calculations together. When [your automation asks](one-address.md), a cycle between its calls has a minute at most.
 
 A program without a profile is planned with its mean power. Its cost is an estimate, and so is what it adds
 to a power limit.

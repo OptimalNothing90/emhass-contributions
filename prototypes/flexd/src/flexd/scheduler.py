@@ -16,7 +16,7 @@ from typing import NamedTuple
 import httpx
 
 from flexd.aggregator import build_runtimeparams, grid_anchor
-from flexd.caller import Caller, Inputs
+from flexd.caller import Caller, Inputs, rounding
 from flexd.emhass_driver import NoSolution, PlanRejected
 from flexd.fixed_loads import check_complete
 from flexd.joint import NO_ANSWER, JointPlanner, Proposal, Schedule
@@ -39,9 +39,10 @@ TOGETHER_S = 0.5  # two machines announced one after the other share a solve
 NOT_ASKED = "your automation has not asked in this step yet"
 CALLER_WAITS_S = 90  # in which the house's automation gets its answer
 SHARE_WITH_MACHINES = 0.7  # the rest is for its own request, when that brings no plan
-TOO_SHORT_S = 20
+TOO_SHORT_S = 14
 LIVE_SHARE = 1 / 3  # of a cycle's time that dry runs must leave
-# for the plan a question needs, waiting for a cycle included
+# for the plan a question needs, waiting for a cycle included; also for a cycle of flexd's
+# own once the house's automation asks, because its request may have to wait for that
 QUESTION_BUDGET_S = 60.0
 
 
@@ -154,15 +155,20 @@ class Scheduler:
         self,
         body: dict | None,
         saved: dict | None,
-        first_step: datetime,
+        arrived: datetime,
         direct: Callable[[], Coroutine],
     ) -> httpx.Response:
         """For the house's automation, which waits: EMHASS's answer to its request with the
         needs of the house, else to the request alone. `saved`: how EMHASS is configured.
-        `first_step`: where its lists begin; they are wrong for any other. `direct()` sends
-        the request as it came. All of it is one turn, or EMHASS would mix up two plans."""
+        Its lists begin at the first step of a plan asked for when it `arrived`; they are
+        wrong for any other. `direct()` sends the request as it came. All of it is one turn,
+        or EMHASS would mix up two plans. flexd goes on when the automation hangs up: what
+        EMHASS has in the end is then still a plan that flexd knows."""
         async with self._cycle_lock:
             now = self._clock()
+            waited = (now - arrived) / timedelta(seconds=1)
+            self.caller.ts_round = rounding(body)
+            first_step = self.plan_begins(arrived)
             left = self._seconds_left(now, first_step)
             until = time.monotonic() + left + CALLER_WAITS_S
             is_answered = self.follows  # what EMHASS refuses is no house's automation
@@ -170,10 +176,13 @@ class Scheduler:
                 try:
                     self.caller.called(body, saved, now, first_step)
                     self._begin(now)
-                    self._has_s = min(CALLER_WAITS_S, SHARE_WITH_MACHINES * left)
-                    if left >= TOO_SHORT_S and await self._run(now, live=True) == "ok":
-                        is_answered = True
-                        return self._driver.last_answer
+                    self._has_s = min(
+                        CALLER_WAITS_S - waited, SHARE_WITH_MACHINES * left
+                    )
+                    if self._has_s >= TOO_SHORT_S:
+                        if await self._run(now, live=True) == "ok":
+                            is_answered = True
+                            return self._driver.last_answer
                 except Exception:  # no fault of flexd costs the house its plan
                     log.exception("planning for the house's automation failed")
                 answer = await direct()
@@ -211,9 +220,8 @@ class Scheduler:
             left += 5
         return left
 
-    def first_step(self) -> datetime:
-        """Of a plan that is asked for at this moment."""
-        return self.plan_begins(self._clock())
+    def now(self) -> datetime:
+        return self._clock()
 
     def waits_for_the_caller(self, now: datetime) -> bool:
         """It has not asked in this step yet, and will."""
@@ -244,7 +252,8 @@ class Scheduler:
             ):
                 await self._deliver(self.last_result, self.last_reason)
                 return NOT_ASKED
-            self._has_s = self._budget_s
+            most = QUESTION_BUDGET_S if self.follows else self._budget_s
+            self._has_s = min(self._budget_s, most)
             return await self._run(now, live)
 
     async def _run(self, now: datetime, live: bool) -> str:
@@ -342,7 +351,12 @@ class Scheduler:
 
     def plan_begins(self, now: datetime) -> datetime:
         """The first step of a plan asked for now."""
-        return grid_anchor(now, self._timestep_min, self._ts_round)
+        return grid_anchor(now, self._timestep_min, self._rounding)
+
+    @property
+    def _rounding(self) -> str:
+        """What a request says counts for more than what EMHASS has saved, as in EMHASS."""
+        return (self.caller and self.caller.ts_round) or self._ts_round
 
     def _machines_at(self, now: datetime) -> list[ProgramNeed]:
         return self._registry.snapshot(now).live
@@ -481,7 +495,7 @@ class Scheduler:
                     extra=inputs.extra,
                     timestep_min=self._timestep_min,
                     horizon_steps=inputs.steps,
-                    ts_round=self._ts_round,
+                    ts_round=self._rounding,
                     fixed_loads=inputs.loads,
                     sequences=sequences,
                     groups=groups,

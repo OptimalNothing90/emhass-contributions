@@ -37,7 +37,7 @@ def create_door(
 
     @router.api_route("/{path:path}", methods=["GET", "POST"])
     async def door(path: str, request: Request) -> Response:
-        first_step = scheduler.first_step()  # where the lists of this request begin
+        arrived = scheduler.now()
         if not PASSED_ON.fullmatch(path):
             return PlainTextResponse("flexd does not pass this on; ask EMHASS\n", 404)
         headers = {k: v for k, v in request.headers.items() if k in KEPT}
@@ -70,7 +70,7 @@ def create_door(
             if allowed.status_code != 200 or body.strip() and not is_json:
                 return _as_it_is(await direct())  # and EMHASS says what is wrong
             asked, saved = _request(body), await driver.config()
-            return _as_it_is(await scheduler.run_for(asked, saved, first_step, direct))
+            return _as_it_is(await scheduler.run_for(asked, saved, arrived, direct))
         except httpx.HTTPError as exc:
             text = f"flexd cannot reach EMHASS ({type(exc).__name__})\n"
             return PlainTextResponse(text, 502)

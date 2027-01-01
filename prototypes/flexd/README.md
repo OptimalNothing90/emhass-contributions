@@ -44,7 +44,7 @@ For real recommendations a machine with a timer is enough to act on a suggestion
 
 | What you have | What it takes |
 |---|---|
-| EMHASS, asked for plans by an automation of yours | Only one may ask, because EMHASS keeps only the last plan. So your automation [asks through flexd](docs/one-address.md): it changes one address. Do that before you add a machine. |
+| EMHASS, asked for plans by an automation of yours | Only one may ask, because EMHASS keeps only the last plan. So your automation [asks through flexd](docs/one-address.md): it changes one address. Do that before you add a machine. EMHASS as a Home Assistant add-on stays where it is, and flexd runs [beside it](docs/clients/home-assistant.md#where-flexd-runs). |
 | Home Assistant without EMHASS | Sensors for solar power and consumption, your prices, and a computer with Docker for flexd ([add-on?](docs/clients/home-assistant.md#where-flexd-runs)). EMHASS runs there too, or as Home Assistant add-on. The [quickstart](docs/quickstart.md) sets up both with one Compose file. MQTT is optional. |
 | Unraid | [One container from the image](docs/unraid.md). |
 | Loxone without Home Assistant | You still need EMHASS and [forecasts](docs/forecasts.md). The [files for Loxone Config](docs/clients/loxone.md#the-shortest-way) connect machines. |

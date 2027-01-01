@@ -19,8 +19,10 @@ Not seen in that house yet: a machine that waits while the live EMHASS plans, an
   Check **Is it working?** for connection and token errors. Keep the house empty in flexd until the first call arrives.
 - `runtime_params_provider`, `fixed_loads` and `extra_runtime_params` are not set in `flexd.yaml`. They are for a house in which flexd does the asking; then this address answers `409`.
 - Your automation asks `naive-mpc-optim`, at least every two steps (`optimization_time_step`). `dayahead-optim` goes on to EMHASS as it is, without the machines.
-- It waits long enough. When a machine has no time yet, flexd tries some starts first, for a minute and a half at most. When that brings no plan, EMHASS's own time for your request comes on top. In Home Assistant take
-  `timeout: 180` at the `rest_command`.
+- **It waits 180 seconds for the answer**, whatever it is written in. When a machine has no time yet, flexd tries some starts first. After a minute and a half at most it stops and sends your request as it came; what EMHASS needs for that comes on top.
+  180 seconds are enough for an EMHASS that needs up to a minute for a plan, 120 seconds as a rule for one that needs less than half a minute. When it was not enough after all: [no answer in time](#when-no-answer-comes).
+- **It does not send the car when evcc asks flexd for it.** The car would be planned twice, and EMHASS would keep room for both. This is so from the moment evcc has `OPTIMIZER_URI`, also while it only watches.
+  Take the car out of your automation then: set its `operating_hours_of_each_deferrable_load` to 0, and `operating_timesteps_of_each_deferrable_load` too if you send that one. Your other loads keep their numbers. Or leave it there, and evcc without `OPTIMIZER_URI`.
 
 ## Change the address
 
@@ -54,16 +56,25 @@ rest_command:
 ## What flexd promises
 
 - **Nothing waits: nothing changes.** The request goes on as it came.
-- **Your loads keep their numbers.** flexd's come behind. `publish-data` publishes as many loads as EMHASS's settings have, so your sensors never see flexd's.
-- **What you leave out** comes from EMHASS's settings, as always.
+- **Your loads keep their numbers.** flexd's come behind. `publish-data` publishes as many loads as EMHASS's settings have, so your sensors do not see flexd's. Only if you send fewer loads than EMHASS has saved, send `number_of_deferrable_loads` with `publish-data`, too.
+- **What you leave out** comes from EMHASS's settings, as always. What you send counts for more, `method_ts_round` too: flexd takes it from each request. Send the same one with `publish-data`; EMHASS goes by its saved one there otherwise, with or without flexd.
 - **The house never goes without a plan because of a machine.** When there is no plan with the machines, or flexd cannot add to your request (`heat_topology`, a shortened first step, another step length, numbers sent as text), your request
   goes on as it came. The machines get the reason, and it stands on flexd's page. Until your next call nothing of flexd's starts by the plan before: what EMHASS has planned now does not count with it.
 - **flexd asks no longer by itself.** Between two calls it asks again only when something new is announced in the same step, because your lists begin at that step. Otherwise a machine gets its time with your next call. This
   stays so after a restart.
 
-## When flexd is away
+## When no answer comes
 
-The automation gets a connection error, as with EMHASS itself. To be safe, let it ask EMHASS directly then: the same request to the old address. The machines are missing in that plan, and nothing else.
+| What the automation sees | What it means | What to do |
+|---|---|---|
+| Connection refused, or `502` or `503` | flexd is away, or does not reach EMHASS | Ask EMHASS directly: the same request to the old address, with EMHASS's token. The machines are missing in that plan, and nothing else |
+| No answer in time, connection broken off, or `504` from a proxy | flexd is most likely still planning, or its computer is off | Ask `http://<flexd-host>:8321/healthz`; it needs no token. **It answers: do nothing.** No answer within 10 seconds: ask EMHASS directly |
+
+Why nothing: flexd finishes the plan although nobody waits for it any more, and EMHASS has it a little later. Until then the plan before is in force, and your next call is at most a step or two away.
+If you publish after each call (`publish-data`), do it a minute later or with the next call.
+
+Asking EMHASS directly while flexd still plans makes a second caller. EMHASS refuses one of the two (`429`), or the plan that comes last counts. If that is yours, flexd does not see it, and goes on naming times for machines that EMHASS has not planned.
+Your next call through flexd puts that right.
 
 ## How to go back
 

@@ -4,10 +4,12 @@ flexd needs an EMHASS it can ask, `v0.18.7` or later, and to be the only one tha
 
 ## Which EMHASS does flexd talk to
 
+**An instance that an automation of yours asks.** The easiest way: it asks through flexd, by [one changed address](one-address.md), and flexd adds the machines. Nothing of what follows is needed then. The rest of this section is for a house in which flexd does the asking.
+
 **An instance of its own.** EMHASS has no deferrable loads besides flexd's demands. Nothing to
 configure: flexd tells EMHASS how many loads there are and numbers them.
 
-**An instance that already plans loads**, such as a heat pump or hot water. Tell flexd about them,
+**An instance that already plans loads by its settings**, such as a heat pump or hot water. Tell flexd about them,
 or they drop out of the plan: flexd sends the number of loads with every request, and EMHASS then
 ignores its own.
 
@@ -44,8 +46,6 @@ extra_runtime_params:          # EMHASS's own names, one entry per fixed load
 - A `heat_topology` is not supported: EMHASS adds or replaces loads itself in that mode, flexd's
   demands included. flexd refuses one in its own inputs and switches a saved one off in its
   requests. Describe those loads with `def_load_config` instead.
-
-**Your automation keeps asking.** The easiest way: it asks through flexd, by [one changed address](one-address.md), and flexd adds the machines. The settings below are for a house in which flexd does the asking.
 
 **One caller per EMHASS instance.** EMHASS keeps one latest plan. If an automation of yours also
 calls `naive-mpc-optim`, each caller overwrites the plan of the other, and flexd may adopt a plan

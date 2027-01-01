@@ -7,8 +7,10 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 from flexd.aggregator import MAX_LOADS
+from flexd.config import Rounding
 from flexd.fixed_loads import (
     APPENDED,
     GROUPS,
@@ -34,6 +36,7 @@ NEUTRAL = {name: 0 for name in REQUIRED} | {
     **SAVED,
 }
 OLD_NAMES = {**LEGACY_NAMES, "num_def_loads": "number_of_deferrable_loads"}
+ROUNDINGS = get_args(Rounding)
 MOVES_ON = 2  # steps without a call, after which nobody asks any more
 
 
@@ -65,6 +68,12 @@ def _whole(value: object, name: str, least: int, most: int) -> int:
     return int(value)
 
 
+def rounding(body: dict | None) -> str | None:
+    """How the request wants its first step rounded; None: by EMHASS's settings."""
+    said = (body or {}).get("method_ts_round")
+    return said if said in ROUNDINGS else None
+
+
 def understood(body: dict | None, saved: dict, timestep_min: int) -> Inputs:
     """`saved`: EMHASS's own configuration, for what the request leaves out. What flexd would
     perhaps read otherwise than EMHASS it does not read: StaleInputs with the reason, and the
@@ -84,6 +93,8 @@ def understood(body: dict | None, saved: dict, timestep_min: int) -> Inputs:
         raise StaleInputs(
             f"the request is for steps of {step} min, flexd plans in {timestep_min}"
         )
+    if "method_ts_round" in given and rounding(given) is None:
+        raise StaleInputs(f"method_ts_round is none of {', '.join(ROUNDINGS)}")
     if "first_time_step_effective_time" in given:
         raise StaleInputs("the request shortens the first step; flexd plans whole ones")
 
@@ -146,6 +157,7 @@ class Caller:
         self._inputs: Inputs | None = None
         self._first_step: datetime | None = None
         self._why = "flexd has just started"
+        self.ts_round: str | None = None  # when its last request names a rounding
 
     def called(
         self, body: dict | None, saved: dict | None, now: datetime, first_step: datetime
@@ -165,7 +177,7 @@ class Caller:
         """flexd asks by itself again."""
         if self._path is not None:
             self._path.unlink(missing_ok=True)
-        self.last = self._inputs = None
+        self.last = self._inputs = self.ts_round = None
 
     def inputs(self, first_step: datetime) -> Inputs:
         """For a plan that begins there."""

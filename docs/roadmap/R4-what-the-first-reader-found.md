@@ -29,3 +29,18 @@ Also read `docs/` once as somebody with the add-on and a script of their own, an
 - The guide answers each of the four questions in the words of somebody who has not read the code.
 - The rules of "Keep it small". The existing stands pass.
 - **Gate `post`:** an answer to LesIT1 with what has changed.
+
+## Outcome (2027-01-01)
+
+1. **Timeout.** flexd does not give up when the caller hangs up, on purpose: it finishes the plan, EMHASS has it, and flexd knows it. Giving up would leave the house without the plan it asked for. What was wrong is the time: a cycle of flexd's
+   own could keep the caller waiting for up to five minutes. Now it has one minute, and what the caller has waited comes off the minute and a half for the machines. The guide gives 180 seconds for any automation and says what to do:
+   refused, or 502 or 503: ask EMHASS directly; no answer: ask flexd's `/healthz`, and when that answers, do nothing.
+2. **The car twice.** Both guides say to take it out of the automation, by hours (and time steps) of 0, or to leave evcc without `OPTIMIZER_URI`. Also while evcc only watches.
+3. **The add-on.** Half a sentence and the link in the README.
+4. **`method_ts_round`.** Taken from the request. A value EMHASS does not know is refused with the reason, and the request goes on as it came.
+
+Also found while reading: the guide for an EMHASS that exists began with the settings for a house in which flexd asks, which an automation's owner does not need; it begins with one address now. `publish-data` needs the same
+`method_ts_round` as the request, and `number_of_deferrable_loads` when it is smaller than the saved one; that is so in EMHASS, and the guide says it.
+
+**Checked** with EMHASS 0.21.0 that has `nearest` saved and a request with `last`: 0.10.0 refuses the plan and two machines have no time, 0.10.1 gives both one. A caller that hangs up after a quarter of a second and asks EMHASS directly:
+its plan is there first, flexd's with the machines comes after it and stays. Not tried: a caller whose direct request lands just after flexd's; flexd does not see that, and the guide says so.

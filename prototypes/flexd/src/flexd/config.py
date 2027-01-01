@@ -49,6 +49,8 @@ from flexd.models import ID_PATTERN, MAX_POWER_W, Text
 from flexd.needs import Program
 from flexd.words import Language
 
+Rounding = Literal["nearest", "first", "last"]  # as EMHASS names them
+
 log = logging.getLogger(__name__)
 
 MIN_TOKEN_CHARS = 16  # as EMHASS asks for its own
@@ -370,7 +372,7 @@ class FlexdConfig(BaseModel):
     timestep_min: int | None = setting(
         None, "Length of a step, `optimization_time_step` in EMHASS", "min", gt=0
     )
-    ts_round: Literal["nearest", "first", "last"] | None = setting(
+    ts_round: Rounding | None = setting(
         None, "How a plan's first step is rounded, `method_ts_round` in EMHASS"
     )
     horizon_steps: int | None = setting(

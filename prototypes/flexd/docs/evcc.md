@@ -16,6 +16,7 @@ take the steps in this order and stay near the car for the first evening.
 | evcc and EMHASS know the same prices | after step 2, `tariff` in `GET /api/v1/evcc` is `same` | evcc charges through a pause of 15 minutes when its own price is not higher in it. With a flat price it always does |
 | evcc knows the grid limit | *Load Management*, root circuit, the same watts as `maximum_power_from_grid` in EMHASS | several cars in mode *Fast* could draw more than EMHASS can plan with |
 | EMHASS's load forecast does not contain the car | the sensor behind `sensor_power_load_no_var_loads` | otherwise the car counts twice |
+| Your automation does not send the car as a load of its own | what it sends to EMHASS | from step 2 on evcc brings the car, and it would be planned twice. Set its hours to 0 [there](one-address.md#before-you-begin), or leave the car to your automation and evcc without `OPTIMIZER_URI` |
 | EMHASS plans in steps of 15 minutes or less | `optimization_time_step` | evcc's slots are that long. With longer steps flexd refuses |
 | evcc has run for a day | | it does not ask before it knows a day of your consumption |
 
