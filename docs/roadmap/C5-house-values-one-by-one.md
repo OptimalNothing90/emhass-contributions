@@ -90,6 +90,7 @@ flexd 0.11.0. One function, `overview.house_values()`, takes the values where th
 without a new plan, the end of the plan.
 
 **In a real house** since 2027-01-01: MQTT, HTTP and the first row of EMHASS's plan had the same numbers. On 2027-01-02 the owner imported the file into Loxone Config 17.2, and the Miniserver asks for
-`/simple/house/values` every 30 seconds. Open at the gate: somebody has seen the numbers in Loxone.
+`/simple/house/values` every 30 seconds. The owner sees `valid` as 1 in the live view of Loxone Config; the other
+values were not looked at one by one.
 
 **Not tried**: the MQTT gateway of a LoxBerry, two batteries with a real EMHASS.
