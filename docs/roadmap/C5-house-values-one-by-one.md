@@ -89,4 +89,7 @@ flexd 0.11.0. One function, `overview.house_values()`, takes the values where th
 (`tests/e2e/check_house_values.py`, steps of 5 minutes, EMHASS 0.21.0, Mosquitto, MQTT 3.1.1 and 5): a broker that is gone for seconds twice, one that is gone while a step ends, a flexd that is killed and comes back, the end of a step
 without a new plan, the end of the plan.
 
-**Not tried**: the file in a real Loxone Config (gate `owner`), the MQTT gateway of a LoxBerry, two batteries with a real EMHASS.
+**In a real house** since 2027-01-01: MQTT, HTTP and the first row of EMHASS's plan had the same numbers. On 2027-01-02 the owner imported the file into Loxone Config 17.2, and the Miniserver asks for
+`/simple/house/values` every 30 seconds. Open at the gate: somebody has seen the numbers in Loxone.
+
+**Not tried**: the MQTT gateway of a LoxBerry, two batteries with a real EMHASS.
