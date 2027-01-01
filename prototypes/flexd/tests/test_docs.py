@@ -131,8 +131,6 @@ def test_the_example_file_is_accepted_with_every_comment_removed(tmp_path):
         file, given = tmp_path / "flexd.yaml", {"timezone": "Europe/Berlin", key: value}
         if key == "fixed_loads":  # what describes them stands beside it
             given["extra_runtime_params"] = data["extra_runtime_params"]
-        if key == "fixed_load_names":
-            continue  # only beside fixed_loads, tests/test_cars.py
         file.write_text(yaml.safe_dump(given), "utf-8")
         load_config(file)
 
@@ -161,6 +159,7 @@ def test_every_topic_is_sent_or_heard():
         "flexd/plan/demands/[^/]+/(on|setpoint|valid_until)",
         f"flexd/plan/devices/[^/]+/(phase|event|{'|'.join(DEVICE_LEAVES + OTHER_LEAVES)})",
         "flexd/plan/news/[^/]+",
+        r"flexd/plan/house(/(valid|valid_until|(battery|sun|house|grid|load_\d)_w|charge_pct))?",
         "flexd/(demands|devices|messages)/[^/]+/[^/]+/error",
     ]
     pattern = r"(?<![\w/.-])flexd/(?:plan|demands|templates|devices|messages|availability)[^\s`\"'|)]*"

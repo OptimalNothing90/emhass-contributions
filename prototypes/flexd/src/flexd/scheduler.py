@@ -111,7 +111,6 @@ class Scheduler:
         self._ts_round = ts_round  # grid anchor rule, must equal EMHASS method_ts_round
         self._fixed_loads = fixed_loads  # see flexd.fixed_loads
         self._solve_without_demands = solve_without_demands
-        self.loads = fixed_loads  # EMHASS's own ones in the plan that is in force
         registry.suggested_programs = lambda at: self.planner.programs_at(at)
         self.planner = joint or JointPlanner(
             driver=driver,
@@ -330,8 +329,9 @@ class Scheduler:
             self._standing.accrue(
                 now=switch_at, elapsed_lookup=self._view.on_hours_elapsed
             )
-            self._view.adopt(plan, mapping, now=switch_at, schedule=schedule.to_json())
-            self.loads = loads
+            self._view.adopt(
+                plan, mapping, now=switch_at, schedule=schedule.to_json(), loads=loads
+            )
         self.unmet = unmet
         self.planner.adopted(schedule, switch_at)
         self.on_adopted(switch_at)

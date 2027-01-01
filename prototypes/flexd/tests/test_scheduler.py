@@ -51,7 +51,12 @@ class FakeView:
         self.adopted_at = None
         self.raw_plan = None
 
-    def adopt(self, plan, mapping, now, schedule=None):
+    loads = 0
+
+    def column(self, name, now):
+        return []
+
+    def adopt(self, plan, mapping, now, schedule=None, loads=0):
         self.adopted.append((plan, mapping))
 
     def on_hours_elapsed(self, i, s, u):
@@ -329,7 +334,7 @@ class RecordingStanding:
 
 
 class RecordingView(FakeView):
-    def adopt(self, plan, mapping, now, schedule=None):
+    def adopt(self, plan, mapping, now, schedule=None, loads=0):
         self.adopted.append((plan, mapping, now))
 
 

@@ -72,6 +72,8 @@ class MqttBridge:
         self._state: str | None = None  # the state word last sent
         # topic -> what was last sent, and until when it holds
         self._devices: dict[str, tuple[str, str | None]] = {}
+        # the same, by leaf; None: it may be there, and nobody knows what it says
+        self._house: dict[str, tuple[str, datetime | None] | None] = {}
         self._discovery = discovery_prefix
         # the machines the broker may know, also from before a restart
         self._published_path = published_path
@@ -113,8 +115,8 @@ class MqttBridge:
         for kind, action in self._INTAKE:
             await self._client.subscribe(f"{self._base}/{kind}/+/+/{action}")
         # what the broker still has of machines that are gone
-        for leaf in ("phase", "start_now"):
-            await self._client.subscribe(f"{self._base}/plan/devices/+/{leaf}")
+        for leaf in ("devices/+/phase", "devices/+/start_now", "house/+"):
+            await self._client.subscribe(f"{self._base}/plan/{leaf}")
 
     async def listen(self) -> None:
         async for message in self._client.messages:
@@ -129,6 +131,9 @@ class MqttBridge:
                 if topic.startswith(f"{self._base}/plan/devices/"):
                     if message.retain and payload:
                         await self._clear_unknown(topic.split("/")[-2])
+                elif topic.startswith(f"{self._base}/plan/house/"):
+                    if message.retain and payload:
+                        await self._clear_old_value(topic.split("/")[-1])
                 elif message.retain and not self._may_be_kept(topic):
                     # said once, long ago perhaps: it must not start a second run
                     log.warning(
@@ -246,6 +251,8 @@ class MqttBridge:
     ) -> None:
         """State, every demand and the full plan. Without `state` the current one."""
         async with self._sending:
+            if now is None:
+                self._try_again()
             await self._send_state(state, reason, now or utcnow())
             await self._send_demands(now)
             raw = self._view.raw_plan  # none: what the broker has is no plan any more
@@ -282,6 +289,8 @@ class MqttBridge:
         another power, a deadline, the end of the plan), so that consumers need not wait
         for the next cycle."""
         now = pinned or utcnow()
+        if pinned is None:
+            self._try_again()
         changes = [self._view.usable_until] if self._view.usable(now) else []
         devices = self._actions.list_devices()
         for device in devices:  # its phase changes by the clock
@@ -327,13 +336,54 @@ class MqttBridge:
         # (expired during the solve, or withdrawn before this cycle's cleanup): OFF now
         for stale_id in self._view.mapped_ids() - {d.id for d in active}:
             await self._clear_demand(stale_id)
-        self._wake_at(min(changes) if changes and pinned is None else None)
+        # by its own clock: the demands may have taken a while
+        if next_step := await self._send_house(pinned or utcnow()):
+            changes.append(next_step)
         await self._send_devices(devices)
+        self._wake_at(min(changes) if changes and pinned is None else None)
+
+    async def _send_house(self, now: datetime) -> datetime | None:
+        """What the plan says for the house; when its next step begins. `valid` is the
+        first to go and the last to come: whoever reads the others goes by it."""
+        values, until, next_step = self._actions.house_values(now)
+        left = until and max(1, int((until - now).total_seconds()))
+
+        async def say(leaf: str, value: str) -> None:
+            if self._house.get(leaf) == (value, until):
+                return
+            self._house[leaf] = None
+            await self._publish(f"{self._base}/plan/house/{leaf}", value, left)
+            self._house[leaf] = value, until
+            if not value:
+                del self._house[leaf]
+
+        said = {name: str(value) for name, value in values.items()}
+        if said:
+            said["valid_until"] = until.isoformat()
+        else:
+            await say("valid", "0")
+        for leaf in [*said, *(self._house.keys() - said.keys() - {"valid"})]:
+            await say(leaf, said.get(leaf, ""))
+        if said:
+            await say("valid", "1")
+        return next_step
+
+    async def _clear_old_value(self, leaf: str) -> None:
+        """Of a plan from before the connection, with a load or a battery more."""
+        async with self._sending:
+            if leaf not in self._house:
+                self._house[leaf] = None  # when it fails, the next values clear it
+                await self._publish(f"{self._base}/plan/house/{leaf}", "", None)
+                del self._house[leaf]
 
     def close(self) -> None:
         """The connection has ended."""
         self._wake_at(None)
         self._has_ended = True
+
+    def _try_again(self) -> None:
+        """Before something is sent: a little later, unless all of it goes well."""
+        self._wake_at(utcnow() + timedelta(seconds=RETRY_S))
 
     def _wake_at(self, at: datetime | None) -> None:
         if self._has_ended:
@@ -473,7 +523,7 @@ class MqttBridge:
             if self._has_ended:
                 return
             log.warning("mqtt publish at a change of the plan failed: %s", exc)
-            self._wake_at(utcnow() + timedelta(seconds=RETRY_S))  # or it is still there
+            self._try_again()  # or the connection is still there
 
     async def _publish_until(self, topic: str, value: str, until: str | None) -> None:
         left = None

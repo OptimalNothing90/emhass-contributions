@@ -31,9 +31,11 @@ def the_house(path, *machines, **config):
     return house, TestClient(house.flexd.web_app())
 
 
-def file(web, kind, name="dishwasher", **params):
+def file(web, kind, name="dishwasher", whose=None, **params):
     params = {"address": "http://192.168.1.5:8321"} | params
-    answer = web.get(f"/api/v1/devices/{name}/loxone/{kind}.xml", params=params)
+    answer = web.get(
+        f"/api/v1/{whose or f'devices/{name}'}/loxone/{kind}.xml", params=params
+    )
     assert answer.status_code == 200, answer.text
     text = answer.content.decode("utf-8")
     assert text.startswith('\ufeff<?xml version="1.0" encoding="utf-8"?>')

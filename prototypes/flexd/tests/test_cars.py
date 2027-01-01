@@ -441,7 +441,9 @@ def test_a_name_for_every_battery_and_no_more_names_than_loads(tmp_path):
     assert [c[0]["pct"] for c in charge] == [40, 70]
     file = tmp_path / "names.yaml"
     file.write_text("fixed_load_names: [Heat pump]\n", "utf-8")
-    with pytest.raises(ValueError, match="fixed_load_names has 1 names"):
+    load_config(file)  # the loads of an automation that asks through flexd
+    file.write_text("fixed_loads: 1\nfixed_load_names: [A, B]\n", "utf-8")
+    with pytest.raises(ValueError, match="fixed_load_names has 2 names"):
         load_config(file)
 
 

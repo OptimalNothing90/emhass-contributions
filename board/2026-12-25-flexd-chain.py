@@ -203,6 +203,11 @@ NOTES = {
         "request, an automation has its answer in a bounded time, and the guide says what to do "
         "when none comes and who brings the car. For flexd 0.10.1."
     ),
+    "C5": (
+        "What the plan says for the house in this step, value by value: battery, sun, grid, the "
+        "battery's charge and the loads EMHASS plans by itself. Over MQTT, as plain lines over "
+        "HTTP, and as a file for Loxone Config. For flexd 0.11.0."
+    ),
 }
 
 

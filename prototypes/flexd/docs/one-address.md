@@ -53,6 +53,9 @@ rest_command:
 2. Your sensors are as before.
 3. Announce a machine. After the next call it has a start, and `/emhass/api/v1/plan` has one more column, `P_deferrable<n>`, behind yours.
 
+**To act on the plan without searching it**, read battery, sun, grid and your own loads [one by one](emhass.md#what-the-plan-says-for-the-house), from MQTT or one plain address. Give your loads names with `fixed_load_names` in `flexd.yaml`; that is the only one of
+the settings for loads that goes together with this address.
+
 ## What flexd promises
 
 - **Nothing waits: nothing changes.** The request goes on as it came.

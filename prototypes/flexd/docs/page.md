@@ -86,7 +86,7 @@ A house with a car, sun or a battery has more here:
 - **The plan for now**: sun, house, battery, grid and price as EMHASS's plan has them for this moment, and what begins next.
   These are no measurements. The battery's charge is that at the end of the running step.
 - **Heating, hot water and other fixed loads**: what EMHASS plans without flexd, for information. Give them names with
-  [`fixed_load_names`](emhass.md#which-emhass-does-flexd-talk-to).
+  [`fixed_load_names`](emhass.md#what-the-plan-says-for-the-house). The same numbers go to [other programs](emhass.md#what-the-plan-says-for-the-house), and under *Machines* there is a file for Loxone.
 - **The next 24 hours** has sun, house, battery, grid and the battery's charge under the same hours. Each has a scale of
   its own; its highest value stands beside it. Up is what is bought and what goes into the battery.
 

@@ -22,6 +22,7 @@ export function machines() {
     h("div.row", {}, h("button.main", { id: "add", onclick: addMachine }, t("add_machine")),
       h("button", { id: "add-a-car", onclick: () => openForm() }, t("add_car"))),
     state.devices.length ? h("div.cards", {}, ...state.devices.map(card)) : h("p", {}, t("no_machines")),
+    loxone(),
   ];
 }
 
@@ -47,18 +48,23 @@ function card(device) {
     device.origin !== "file" && h("div.row.apart", {}, h("button", { id: `${id}-remove`, onclick: remove }, t("remove"))));
 }
 
-// two files for Loxone Config, with the address the Miniserver uses
-function loxone({ id }) {
+// files for Loxone Config, with the address the Miniserver uses; without a machine the one
+// that reads what the plan says for the house
+function loxone(device) {
+  const whose = device?.id ?? "house";
+  const id = device?.id ?? "-house"; // no machine is called that
+  const path = device ? `devices/${id}/loxone` : "house/loxone";
+  const kinds = device ? ["read", "press"] : ["read"];
   const address = h("input", { id: `${id}-lx-address`, "data-of": id, value: new URL(".", location.href).href.replace(/\/$/, ""), type: "url" });
   const withToken = h("input", { id: `${id}-lx-token`, "data-of": id, type: "checkbox" });
   const get = (kind) => () => {
     const wanted = new URLSearchParams({ address: address.value, ...(withToken.checked && { with_token: true }) });
-    change(() => download(`devices/${id}/loxone/${kind}.xml?${wanted}`, `${kind === "read" ? "VI" : "VO"}_flexd_${id}.xml`), t("saved"));
+    change(() => download(`${path}/${kind}.xml?${wanted}`, `${kind === "read" ? "VI" : "VO"}_flexd_${whose}.xml`), t("saved"));
   };
-  return h("details", { id: `${id}-loxone`, "data-about": "loxone" }, h("summary", { id: `${id}-loxone-open` }, "Loxone"),
-    h("p.quiet", {}, t("lx_why")), field(t("lx_address"), address),
+  return h("details", { id: `${id}-loxone`, "data-about": "loxone" }, h("summary", { id: `${id}-loxone-open` }, device ? "Loxone" : t("lx_house")),
+    h("p.quiet", {}, t(device ? "lx_why" : "lx_house_why")), field(t("lx_address"), address),
     stored("flexd-token") && h("label.check", {}, withToken, t("lx_token")),
-    h("div.row", {}, h("button", { id: `${id}-lx-read`, onclick: get("read") }, t("lx_read")), h("button", { id: `${id}-lx-press`, onclick: get("press") }, t("lx_press"))));
+    h("div.row", {}, ...kinds.map((kind) => h("button", { id: `${id}-lx-${kind}`, onclick: get(kind) }, t(`lx_${kind}`)))));
 }
 
 // a program the power meter has seen; the name decides which program it counts for

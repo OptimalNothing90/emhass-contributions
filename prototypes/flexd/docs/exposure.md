@@ -87,6 +87,11 @@ refuses, with or without a token:
 
 Programs such as Loxone, Home Assistant, Node-RED or `curl` send no `Origin` and notice nothing. `GET /api/v1/messages/news` gives each message once and is for programs only; a browser gets `403` there and `GET /api/v1/messages` instead.
 
+## What the values of the house tell
+
+The [values of the house](emhass.md#what-the-plan-says-for-the-house) and the plan show when a house is empty. They are for whoever may read the plan: with `FLEXD_API_TOKEN_FOR_READS=true` only with the token, never with a link for the wall or the family.
+At the broker everybody who may read `flexd/#` has them.
+
 ## Limits
 
 flexd takes what a house needs and refuses the rest, with a token or without:

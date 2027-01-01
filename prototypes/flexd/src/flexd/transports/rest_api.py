@@ -1,6 +1,7 @@
 """JSON over HTTP. Routes only: what they do is in flexd.actions."""
 
 import re
+from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Path, Query, Request, Response
@@ -325,16 +326,29 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
         """A template for Loxone Config: `read` for its values, `press` for its buttons.
         `address`: that of flexd as the Miniserver reaches it, this one when left out.
         `with_token`: the token this request came with goes into the file."""
+        make = partial(loxone.template, actions, device, kind)
+        name = f"{'VI' if kind == 'read' else 'VO'}_flexd_{device}.xml"
+        return _loxone(make, name, request, address, with_token)
+
+    @app.get("/api/v1/house/loxone/read.xml")
+    async def loxone_house(
+        request: Request, address: str | None = None, with_token: bool = False
+    ):
+        """The same for what the plan says for the house: battery, sun, grid and the loads
+        EMHASS plans without flexd, as far as the plan has them. 409 before the first."""
+        make = partial(loxone.house_template, actions)
+        return _loxone(make, "VI_flexd_house.xml", request, address, with_token)
+
+    def _loxone(make, name: str, request: Request, address, with_token) -> Response:
         token = request.scope.get("flexd.token") if with_token else None
         if with_token and not token:
             raise Invalid(
                 "with_token takes the token this request came with; it has none"
             )
         where = address or str(request.base_url)
-        text = loxone.template(actions, device, kind, where, token)
+        text = make(where, token)
         if token:
             loxone.check_is_home(where, request.base_url.hostname)
-        name = f"{'VI' if kind == 'read' else 'VO'}_flexd_{device}.xml"
         kept = {"Content-Disposition": f'attachment; filename="{name}"'}
         return Response(text, media_type="application/xml", headers=kept)
 
@@ -515,15 +529,16 @@ def create_app(actions: Actions, *, routes=(), lifespan=None) -> FastAPI:
     async def status():
         """Is flexd working: EMHASS, the last cycle, the plan's age, and what to do when
         something is wrong. `problem` is null when nothing is. `house` is the plan for this
-        moment (W; `battery_w` and `grid_w` are positive when they give), `cars` has every
-        car with its goal, charge and plan."""
+        moment (W; `battery_w` and `grid_w` are positive when they give; `loads` are those
+        EMHASS plans without flexd), `cars` has every car with its goal, charge and plan."""
         return await actions.overview()
 
     @app.get("/api/v1/timeline")
     def timeline():
         """The next 24 hours as planned: when each machine, demand and fixed load runs,
         `flows` of sun, house, battery and grid in W (battery and grid are positive when
-        they give), the battery's charge, and the price."""
+        they give) and of the loads EMHASS plans without flexd, the battery's charge, and
+        the price."""
         return actions.timeline()
 
     # -- who may see and do what (flexd.access) ----------------------------------------

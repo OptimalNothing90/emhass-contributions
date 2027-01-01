@@ -72,3 +72,21 @@ Read on `main` at `68d7180`.
 - `docs/clients/loxone.md` has both ways: a subscription in the MQTT gateway of a LoxBerry, and the file without one. How that gateway passes on an emptied topic is tried or written down as not tried.
 - The rules of "Keep it small". The existing stands pass.
 - **Gate `owner`:** the file imported into a real Loxone Config, and the values seen in the Miniserver.
+
+## Outcome (2027-01-01)
+
+flexd 0.11.0. One function, `overview.house_values()`, takes the values where the page and status take theirs; MQTT, `GET /simple/house/values` and the Loxone file only give them names.
+
+- **How many loads** EMHASS plans by itself is saved with the plan now. Before, a flexd that was started again did not know it until the next call of the automation.
+- **`valid_until`** is the end of the plan in force, not that of the running step. With the end of the step every consumer with a countdown would fall back to its own control for some seconds at each step. So a flexd that is gone leaves the last
+  step standing until then, and `flexd/availability` is what tells at once.
+- **At a change of the step the values follow one after the other**, within milliseconds, and `valid` stays `1`, for the same reason.
+- **What the running plan does not have** (sun in a short plan at night, a load less) is `0`, once it has been seen: an input keeps its last number when a line or a topic goes.
+- **Without a plan of flexd's** after a request of the automation that it could not add to, `valid` is `0` until the next one, although EMHASS has a plan. The guide says it.
+- On the way: a failed send over MQTT is tried again after 10 seconds also when it was the first one of a plan, for demands and machines too; status takes its time after it has asked EMHASS.
+
+**Checked**: `tests/test_house_values.py` for the five houses of "Done when". In the simulated day of a house with two loads, a battery, the sun and steps of 15 minutes the values are the first row of EMHASS's own plan at each of 96 steps. In real time
+(`tests/e2e/check_house_values.py`, steps of 5 minutes, EMHASS 0.21.0, Mosquitto, MQTT 3.1.1 and 5): a broker that is gone for seconds twice, one that is gone while a step ends, a flexd that is killed and comes back, the end of a step
+without a new plan, the end of the plan.
+
+**Not tried**: the file in a real Loxone Config (gate `owner`), the MQTT gateway of a LoxBerry, two batteries with a real EMHASS.

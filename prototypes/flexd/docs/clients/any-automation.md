@@ -196,3 +196,5 @@ Over MQTT the same words come on `flexd/devices/my-script/dishwahser/error`.
 
 [All calls for machines](../devices.md), [energy without a program](agents.md#1-register-an-ev-charging-demand), and ready-made files for [Home Assistant](home-assistant.md), [Node-RED](node-red.md),
 [ioBroker](iobroker.md) and [Loxone](loxone.md).
+
+What the plan says for battery, sun, grid and the loads EMHASS plans by itself: [the values of the house](../emhass.md#what-the-plan-says-for-the-house), `GET /simple/house/values`.

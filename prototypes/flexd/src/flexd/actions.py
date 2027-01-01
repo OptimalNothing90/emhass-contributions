@@ -46,7 +46,7 @@ from flexd.models import (
     utcnow,
 )
 from flexd.needs import PLANNING, ProgramNeed, State, follower_of
-from flexd.overview import at_the_moment, problem, timeline
+from flexd.overview import FLOWS, at_the_moment, house_values, problem, timeline
 from flexd.plan_check import can_draw
 from flexd.plan_view import DemandView, overlap_wh
 from flexd.runtime_params import StaleInputs
@@ -132,7 +132,8 @@ class Actions:
         self.catalog, self.rules = self.devices.catalog, self.devices.rules
         self.device_view = DeviceView(self.devices)
         self._driver, self._standing = driver, standing
-        self._fixed_loads = fixed_loads
+        self.load_names = fixed_loads  # of those EMHASS plans without flexd
+        self.house_names: tuple[str, ...] = ()  # of the values the last plan had
         self.evcc = None  # EvccOptimizer, when flexd plans evcc's cars
         self._meters = Meters(self.devices, meters_path)
         self.settings, self._ttl_s, self.clock = settings, default_ttl_s, clock
@@ -1119,9 +1120,10 @@ class Actions:
     async def overview(self) -> dict:
         """Is it working, since when, and what to do if not; the cars, and what the plan
         says about this moment."""
+        # first: it takes its time, and the rest is of one moment
+        emhass = "ok" if self._driver is None else await self._driver.reach()
         now, iso, cycle = self.clock(), self.rules.iso, self.scheduler
         state, made_at = self.state(now), self.view.adopted_at
-        emhass = "ok" if self._driver is None else await self._driver.reach()
         cars, evcc = self.list_cars(), self.evcc and self.evcc.said(now)
         # it may have gone since the last cycle
         wrong = "down" if emhass == "down" else state
@@ -1139,7 +1141,7 @@ class Actions:
             },
             "plan": made_at
             and {"made_at": iso(made_at), "usable_until": iso(self.view.usable_until)},
-            "house": at_the_moment(self._timeline(cars), now),
+            "house": at_the_moment(self._timeline(cars, now), now),
             "cars": cars,
             "evcc": evcc,
             # the house's own automation, when it asks EMHASS through flexd
@@ -1147,6 +1149,23 @@ class Actions:
             and {"last": iso(cycle.caller.last)}
             or None,
         }
+
+    def house_values(
+        self, now: datetime | None = None
+    ) -> tuple[dict[str, int], datetime | None, datetime | None]:
+        """What the plan says for the house at this moment, until when that plan is in
+        force, and when its next step begins. No values: there is none."""
+        now = now or self.clock()
+        values = house_values(self.view, now)
+        steps = self.view.column(FLOWS["house"], now)
+        ahead = [at for a, b, _ in steps for at in (a, b) if at > now]
+        if values:
+            # a night without sun, or a load less than before: whoever reads hears of it
+            gone = {k: 0 for k in self.house_names if k.endswith("_w")}
+            values = gone | values
+            self.house_names = tuple(values)
+        until = min(self.view.usable_until, max(ahead)) if values and ahead else None
+        return values, until, min(ahead, default=None)
 
     def lead_again(self) -> None:
         """The house's automation asks EMHASS itself again, or not at all: flexd asks by
@@ -1158,15 +1177,16 @@ class Actions:
     def timeline(self) -> dict:
         """The next 24 hours: when each machine, demand and fixed load draws power, sun,
         house, battery and grid, and the price."""
-        return self._timeline(self.list_cars())
+        return self._timeline(self.list_cars(), self.clock())
 
-    def _timeline(self, cars: list[dict]) -> dict:
+    def _timeline(self, cars: list[dict], now: datetime) -> dict:
+        loads = self.view.loads
         return timeline(
             self.list_needs(),
             self.catalog.names(),
             cars,
             self.view,
-            (self._fixed_loads + [""] * self.scheduler.loads)[: self.scheduler.loads],
-            self.clock(),
+            (self.load_names + [""] * loads)[:loads],
+            now,
             self.rules.iso,
         )

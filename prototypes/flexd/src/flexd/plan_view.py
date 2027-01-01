@@ -27,6 +27,7 @@ class _Adopted:
     schedule: dict | None = None
     # the record of the plan before it that covers the time up to this plan's first step
     lead: dict | None = None
+    loads: int = 0  # EMHASS's own ones, before flexd's
 
 
 @dataclass
@@ -88,23 +89,30 @@ class PlanView:
                 datetime.fromisoformat(raw["adopted_at"]),
                 raw.get("schedule"),
                 raw.get("lead"),
+                raw.get("loads", 0),
             )
 
         return read_json(self._path, check)  # None: the next cycle adopts one
 
     def adopt(
-        self, plan: dict, mapping: dict, now: datetime, schedule: dict | None = None
+        self,
+        plan: dict,
+        mapping: dict,
+        now: datetime,
+        schedule: dict | None = None,
+        loads: int = 0,
     ) -> None:
         # one reference swap: readers see either the previous adoption whole or this
         # one whole, never plan and mapping from different adoptions
         lead = self._lead(plan, now)
-        self._adopted = _Adopted(plan, mapping, now, schedule, lead)
+        self._adopted = _Adopted(plan, mapping, now, schedule, lead, loads)
         content = {
             "plan": plan,
             "mapping": mapping,
             "adopted_at": now.isoformat(),
             "lead": lead,
             "schedule": schedule,
+            "loads": loads,
         }
         write_json(self._path, content, needed=False)  # the next cycle writes again
 
@@ -132,6 +140,7 @@ class PlanView:
                     "records": [rec],
                     "mapping": old.mapping,
                     "until": until.isoformat(),
+                    "loads": old.loads,
                 }
         return old.lead  # the plan before had not begun either
 
@@ -184,6 +193,9 @@ class PlanView:
         step = self._step(snap.plan["plan"])
         out = []
         lead = snap.lead["records"] if snap.lead else []
+        of_load = name.removeprefix("P_deferrable")
+        if lead and of_load != name and int(of_load) >= snap.lead.get("loads", 0):
+            lead = []  # in the plan before it was one of flexd's
         for i, rec in enumerate(lead + snap.plan["plan"]):
             start = datetime.fromisoformat(rec["timestamp"])
             end = start + step
@@ -238,6 +250,12 @@ class PlanView:
     def raw_plan(self) -> dict | None:
         snap = self._adopted
         return snap.plan if snap else None
+
+    @property
+    def loads(self) -> int:
+        """How many loads EMHASS plans without flexd; theirs are the first columns."""
+        snap = self._adopted
+        return snap.loads if snap else 0
 
     def mapped_ids(self) -> set[str]:
         snap = self._adopted

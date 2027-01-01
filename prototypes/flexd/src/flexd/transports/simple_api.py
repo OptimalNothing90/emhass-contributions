@@ -42,6 +42,10 @@ class Wishes(BaseModel):
     loaded: bool = False  # it is in the machine now, for a load that had to wait
 
 
+def _as_lines(values: dict[str, int]) -> str:
+    return "".join(f"{name}={value}\n" for name, value in values.items())
+
+
 def create_simple_router(actions: Actions) -> APIRouter:
     router = APIRouter(prefix="/simple", default_response_class=PlainTextResponse)
 
@@ -225,8 +229,12 @@ def create_simple_router(actions: Actions) -> APIRouter:
                 name = need["program"] if need.get("state") in LIVE else None
                 number = actions.catalog.number_of(device, name)
                 is_full = device in actions.devices.full(now)
-        said = loxone.values(need, number, is_full, now)
-        return "".join(f"{name}={value}\n" for name, value in said.items())
+        return _as_lines(loxone.values(need, number, is_full, now))
+
+    @router.get("/house/values")
+    async def house_values():
+        """What the plan says for the house at this moment, one line for each value."""
+        return _as_lines(loxone.house_lines(actions))
 
     @router.get("/devices/{device}/to_empty")
     def to_empty(device: str):

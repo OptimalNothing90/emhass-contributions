@@ -145,6 +145,7 @@ class Day:
         plan = self.web.get("/emhass/api/v1/plan").json()["plan"]
         self.results["with needs" if waits else "alone"] += 1
         self.compare(body, plan, waits)
+        self.values(plan[0])
         self.automation.follow(plan)
         self.act()
         self.charge(k)
@@ -177,6 +178,17 @@ class Day:
         starts = self.house.planner.schedule
         placed = {**starts.starts, **starts.commitments}
         assert loads == 2 + planned + len(placed), (loads, planned, placed)
+
+    def values(self, row: dict) -> None:
+        """What another program reads one by one is the first row of EMHASS's plan."""
+        lines = self.web.get("/simple/house/values").text.split()
+        said = {k: int(v) for k, v in (line.split("=") for line in lines)}
+        assert said.pop("valid") == 1 and said.pop("valid_for_s") > 1500
+        columns = {"battery_w": "P_batt", "sun_w": "P_PV", "house_w": "P_Load"}
+        columns |= {"grid_w": "P_grid", "load_0_w": "P_deferrable0"}
+        columns |= {"load_1_w": "P_deferrable1"}
+        planned = {name: round(row[column]) for name, column in columns.items()}
+        assert said == planned | {"charge_pct": round(100 * row["SOC_opt"])}
 
     def wrong(self, body: dict) -> None:
         """What EMHASS refuses it refuses here, too, in its own words."""

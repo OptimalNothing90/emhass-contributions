@@ -1,5 +1,6 @@
 """What Loxone Config imports for one machine: a template that reads its values and one with its
-buttons, both for the plain addresses of flexd.transports.simple_api.
+buttons, both for the plain addresses of flexd.transports.simple_api. And one that reads what the
+plan says for the house.
 
 The format is the one of templates that Loxone Config itself has exported, as they stand in
 Loxone's public library; read on 2026-12-26 in the copy github.com/eisber/lox-cli
@@ -16,14 +17,16 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from flexd.access import is_local, split_host
 from flexd.actions import Actions
-from flexd.errors import Invalid
+from flexd.errors import Conflict, Invalid
 from flexd.localtime import minutes_left
+from flexd.models import MAX_POWER_W
 from flexd.transports.ha_discovery import buttons_of, program_labels
 from flexd.words import Words
 
 SOURCE = "loxone"  # as which it reports
 POLL_S = 30
 WEEK_MIN = 7 * 24 * 60
+MOST_W = int(MAX_POWER_W)
 # name in the answer: (words, unit, what it is until flexd has answered, most)
 VALUES = {
     "start_now": ("phone_start_now", "", 0, 1),
@@ -35,6 +38,17 @@ VALUES = {
     "waiting": ("lx_waits", "", 0, 1),
     "running": ("running", "", 0, 1),
     "to_empty": ("lx_to_empty", "", 0, 1),
+}
+# of the house, without the number: (words, unit, least, most, what the sign or the time means)
+HOUSE = {
+    "valid": ("lx_valid", "", 0, 1, "lx_valid_why"),
+    "valid_for_s": ("lx_valid_for", " s", 0, 60 * WEEK_MIN, ""),
+    "battery_w": ("flow_battery", " W", -MOST_W, MOST_W, "lx_battery_why"),
+    "sun_w": ("flow_sun", " W", -MOST_W, MOST_W, ""),
+    "house_w": ("lx_house_w", " W", -MOST_W, MOST_W, ""),
+    "grid_w": ("flow_grid", " W", -MOST_W, MOST_W, "lx_grid_why"),
+    "load_w": ("lx_load", " W", -MOST_W, MOST_W, ""),
+    "charge_pct": ("battery_charge", " %", 0, 100, "lx_charge_why"),
 }
 OF_A_WATCHED_ONE = ("ready_at_in_min", "program", "running", "to_empty")
 # what a button of ha_discovery sends along here
@@ -126,25 +140,63 @@ def _file(root: ET.Element) -> bytes:
     return f'<?xml version="1.0" encoding="utf-8"?>\n{text}\n'.encode("utf-8-sig")
 
 
+def house_lines(actions: Actions) -> dict[str, int]:
+    """The answer of /simple/house/values. A line stays when there is no plan, because an
+    input keeps its last number without one; `valid` says what the numbers are worth."""
+    now = actions.clock()
+    values, until, _ = actions.house_values(now)
+    left = max(1, int((until - now).total_seconds())) if values else 0
+    said = {"valid": int(bool(values)), "valid_for_s": left}
+    return said | dict.fromkeys(actions.house_names, 0) | values
+
+
+def house_template(actions: Actions, address: str, token: str | None) -> bytes:
+    """Reads the lines this house has."""
+    words, lines = actions.catalog.words, house_lines(actions)
+    if not actions.house_names:
+        raise Conflict(
+            "flexd has no plan yet that says what the house has; get the file after the next"
+        )
+    names, found = dict(enumerate(actions.load_names)), []
+    for line in lines:
+        kind, number = re.sub(r"_\d+", "", line), re.search(r"\d+", line)
+        said, unit, least, most, why = HOUSE[kind]
+        title = words(said) + (f" {number[0]}" if number else "")
+        if kind == "load_w" and (name := names.get(int(number[0]))):
+            title += f": {name}"
+        found.append((line, title, why and words(why), unit, 0, least, most))
+    where = f"{address_of(address, token)}/simple/house/values"
+    return _reads(words("house"), where, found)
+
+
 def inputs(device: dict, numbers: str, address: str, words: Words) -> bytes:
+    lines = [
+        (name, words(said), numbers if name == "program" else "", unit, first, -1, most)
+        for name, (said, unit, first, most) in VALUES.items()
+        if not (device["watch_only"] and name not in OF_A_WATCHED_ONE)
+        and not (name == "to_empty" and device["definition"]["attended"] != "end")
+    ]
+    where = f"{address}/simple/devices/{device['id']}/values"
+    return _reads(device["name"], where, lines)
+
+
+def _reads(whose: str, address: str, lines: list[tuple]) -> bytes:
+    """`lines`: (name in the answer, title, comment, unit, what it is until flexd has
+    answered, least, most)."""
     root = ET.Element("VirtualInHttp")
     root.attrib = {
-        "Title": f"{device['name']} (flexd)",
+        "Title": f"{whose} (flexd)",
         "Comment": "",
-        "Address": f"{address}/simple/devices/{device['id']}/values",
+        "Address": address,
         "PollingTime": str(POLL_S),
     }
     ET.SubElement(root, "Info", templateType="2", minVersion="13030223")
-    for name, (said, unit, at_first, most) in VALUES.items():
-        if device["watch_only"] and name not in OF_A_WATCHED_ONE:
-            continue
-        if name == "to_empty" and device["definition"]["attended"] != "end":
-            continue
+    for name, title, comment, unit, at_first, least, most in lines:
         ET.SubElement(
             root,
             "VirtualInHttpCmd",
-            Title=f"{device['name']}: {words(said)}",
-            Comment=numbers if name == "program" else "",
+            Title=f"{whose}: {title}",
+            Comment=comment,
             Check=f"{name}=\\v",
             Signed="true",
             Analog="true",
@@ -153,7 +205,7 @@ def inputs(device: dict, numbers: str, address: str, words: Words) -> bytes:
             SourceValHigh="100",
             DestValHigh="100",
             DefVal=str(at_first),
-            MinVal="-1",
+            MinVal=str(least),
             MaxVal=str(most),
             Unit=f"<v>{unit}",
         )

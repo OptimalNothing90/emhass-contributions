@@ -9,6 +9,17 @@ another one.
 Going back from 0.4.0 to 0.3.0 loses machines that wait or run, and saved machines with `attended`; take `at_home` and
 `worth_waiting` out of `flexd.yaml`.
 
+## 0.11.0 (2027-01-01)
+
+**What the plan says for the house, value by value** ([which ones](docs/emhass.md#what-the-plan-says-for-the-house)): battery, sun, house, grid, the battery's charge and the loads EMHASS plans without flexd, for the step that runs now.
+
+- Over MQTT, retained, `flexd/plan/house/battery_w` and so on; as plain lines at `GET /simple/house/values`; and in `house.loads` of `GET /api/v1/status` and `flows.loads` of the timeline.
+- **A file for Loxone Config** reads them, on the page under *Machines* or at `GET /api/v1/house/loxone/read.xml`. With a LoxBerry its MQTT gateway does the same without a file.
+- `valid` says whether there is a plan. The values follow the steps of the plan, not only new plans.
+- `fixed_load_names` may stand without `fixed_loads`: names for the loads of an automation that asks through flexd.
+
+Over MQTT this is new without a setting: some more topics, and nothing else changes.
+
 ## 0.10.1 (2027-01-01)
 
 What the first reader from outside asked. All of it is about [one address](docs/one-address.md).

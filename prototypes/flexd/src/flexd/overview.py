@@ -90,10 +90,15 @@ def _course(steps, now: datetime, iso) -> list[dict]:
 
 def _flows(view, now: datetime, iso) -> dict:
     """What the plan says about the house itself. A house without sun or battery has no
-    entry for it. `charge`: one list for each battery, percent at the end of a step."""
+    entry for it. `charge`: one list for each battery, percent at the end of a step.
+    `loads`: one for each that EMHASS plans without flexd, by its number."""
+
+    def whole(column: str) -> list[tuple]:
+        return [(a, b, round(w)) for a, b, w in view.column(column, now)]
+
     flows = {}
     for name, column in FLOWS.items():
-        steps = [(a, b, round(w)) for a, b, w in view.column(column, now)]
+        steps = whole(column)
         if steps and (name != "sun" or any(w for _, _, w in steps)):
             flows[name] = _course(steps, now, iso)
     batteries, k = [view.column("SOC_opt", now)], 0
@@ -109,21 +114,45 @@ def _flows(view, now: datetime, iso) -> dict:
         for steps in batteries
         if steps
     ]
-    return flows | ({"charge": charge} if charge else {})
+    loads = [
+        _course(whole(f"P_deferrable{n}"), now, iso)
+        for n in range(view.loads if flows else 0)
+    ]
+    return flows | {k: v for k, v in (("charge", charge), ("loads", loads)) if v}
+
+
+def _value(course: list[dict], now: datetime):
+    """None in a gap: a plan can begin a few minutes from now."""
+    if course and datetime.fromisoformat(course[0]["start"]) <= now:
+        return course[0]["value"]
+    return None
+
+
+def _at_now(flows: dict, now: datetime) -> dict:
+    """The values of _flows() at this moment; empty without a plan."""
+    found = {f"{k}_w": _value(flows[k], now) for k in FLOWS if k in flows}
+    found = {k: watts for k, watts in found.items() if watts is not None}
+    if not found:
+        return {}
+    charge = flows.get("charge", []) if "battery_w" in found else []
+    return found | {
+        "charge": [points[0] for points in charge if points],
+        "loads": [_value(course, now) or 0 for course in flows.get("loads", [])],
+    }
+
+
+def house_values(view, now: datetime) -> dict[str, int]:
+    """What at_the_moment() says about the house, under one name for each value."""
+    found = _at_now(_flows(view, now, datetime.isoformat), now)
+    charge, loads = found.pop("charge", []), found.pop("loads", [])
+    for k, point in enumerate(charge):
+        found["charge_pct" if len(charge) == 1 else f"charge_{k}_pct"] = point["pct"]
+    return found | {f"load_{n}_w": watts for n, watts in enumerate(loads)}
 
 
 def at_the_moment(picture: dict, now: datetime) -> dict | None:
     """The first values of a timeline and what begins next; None without a plan."""
-
-    def value(course: list[dict]):
-        """None in a gap: a plan can begin a few minutes from now."""
-        if course and datetime.fromisoformat(course[0]["start"]) <= now:
-            return course[0]["value"]
-        return None
-
-    flows = {k: value(v) for k, v in picture["flows"].items() if k in FLOWS}
-    flows = {k: watts for k, watts in flows.items() if watts is not None}
-    charge = picture["flows"].get("charge", []) if "battery" in flows else []
+    flows = _at_now(picture["flows"], now)
     starts = [
         (datetime.fromisoformat(b["start"]), b["start"], row)
         for row in picture["rows"]
@@ -135,9 +164,8 @@ def at_the_moment(picture: dict, now: datetime) -> dict | None:
         return None
     begins = soon and {k: soon[2][k] for k in ("id", "name", "number") if k in soon[2]}
     return {
-        **{f"{name}_w": watts for name, watts in flows.items()},
-        "charge": [points[0] for points in charge if points],
-        "price": value(picture["price"]),
+        **({"charge": []} | flows),
+        "price": _value(picture["price"], now),
         "next": soon and {"at": soon[1]} | begins,
     }
 

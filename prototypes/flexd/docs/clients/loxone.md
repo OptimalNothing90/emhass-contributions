@@ -60,6 +60,24 @@ not lose its power. It only comes on after *Loaded* has been pressed for this lo
 A `dryer` does not run between 22:00 and 06:00 unless you say otherwise ([why](home-assistant.md#the-dryer-at-night-and-when-nobody-is-home)). With a remote start it may run with nobody at
 home. If Loxone knows whether somebody is there, add that as a condition.
 
+### The whole house
+
+What EMHASS has planned for battery, sun, house, grid and its own loads (heat pump, hot water) in this step, for a Miniserver that controls them: [what each value means](../emhass.md#what-the-plan-says-for-the-house).
+**These are recommendations. Modes, limits and the protection of your battery or heat pump stay in your Loxone program.** There are two ways; take one.
+
+**The file.** On flexd's page under *Machines* open *Loxone: what the plan says for the house*, check the address as above, and import the file as a template for a virtual HTTP input. Over REST it is
+`GET /api/v1/house/loxone/read.xml?address=http://192.168.1.5:8321`. It has the values that flexd's plans have had since it was started, so get it after the first plan, by day when there is sun, and again when a battery or a load is added. One request every 30 seconds.
+
+**A LoxBerry with its MQTT gateway.** flexd and the gateway use the same broker. Subscribe the gateway to `flexd/plan/house/#` and `flexd/availability`; each topic becomes a virtual input. Nothing has to be imported.
+Not tried: what the gateway makes of a topic that is emptied. So go by `valid`: when a plan ends, it says `0` before the others are emptied.
+
+In both cases:
+
+- Put *Plan in force* in front of every use. At `0` your own logic takes over.
+- Load *Plan holds for* into a countdown, as [below](#when-flexd-is-silent): an input keeps its last value when flexd or the network is gone. Over MQTT use `flexd/availability` for that.
+- The battery is positive when it gives, the grid when you buy. Turn the sign where your battery's block wants the other one.
+- The file has not been imported into a real Loxone Config yet. It is built like those of the machines.
+
 ### When flexd is silent
 
 When flexd or the network is gone, a value may stay as it was. Load *Start now holds for* into a countdown: each answer sets it again, and at zero *Start now* counts as off, and your own logic takes over.

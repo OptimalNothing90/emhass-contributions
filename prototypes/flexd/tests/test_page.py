@@ -339,6 +339,21 @@ def test_the_files_for_loxone(browser, tmp_path):
             assert "http://10.0.0.2:8321" in Path(got.value.path()).read_text("utf-8")
 
 
+def test_the_file_for_what_the_plan_says_for_the_house(browser, tmp_path):
+    house = House(tmp_path, [device("washer", ECO)])
+    house.announce("washer")
+    with visit(browser, house) as page:
+        page.get_by_role("link", name="Machines").click()
+        page.get_by_text("Loxone: what the plan says for the house").click()
+        file = page.get_by_role("button", name="File with the values")
+        file.click()
+        page.get_by_text("flexd has no plan yet").first.wait_for()
+        httpx.post(f"{page.url.split('#')[0]}api/v1/cycle").raise_for_status()
+        with page.expect_download() as got:
+            file.click()
+        assert got.value.suggested_filename == "VI_flexd_house.xml"
+
+
 def test_names_are_text(browser, tmp_path):
     house = House(tmp_path, [device("washer", ECO) | {"name": MARKUP}])
     house.announce("washer")

@@ -53,6 +53,28 @@ that was not solved for its demands. Whoever shares an instance changes [one add
 the inputs of the old automation into the provider document. EMHASS's planned scheduler of its own
 (davidusb-geek/emhass#1493) would be such a second caller too.
 
+## What the plan says for the house
+
+Battery, sun, grid and the loads EMHASS plans without flexd, as single values for an automation that cannot search a plan: over MQTT, retained, and as one answer of `GET /simple/house/values` with a line for each, `battery_w=-1200`.
+For Loxone there is [a file](clients/loxone.md#the-whole-house).
+
+| MQTT `flexd/plan/house/...` | HTTP | |
+|---|---|---|
+| `valid` | `valid` | `1` while there is a plan in force, else `0` |
+| `valid_until` | `valid_for_s` | until when that plan may be used, as a time or in seconds |
+| `battery_w` | the same | what the battery does in this step. **Positive: it gives. Negative: it is charged** |
+| `grid_w` | the same | **Positive: bought. Negative: sold** |
+| `sun_w`, `house_w` | the same | what the sun gives, and what the house uses without the loads below |
+| `charge_pct` | the same | where the battery shall be at the end of this step. With several batteries `charge_0_pct`, `charge_1_pct` and so on; `battery_w` is their sum |
+| `load_0_w`, `load_1_w`, ... | the same | the loads EMHASS plans without flexd, by EMHASS's own number: `load_0_w` is `P_deferrable0` |
+
+- **They are what EMHASS has planned, not measurements and no commands.** Each is the mean power of the running step, and changes when the next step begins, also without a new plan. What the house does not have, such as a battery, has no topic and no line. What only the running plan does not have, such as the sun in a short one at night, is `0`.
+- **Look at `valid` first.** `0` watts is a value like any other. Without a plan `valid` is `0`, the other topics are empty, and the other lines are `0`. Say in your automation what happens then, for example that the battery goes back to its own control.
+- **When flexd itself is gone**, `flexd/availability` says `offline`, and HTTP gives no answer. The topics keep the last step until then: with MQTT 5 the broker drops them at `valid_until`, with 3.1.1 compare that time yourself. At the latest it is
+  `stale_after_cycles` steps after the last plan.
+- With [an automation that asks](one-address.md), `valid` is also `0` after a request to which flexd could add nothing, until the next one. EMHASS has a plan then; flexd does not know it.
+- Names for the loads on the page and in the Loxone file come from `fixed_load_names`, in EMHASS's order, also without `fixed_loads`. The topics keep their numbers.
+
 ## What a setpoint promises
 
 - flexd adopts a plan only when it is EMHASS's answer to flexd's own request, begins at the step the
