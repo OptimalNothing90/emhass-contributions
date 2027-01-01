@@ -908,6 +908,10 @@ def test_it_runs_with_the_program_that_was_shown(browser, tmp_path):
     house = two_programs(tmp_path, datetime(2026, 7, 6, 8, 0, tzinfo=TZ))
     with visit(browser, house) as page:
         house.announce("dishwasher", ready_by="13:30", program="any")
+        while not house.view_of("dishwasher")[
+            "start_at"
+        ]:  # a busy machine plans slowly
+            page.wait_for_timeout(50)
         page.reload()
         page.get_by_text("Best: classic 11:00").wait_for()
         page.get_by_text("12:00 (in").wait_for()
